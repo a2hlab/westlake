@@ -28,7 +28,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <limits.h>
 #include <signal.h>
+#include <stdint.h>
+#include <sys/personality.h>
 #include <sys/resource.h>
 #include <unistd.h>
 
@@ -180,7 +183,46 @@ static void dbgMark(const char* step) {
     }
 }
 
+// Engines that keep heap pointers in 47 bits: LuaJIT's GC64 mode (the tolua, xLua and sLua runtimes
+// of Unity games) and SpiderMonkey's boxed values (cocos2d-x JS games). Android kernels usually give
+// apps a 39-bit address space, as the D600's does, so their objects always sit below 2^47 there.
+// A 48-bit kernel (the OnePlus 6's) hands out mmap addresses top-down from just below 2^48: an
+// engine's objects sit above 2^47, a pointer loses bit 47 and the engine faults on 0x7ffe... for
+// an object at 0xfffe.... With the legacy layout (personality ADDR_COMPAT_LAYOUT, read at exec),
+// mmap goes bottom-up from TASK_UNMAPPED_BASE instead, 2^46 there plus randomization, so a
+// process's mappings stay below 2^47. So in an address space above 2^47 appspawn-x executes itself
+// again once with that personality; the app processes it forks keep it.
+// APPSPAWNX_TOPDOWN_LAYOUT=1 keeps the kernel's default layout.
+static bool aboveBit47() {
+    int onStack = 0;
+    return reinterpret_cast<uintptr_t>(&onStack) >= (uintptr_t{1} << 47);
+}
+
+static void useLegacyLayoutAboveBit47(char* argv[]) {
+    if (!aboveBit47()) return;
+    const char* keep = getenv("APPSPAWNX_TOPDOWN_LAYOUT");
+    if (keep != nullptr && strcmp(keep, "1") == 0) return;
+    int current = personality(0xffffffff);
+    if (current == -1 || (current & ADDR_COMPAT_LAYOUT) != 0) return;
+    // The binary's own path, not /proc/self/exe: exec names the process after the path's last part.
+    char self[PATH_MAX];
+    ssize_t n = readlink("/proc/self/exe", self, sizeof(self) - 1);
+    if (n <= 0) return;
+    self[n] = '\0';
+    // Started through the dynamic linker (ld-musl-aarch64.so.1 appspawn-x ...), /proc/self/exe is the
+    // linker, which these arguments would not start again.
+    const char* base = strrchr(self, '/');
+    if (strncmp(base != nullptr ? base + 1 : self, "ld-", 3) == 0) return;
+    if (personality(static_cast<unsigned long>(current) | ADDR_COMPAT_LAYOUT) == -1) return;
+    execv(self, argv);
+    int err = errno;
+    personality(static_cast<unsigned long>(current));
+    LOGW("[WL-ADDRESS] executing again with the legacy layout failed (%s): mmap stays top-down",
+         strerror(err));
+}
+
 int main(int argc, char* argv[]) {
+    useLegacyLayoutAboveBit47(argv);
     dbgMark("M0_main_entry");
     // Must run before ART Runtime::Init reads BOOTCLASSPATH / ANDROID_BOOT_IMAGE
     // and before ICU u_init reads ICU_DATA.
@@ -197,6 +239,12 @@ int main(int argc, char* argv[]) {
     LOGI("========================================");
     LOGI("appspawn-x hybrid spawner starting");
     LOGI("  pid=%d  uid=%d  gid=%d", getpid(), getuid(), getgid());
+    if (aboveBit47()) {
+        int persona = personality(0xffffffff);
+        LOGI("[WL-ADDRESS] %s", persona != -1 && (persona & ADDR_COMPAT_LAYOUT) != 0
+             ? "legacy layout: mmap bottom-up below 2^47"
+             : "default layout: mmap top-down from 2^48");
+    }
     LOGI("========================================");
     dbgMark("M3_after_LOGI_banner");
 
