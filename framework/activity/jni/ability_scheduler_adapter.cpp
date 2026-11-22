@@ -105,13 +105,17 @@ bool wl_managed_await_launch(jlong tokenAddr, int timeoutMs);  // app_scheduler_
 // (about 5 s after the FOREGROUND transaction on the OnePlus), and the app reports it with its first frame
 // (ActivityClientControllerAdapter.activityResumed). An app slower than that to create and draw its first activity was
 // cleaned away: Spotify, 5.0 s after the transaction, got rc=22 for its report and then ScheduleCleanAbility. Android
-// sets no such limit on a launch. So when the app has not reported FOREGROUND WESTLAKE_FOREGROUND_DEADLINE_MS (3500)
+// sets no such limit on a launch. So when the app has not reported FOREGROUND WESTLAKE_FOREGROUND_DEADLINE_MS (1800)
 // after OH asked, the bridge reports it, and the foreground heartbeat starts as after the app's own report; SceneBoard
 // keeps the starting window until the app's root node draws. 0 turns this off.
+// The deadline sits below the timeout's half too (2.5 s): there OH records LIFECYCLE_HALF_TIMEOUT_WARNING and collects
+// the app's stacks, a JSON dump request (SIGDUMP) that ends with a signal to every thread. With 3500, 149 of 168 apps
+// of a phone round got that dump about 5.7 s into their launch; it interrupts every blocking call (an epoll_wait that
+// Zalo's networking does not retry) and runs the app's own signal handlers (Threads' overflowed their stack).
 static void wl_managed_foreground_deadline(jlong tokenAddr) {
     static const int deadlineMs = [] {
         const char* value = getenv("WESTLAKE_FOREGROUND_DEADLINE_MS");
-        return value != nullptr ? atoi(value) : 3500;
+        return value != nullptr ? atoi(value) : 1800;
     }();
     static const bool managed = [] {
         const char* value = getenv("WESTLAKE_MANAGED_LAUNCH");
