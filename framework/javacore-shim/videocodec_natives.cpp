@@ -58,6 +58,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -520,6 +521,7 @@ struct Codec {
     std::map<uint32_t, uint8_t*> covers[2];
     bool heldLogged = false;
     int changesLogged = 0;
+    bool parametersLogged = false;               /* setParameters: its keys are logged once */
 };
 
 const char* logTag(const Codec* v) { return v->audio ? "[WL-AUDIOCODEC]" : "[WL-VIDEOCODEC]"; }
@@ -2024,6 +2026,44 @@ void wSetSurface(JNIEnv* env, jobject thiz, jobject surface)
  */
 void wSetVideoScalingMode(JNIEnv*, jobject, jint) {}
 
+/*
+ * MediaCodec.setParameters, which neither backend registered: ExoPlayer's asynchronous queueing
+ * thread calls it (the operating rate, among others), and the UnsatisfiedLinkError there was
+ * uncaught, so the app ended (L'Equipe, FreeReels). Android hands the keys to the codec, which
+ * ignores those it does not support. These are decoders (no encoder's bitrate, sync-frame
+ * request or suspension), without tunneling, and OH's decoders change nothing else while they run,
+ * so the call is taken as Android's codec takes keys it does not support. The keys are logged once
+ * per codec. A codec released or never set up throws IllegalStateException, as Android's does.
+ */
+void wSetParameters(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray values)
+{
+    if (g_context == nullptr || env->GetLongField(thiz, g_context) == 0) {
+        throwState(env, "setParameters on a released codec");
+        return;
+    }
+    Codec* v = codecOf(env, thiz);
+    static std::atomic<bool> bridgeLogged{false};
+    bool log = v != nullptr ? !v->parametersLogged : !bridgeLogged.exchange(true);
+    if (!log) return;
+    if (v != nullptr) v->parametersLogged = true;
+    std::string names;
+    jsize n = keys != nullptr ? env->GetArrayLength(keys) : 0;
+    for (jsize i = 0; i < n && i < 8; i++) {
+        jstring k = (jstring) env->GetObjectArrayElement(keys, i);
+        if (k == nullptr) continue;
+        const char* c = env->GetStringUTFChars(k, nullptr);
+        if (c != nullptr) {
+            if (!names.empty()) names += ", ";
+            names += c;
+            env->ReleaseStringUTFChars(k, c);
+        }
+        env->DeleteLocalRef(k);
+    }
+    (void) values;
+    vlog("%s setParameters [%s]: taken; a decoder here has none of them to change",
+         v != nullptr ? logTag(v) : "[WL-MEDIACODEC]", names.c_str());
+}
+
 /* Returns how many natives were wrapped; 0 leaves both classes as the bridge registered them. */
 /*
  * MediaCodec.getOwnCodecInfo, which the bridge never registered (ReelShort's player stops on it):
@@ -2174,6 +2214,7 @@ extern "C" int wl_register_video_codec(JNIEnv* env)
         {"native_setCallback", "(Landroid/media/MediaCodec$Callback;)V", (void*) wSetCallback},
         {"getOwnCodecInfo", "()Landroid/media/MediaCodecInfo;", (void*) wOwnCodecInfo},
         {"setVideoScalingMode", "(I)V", (void*) wSetVideoScalingMode},
+        {"setParameters", "([Ljava/lang/String;[Ljava/lang/Object;)V", (void*) wSetParameters},
         {"native_setSurface", "(Landroid/view/Surface;)V", (void*) wSetSurface},
     };
     static const JNINativeMethod kList[] = {
