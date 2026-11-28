@@ -149,11 +149,19 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub {
         }
         final String name = ability;
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        final boolean[] raised = {false};
         for (long delay : new long[] {1200L, 3000L}) {
             main.postDelayed(() -> {
+                // Once raised, this app is behind the host and OH refuses a second start from the background (2097177).
+                if (raised[0]) return;
                 try {
-                    int rc = nativeStartAbility(pkg, name, null, null, null, 0L);
-                    System.err.println("[WL-MANAGED] " + pkg + "'s OH mission to the front (" + why + "): rc=" + rc);
+                    // With this app's own OH ability as the caller: OH refuses a start without one ("dominate
+                    // screen", 2097205 on OH 6.1).
+                    long caller = adapter.core.OhTokenRegistry.anyOhToken();
+                    int rc = nativeStartAbility(pkg, name, null, null, null, caller);
+                    raised[0] = rc == 0;
+                    System.err.println("[WL-MANAGED] " + pkg + "'s OH mission to the front (" + why + "): rc=" + rc
+                            + (caller == 0L ? " (no caller ability)" : ""));
                 } catch (Throwable t) {
                     System.err.println("[WL-MANAGED] " + pkg + "'s OH mission to the front failed: " + t);
                 }
