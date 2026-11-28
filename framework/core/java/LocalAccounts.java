@@ -310,6 +310,26 @@ final class LocalAccounts {
         if (own == null || own.isEmpty()) {
             Context app = ActivityThread.currentApplication();
             own = signers(app.getPackageManager(), app.getPackageName());
+            // Android's account manager reads the authenticator's signature from the package manager, which answers
+            // with the spoofed one for a package that requests FAKE_PACKAGE_SIGNATURE (microG, user-approved 11-26):
+            // apps signed like Google's Play services then see its Google accounts, as they do with microG on Android.
+            try {
+                PackageInfo full = app.getPackageManager().getPackageInfo(app.getPackageName(),
+                        PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_PERMISSIONS
+                                | PackageManager.GET_META_DATA);
+                PackageInfo spoofed = app.getPackageManager().getPackageInfo(app.getPackageName(),
+                        PackageManager.GET_SIGNING_CERTIFICATES);
+                adapter.packagemanager.GuestPackages.fakeHostedSignature(full, spoofed);
+                if (spoofed.signingInfo != null) {
+                    Set<Signature> fake = new java.util.HashSet<>(Arrays.asList(spoofed.signingInfo.getApkContentsSigners()));
+                    if (!fake.equals(own)) {
+                        System.err.println("[WL-ACCOUNTS] authenticator signature: the one this package presents (spoofed)");
+                        own = fake;
+                    }
+                }
+            } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+                System.err.println("[WL-ACCOUNTS] authenticator signature: " + e);
+            }
             sOwnSigners = own;
         }
         return own;
