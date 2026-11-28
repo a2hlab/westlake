@@ -2129,6 +2129,11 @@ public class AppSpawnXInit {
                         }
                     }
 
+                    {
+                        Object sync = adapter.core.LocalSyncSettings.answer(name, args);
+                        if (sync != adapter.core.LocalSyncSettings.NOT_HANDLED) return sync;
+                    }
+
                     Class<?> ret = method.getReturnType();
                     if (ret == void.class) return null;
                     if (ret == boolean.class || ret == Boolean.class) {
