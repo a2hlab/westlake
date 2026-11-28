@@ -395,6 +395,32 @@ final class LocalAccounts {
         return visibleTo(packageName, type, true);
     }
 
+    /**
+     * Android's account picker (ChooseTypeAndAccountActivity) for a package that asked for one
+     * (AccountManager.newChooseAccountIntent): the accounts of the allowed types (and among the allowed accounts,
+     * if named) that the package sees or may be shown; with exactly one and no prompt asked for, the picker returns
+     * it at once and makes it visible to the package, as Android's picker does. Westlake has no picker screen, so
+     * with none or several nothing is chosen. Run in the account manager's own process, which sees every account,
+     * for a package its channel verified. count[0]: how many the package could have been shown.
+     */
+    static Account chooseFor(String packageName, String[] types, java.util.List<Account> allowed, boolean alwaysPrompt,
+            int[] count) {
+        java.util.List<Account> possible = new java.util.ArrayList<>();
+        for (Account account : visibleTo(packageName, null, true)) {
+            if (types != null && !java.util.Arrays.asList(types).contains(account.type)) continue;
+            if (allowed != null && !allowed.contains(account)) continue;
+            possible.add(account);
+        }
+        count[0] = possible.size();
+        if (possible.size() != 1 || alwaysPrompt) return null;
+        Account chosen = possible.get(0);
+        if (!visible(resolveVisibility(chosen, packageName))) {
+            setVisibility(chosen, packageName, AccountManager.VISIBILITY_VISIBLE, true);
+        }
+        System.err.println("[WL-ACCOUNTS] account picker for " + packageName + ": the one account of its types, now visible to it");
+        return chosen;
+    }
+
     /** getAccountVisibility: a package's visibility as resolved, or the stored legacy defaults themselves. */
     private static int visibility(Account account, String packageName) {
         if (AccountManager.PACKAGE_NAME_KEY_LEGACY_VISIBLE.equals(packageName)) {
@@ -778,6 +804,14 @@ final class LocalAccounts {
                         + request.getInt(AccountManager.KEY_CALLER_UID) + ": "
                         + (token != null ? "token" : value == null ? "no result"
                                 : "no token, keys " + new TreeSet<>(value.keySet())));   // the names, never the values
+                // A consent screen of this (the authenticator's) package, for the package that asked: it may start
+                // that screen although it is not exported, as an app starts the KEY_INTENT on Android.
+                android.content.Intent consent = value == null ? null
+                        : value.getParcelable(AccountManager.KEY_INTENT, android.content.Intent.class);
+                if (consent != null && consent.getComponent() != null && who != null
+                        && consent.getComponent().getPackageName().equals(ActivityThread.currentApplication().getPackageName())) {
+                    AccountIntentGrants.grant(who, consent.getComponent());
+                }
                 if (caller != null) caller.onResult(value);
             }
 

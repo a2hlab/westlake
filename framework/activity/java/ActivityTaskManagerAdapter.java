@@ -250,6 +250,7 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub {
     private int startOutside(Intent intent, int flags, IBinder resultTo, ActivityResults.Request request) {
         if (Intent.ACTION_CHOOSER.equals(intent.getAction())) return startChooser(intent, flags, resultTo, request);
         if (!adapter.packagemanager.PackageManagerAdapter.ohHandles(intent) && !sharesText(intent)) {
+            if (answersAccountChooser(intent, request)) return ActivityManager.START_SUCCESS;
             if (alwaysOnAndroid(intent)) {
                 // Apps start these screens unguarded: aat asks for all-files access in Settings as it
                 // starts, socks5 for VPN consent, viewer for a document. Each died when the start
@@ -314,6 +315,78 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub {
         String action = intent.getAction();
         if (Intent.ACTION_MAIN.equals(action) && intent.hasCategory(Intent.CATEGORY_HOME)) return true;
         return action != null && (action.startsWith("android.settings.") || PICKER_ACTIONS.contains(action));
+    }
+
+    private static final String ACCOUNT_CHOOSER = "android.accounts.ChooseTypeAndAccountActivity";
+
+    /**
+     * AccountManager.newChooseAccountIntent: Android's account picker (ChooseTypeAndAccountActivity, a screen of
+     * the "android" package). It answers at once, without a screen, when there is nothing to choose: exactly one
+     * account of the allowed types (and among the allowed accounts, if named) and the caller did not ask to be
+     * prompted always, as Android's picker does; RESULT_CANCELED when there is none. Westlake has no picker screen
+     * yet, so several accounts answer RESULT_CANCELED too, and the log says why. Before, the start reported success
+     * and no result ever came: Aurora Store's "Google" sign-in (with microG) waited for it without end.
+     */
+    private boolean answersAccountChooser(Intent intent, ActivityResults.Request request) {
+        android.content.ComponentName c = intent.getComponent();
+        if (c == null || !"android".equals(c.getPackageName()) || !ACCOUNT_CHOOSER.equals(c.getClassName())) return false;
+        String[] types = intent.getStringArrayExtra("allowableAccountTypes");
+        java.util.ArrayList<android.accounts.Account> allowed =
+                intent.getParcelableArrayListExtra("allowableAccounts", android.accounts.Account.class);
+        boolean alwaysPrompt = intent.getBooleanExtra("alwaysPromptForAccount", false);
+        // The account manager's own process runs the picker's rule (it sees every account and may make the one
+        // chosen visible to this app); this process alone only sees what it was already shown.
+        int[] count = new int[1];
+        android.accounts.Account picked = PlayServicesChannel.chooseAccount(types, allowed, alwaysPrompt, count);
+        if (count[0] >= 0) {
+            int resultCode = android.app.Activity.RESULT_CANCELED;
+            Intent data = null;
+            if (picked != null) {
+                resultCode = android.app.Activity.RESULT_OK;
+                data = new Intent();
+                data.putExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME, picked.name);
+                data.putExtra(android.accounts.AccountManager.KEY_ACCOUNT_TYPE, picked.type);
+            }
+            System.err.println("[ATMA] account chooser for types " + java.util.Arrays.toString(types) + ": " + count[0]
+                    + " account(s) the Play services process could show, " + (picked != null ? "the one returned" : "cancelled"));
+            if (request != null && request.remote == null && request.requestCode >= 0) {
+                final int code = resultCode;
+                final Intent result = data;
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> ActivityResults.sendNow(
+                        request.resultTo, request.resultWho, request.requestCode, code, result));
+            }
+            return true;
+        }
+        java.util.List<android.accounts.Account> found = new java.util.ArrayList<>();
+        try {
+            android.app.Application app = ActivityThread.currentApplication();
+            for (android.accounts.Account account : android.accounts.AccountManager.get(app).getAccounts()) {
+                if (types != null && !java.util.Arrays.asList(types).contains(account.type)) continue;
+                if (allowed != null && !allowed.contains(account)) continue;
+                found.add(account);
+            }
+        } catch (RuntimeException e) {
+            Log.i(TAG, "account chooser: the accounts could not be read: " + e);
+        }
+        int resultCode = android.app.Activity.RESULT_CANCELED;
+        Intent data = null;
+        if (found.size() == 1 && !alwaysPrompt) {
+            resultCode = android.app.Activity.RESULT_OK;
+            data = new Intent();
+            data.putExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME, found.get(0).name);
+            data.putExtra(android.accounts.AccountManager.KEY_ACCOUNT_TYPE, found.get(0).type);
+        }
+        Log.i(TAG, "account chooser for types " + java.util.Arrays.toString(types) + ": " + found.size()
+                + " account(s)" + (resultCode == android.app.Activity.RESULT_OK ? ", the one returned"
+                : found.isEmpty() ? ", cancelled" : alwaysPrompt ? ", cancelled (a prompt was asked for; no picker screen yet)"
+                : ", cancelled (several accounts; no picker screen yet)"));
+        if (request != null && request.remote == null && request.requestCode >= 0) {
+            final int code = resultCode;
+            final Intent result = data;
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> ActivityResults.sendNow(
+                    request.resultTo, request.resultWho, request.requestCode, code, result));
+        }
+        return true;
     }
 
     /** A text share with no target named: the native start copies its text to the clipboard. */

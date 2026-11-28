@@ -110,6 +110,8 @@ public final class PlayServicesChannel {
     private static final int READ_DELEGATED_AUTH = 24;
     private static final int START_PENDING_ACTIVITY = 25;
     private static final int START_CREATOR_ACTIVITY = 26;
+    /** Android's account picker for a verified client, answered without a screen (AccountChooser). */
+    private static final int CHOOSE_ACCOUNT = 27;
     /** From the host to a client's callback: a broadcast for that app, such as a push message. */
     private static final int DELIVER_BROADCAST = 1;
     /** From the host to a client's callback: send one of that app's own PendingIntents. */
@@ -1296,6 +1298,35 @@ public final class PlayServicesChannel {
      * client's, the Play Store's included, once the host has verified who the client is (hostService;
      * LocalServiceBinders asks for it by name). Null if unreachable or refused.
      */
+    /**
+     * Android's account picker, asked of the Play services process, whose account manager sees every account and
+     * runs the picker's rule for this app (AccountChooser). count[0] is how many accounts this app could have been
+     * shown, -1 when the Play services process cannot be asked. The account chosen, or null.
+     */
+    public static android.accounts.Account chooseAccount(String[] types, java.util.List<android.accounts.Account> allowed,
+            boolean alwaysPrompt, int[] count) {
+        count[0] = -1;
+        IBinder root = root(SERVICES);
+        if (root == null) return null;
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeStringArray(types);
+            data.writeTypedList(allowed);
+            data.writeBoolean(alwaysPrompt);
+            root.transact(CHOOSE_ACCOUNT, data, reply, 0);
+            reply.readException();
+            count[0] = reply.readInt();
+            return reply.readTypedObject(android.accounts.Account.CREATOR);
+        } catch (RemoteException | RuntimeException e) {
+            System.err.println(TAG + "account picker failed: " + e);
+            return null;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
     public static IBinder remoteService(String name) {
         IBinder root = root(SERVICES);
         if (root == null) return null;
@@ -1898,11 +1929,24 @@ public final class PlayServicesChannel {
                         throw new SecurityException("delegation refused");
                     }
                 }
+                case CHOOSE_ACCOUNT: {
+                    if (!mIdentityEnforced || mVerifiedInfo == null) throw new SecurityException("account identity not verified");
+                    String[] types = data.createStringArray();
+                    java.util.List<android.accounts.Account> allowed = data.createTypedArrayList(android.accounts.Account.CREATOR);
+                    boolean alwaysPrompt = data.readBoolean();
+                    int[] count = new int[1];
+                    android.accounts.Account chosen = adapter.core.AccountChooser.choose(mVerifiedInfo.packageName, types,
+                            allowed, alwaysPrompt, count);
+                    reply.writeInt(count[0]);
+                    reply.writeTypedObject(chosen, 0);
+                    return true;
+                }
                 case QUERY_ACTIVITIES: {
                     if (!mIdentityEnforced || mVerifiedInfo == null) throw new SecurityException("activity identity not verified");
                     Intent intent = data.readTypedObject(Intent.CREATOR);
                     String type = data.readString(); long queryFlags = data.readLong();
-                    reply.writeTypedList(RemoteActivities.resolveHere(intent, type, queryFlags, mOwnApplication));
+                    reply.writeTypedList(RemoteActivities.resolveHere(intent, type, queryFlags, mOwnApplication,
+                            mVerifiedInfo.packageName));
                     return true;
                 }
                 case START_ACTIVITY_FOR_RESULT: {

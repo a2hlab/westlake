@@ -125,6 +125,11 @@ public final class RemoteActivities {
 
     /** Called on the target host after its channel has verified the client APK and signer. */
     static List<ResolveInfo> resolveHere(Intent intent, String type, long flags, boolean sameApp) {
+        return resolveHere(intent, type, flags, sameApp, null);
+    }
+
+    /** callerPackage: the verified caller, which may start a consent screen the account manager gave it. */
+    static List<ResolveInfo> resolveHere(Intent intent, String type, long flags, boolean sameApp, String callerPackage) {
         List<ResolveInfo> allowed = new ArrayList<>();
         if (!enabled() || intent == null) return allowed;
         for (ResolveInfo match : SourcePackageRegistry.queryActivities(intent, type, flags)) {
@@ -134,7 +139,9 @@ public final class RemoteActivities {
                     || !adapter.packagemanager.SourcePackageRegistry.isEnabled(info)) continue;
             // Permission-bearing foreign activities need a trusted grant service, not permissions
             // self-reported in HELLO or the shared native uid. Fail closed until that exists.
-            if (!sameApp && (!info.exported || (info.permission != null && !info.permission.isEmpty()))) continue;
+            if (!sameApp && (!info.exported || (info.permission != null && !info.permission.isEmpty()))
+                    && !adapter.core.AccountIntentGrants.allows(callerPackage,
+                            new ComponentName(info.packageName, info.name))) continue;
             allowed.add(match);
         }
         return allowed;
@@ -174,7 +181,8 @@ public final class RemoteActivities {
                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION;
         if (intent == null || (intent.getFlags() & grants) != 0)
             throw new SecurityException("remote activity URI grants are not implemented");
-        List<ResolveInfo> matches = resolveHere(intent, intent.getType(), PackageManager.MATCH_DEFAULT_ONLY, sameApp);
+        List<ResolveInfo> matches = resolveHere(intent, intent.getType(), PackageManager.MATCH_DEFAULT_ONLY, sameApp,
+                verifiedPackage);
         if (matches.isEmpty()) throw new SecurityException("activity is not an enabled exported target");
         ActivityInfo info = matches.get(0).activityInfo;
         if (!AppProcesses.runsHere(AppProcesses.activityProcessOf(info)))
