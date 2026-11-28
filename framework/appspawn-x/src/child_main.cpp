@@ -401,10 +401,19 @@ static int wl_finalize_app_privileges() {
         return -1;
     }
     if (prctl(PR_SET_KEEPCAPS, 0, 0, 0, 0) != 0) {
-        fprintf(stderr, "[WESTLAKE-APP-PRIV] PR_SET_KEEPCAPS(0) failed: %s\n",
-                strerror(errno));
-        fflush(stderr);
-        return -1;
+        // A spawner OH init started (the boot service's router, and the spawners it starts) inherits init's
+        // SECBIT_KEEP_CAPS_LOCKED, and the call fails with EPERM. The flag only keeps capabilities across a later uid
+        // change, and every capability is gone by now (checked just below): the locked flag is no privilege.
+        const int failure = errno;
+        const int bits = prctl(PR_GET_SECUREBITS, 0, 0, 0, 0);
+        if (failure != EPERM || bits < 0 || (bits & (1 << 5)) == 0) {   // 1 << 5: SECBIT_KEEP_CAPS_LOCKED
+            fprintf(stderr, "[WESTLAKE-APP-PRIV] PR_SET_KEEPCAPS(0) failed: %s\n",
+                    strerror(failure));
+            fflush(stderr);
+            return -1;
+        }
+        fprintf(stderr, "[WESTLAKE-APP-PRIV] keep-caps is locked (securebits %#x); no capability is left to keep\n",
+                bits);
     }
 
     __user_cap_data_struct verify[2] {};
