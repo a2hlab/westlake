@@ -432,6 +432,20 @@ public class PackageManagerAdapter extends IPackageManager.Stub {
 
     @Override
     public boolean canRequestPackageInstalls(String packageName, int userId) {
+        // Android lets an app that requests REQUEST_INSTALL_PACKAGES start installs once the user allows "install
+        // unknown apps" for it in Settings. Westlake has no such Settings page; it asks the user to confirm each
+        // install instead (InstallerSessions), so an app that requests the permission may ask, and nothing is
+        // installed without that confirmation. An app that does not request it still may not.
+        try {
+            android.content.pm.PackageInfo info = getPackageInfo(packageName,
+                    android.content.pm.PackageManager.GET_PERMISSIONS, userId);
+            if (info == null || info.requestedPermissions == null) return false;
+            for (String permission : info.requestedPermissions) {
+                if (android.Manifest.permission.REQUEST_INSTALL_PACKAGES.equals(permission)) return true;
+            }
+        } catch (RuntimeException e) {
+            System.err.println("[WESTLAKE-PM] canRequestPackageInstalls " + packageName + ": " + e);
+        }
         return false;
     }
 
