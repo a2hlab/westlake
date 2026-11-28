@@ -28,7 +28,19 @@ public final class LocalSyncSettings {
 
     public static Object answer(String name, Object[] a) {
         if (name.contains("Sync") && sLogged.add(name)) System.err.println("[WL-SYNC] " + name);
+        LocalSyncManager.start();
         switch (name) {
+            case "requestSync":
+                LocalSyncManager.request((Account) a[0], (String) a[1], (android.os.Bundle) a[2]);
+                return null;
+            case "sync":
+            case "syncAsUser": {
+                android.content.SyncRequest request = (android.content.SyncRequest) a[0];
+                if (request != null && !request.isPeriodic()) {
+                    LocalSyncManager.request(request.getAccount(), request.getProvider(), request.getBundle());
+                }
+                return null;
+            }
             case "getIsSyncable":
             case "getIsSyncableAsUser":
                 return Integer.valueOf(intValue(key("s", a), -1));
