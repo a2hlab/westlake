@@ -8047,6 +8047,85 @@ uint32_t AFont_getAxisTag(const AFont *font, uint32_t axisIndex) { (void) font; 
 float AFont_getAxisValue(const AFont *font, uint32_t axisIndex) { (void) font; (void) axisIndex; return 0.0f; }
 
 /*
+ * The NDK's font matcher (libandroid, API 29), over the same fonts as the iterator. YouTube's libgoogle3.so imports
+ * AFontMatcher_create and the rest strongly, so the library did not load ("AFontMatcher_create: symbol not found")
+ * and the app stayed on a white screen. The board names its fonts by file: HarmonyOS_Sans*.ttf for Latin, Greek
+ * and Cyrillic, NotoSansCJK-Regular.ttc for Chinese, Japanese and Korean. The matcher answers HarmonyOS Sans (its
+ * italic when asked) for text that does not start with a CJK character, the CJK collection for text that does, and
+ * the whole text as one run; the font has the weight asked for (the board's sans is variable). Without those
+ * files it answers the first font the iterator lists, as Android's matcher always answers with one.
+ */
+typedef struct AFontMatcher {
+    uint16_t weight;
+    bool italic;
+} AFontMatcher;
+
+AFontMatcher *AFontMatcher_create(void)
+{
+    AFontMatcher *matcher = calloc(1, sizeof(*matcher));
+    if (matcher != NULL) matcher->weight = 400;
+    return matcher;
+}
+
+void AFontMatcher_destroy(AFontMatcher *matcher) { free(matcher); }
+
+void AFontMatcher_setStyle(AFontMatcher *matcher, uint16_t weight, bool italic)
+{
+    if (matcher == NULL) return;
+    matcher->weight = weight == 0 ? 400 : weight;
+    matcher->italic = italic;
+}
+
+void AFontMatcher_setLocales(AFontMatcher *matcher, const char *languageTags) { (void) matcher; (void) languageTags; }
+void AFontMatcher_setFamilyVariant(AFontMatcher *matcher, uint32_t familyVariant) { (void) matcher; (void) familyVariant; }
+
+static AFont *westlake_font_file(const char *name, uint16_t weight, bool italic)
+{
+    const char *runtime = getenv("WESTLAKE_RUNTIME_ROOT");
+    char path[512];
+    if (runtime != NULL && *runtime != '\0') {
+        snprintf(path, sizeof(path), "%s/fonts/%s", runtime, name);
+        if (access(path, R_OK) != 0) snprintf(path, sizeof(path), "/system/fonts/%s", name);
+    } else {
+        snprintf(path, sizeof(path), "/system/fonts/%s", name);
+    }
+    if (access(path, R_OK) != 0) return NULL;
+    AFont *font = calloc(1, sizeof(*font));
+    if (font == NULL) return NULL;
+    font->path = strdup(path);
+    if (font->path == NULL) {
+        free(font);
+        return NULL;
+    }
+    font->weight = weight;
+    font->italic = italic;
+    return font;
+}
+
+AFont *AFontMatcher_match(const AFontMatcher *matcher, const char *familyName, const uint16_t *text,
+                          const uint32_t textLength, uint32_t *runLengthOut)
+{
+    (void) familyName;
+    uint16_t weight = matcher != NULL ? matcher->weight : 400;
+    bool italic = matcher != NULL && matcher->italic;
+    if (runLengthOut != NULL) *runLengthOut = textLength;
+    uint16_t first = (text != NULL && textLength > 0) ? text[0] : 0;
+    bool cjk = (first >= 0x2E80 && first <= 0x9FFF) || (first >= 0xAC00 && first <= 0xD7AF) ||
+               (first >= 0xF900 && first <= 0xFAFF) || (first >= 0xFF00 && first <= 0xFFEF);
+    AFont *font = NULL;
+    if (cjk) font = westlake_font_file("NotoSansCJK-Regular.ttc", weight, false);
+    if (font == NULL && italic) font = westlake_font_file("HarmonyOS_Sans_Italic.ttf", weight, true);
+    if (font == NULL) font = westlake_font_file("HarmonyOS_Sans.ttf", weight, false);
+    if (font == NULL) {
+        ASystemFontIterator *iterator = ASystemFontIterator_open();
+        font = iterator != NULL ? ASystemFontIterator_next(iterator) : NULL;
+        ASystemFontIterator_close(iterator);
+        if (font != NULL) font->weight = weight;
+    }
+    return font;
+}
+
+/*
  * setcon. Westlake's app process starts in the launcher's domain (su, from the device shell) and
  * moves to the app's (normal_hap) through OH's HapContext::HapDomainSetcontext, which calls setcon.
  * A datagram socket connected before that keeps the launcher's label, and the app domain may
