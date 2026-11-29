@@ -4,12 +4,14 @@
  * installer: OhManagedBundle, OhAppIcon, OhNativeLibraryCompat) and cannot do without root:
  *
  *   <requests>/<package>/          a directory the Store's uid owns (the same uid owns the installed apps' directory)
- *       bundle.hap                 the app's signed managed OH bundle
+ *       unsigned.hap, profile.json the app's managed OH bundle and its signing profile (signed here into bundle.hap;
+ *                                  or bundle.hap, already signed)
  *       lib/                       its native libraries, already rewritten for OH's loader
- *       request.properties         activity=, native_targets=, native_net_targets= (':'-separated basenames)
+ *       request.properties         activity=, native_targets=, native_net_targets= (':'-separated basenames),
+ *                                  compatible_version= (the bundle's minAPIVersion, for its signature)
  *       READY                      written last
  *
- * For each ready request: `bm install -r` the bundle; read the app's uid and access token from `bm dump`; clone
+ * For each ready request: sign the bundle (OH's hap-sign-tool, below); `bm install -r` it; read the app's uid and access token from `bm dump`; clone
  * an installed app's runtime and stage (hard links: the framework and Westlake's libraries are shared) into the
  * app's own, with its libraries, run.sh (the template's, with the app's eight settings and socket), its spawn
  * request and a fresh data directory; register its spawner's socket and start script for the spawn router, which
@@ -22,6 +24,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -38,6 +41,7 @@
 #define REGISTRY "/data/service/el1/public/westlake-registry/managed"
 #define STAGE_ROOT "/data/local/tmp/a2hlab-installed"
 #define APP_ROOT "/data/app/el2/100/base"
+#define ASSETS "/data/service/el1/public/appspawnx/installer"
 
 static FILE *g_log;
 
@@ -379,6 +383,73 @@ static int fail(const char *request, const char *why) {
     return -1;
 }
 
+/* ---- Signing ----
+ *
+ * The bundle is signed with OH's own hap-sign-tool, its C++ build (developtools/hapsigner/hapsigntool_cpp, built for
+ * the phone; in ASSETS), and the OpenHarmony development credentials in ASSETS/sign (the public samples the PC
+ * signs with): sign-profile, then sign-app, as the PC's sign_development_host.py. It runs as the Store's uid, which
+ * wrote the request: the signer holds no more than the Store. */
+
+/* Runs argv as uid, its output into out (NUL-terminated, truncated); returns its exit status, or 128 + its signal. */
+static int run_as(char *const argv[], uid_t uid, char *out, size_t size) {
+    int pipefd[2];
+    if (pipe(pipefd) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) return -1;
+    if (pid == 0) {
+        dup2(pipefd[1], 1);
+        dup2(pipefd[1], 2);
+        close(pipefd[0]);
+        close(pipefd[1]);
+        if (setgroups(0, NULL) != 0 || setgid(uid) != 0 || setuid(uid) != 0) _exit(126);
+        char *envp[] = {"PATH=/system/bin", NULL};
+        execve(argv[0], argv, envp);
+        _exit(127);
+    }
+    close(pipefd[1]);
+    size_t used = 0;
+    ssize_t n;
+    char sink[4096];
+    while ((n = read(pipefd[0], used + 1 < size ? out + used : sink,
+                     used + 1 < size ? size - used - 1 : sizeof(sink))) > 0) {
+        if (used + 1 < size) used += (size_t) n;
+    }
+    close(pipefd[0]);
+    out[used] = '\0';
+    int status;
+    if (waitpid(pid, &status, 0) < 0) return -1;
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + (WIFSIGNALED(status) ? WTERMSIG(status) : 0);
+}
+
+/* Signs <request>/unsigned.hap with <request>/profile.json into <request>/bundle.hap; 0 on success. */
+static int sign_bundle(const char *request, const char *pkg, uid_t store_uid, const char *compatible) {
+    char json[700], p7b[700], in[700], outp[700], log[16384];
+    snprintf(json, sizeof(json), "%s/profile.json", request);
+    snprintf(p7b, sizeof(p7b), "%s/profile.p7b", request);
+    snprintf(in, sizeof(in), "%s/unsigned.hap", request);
+    snprintf(outp, sizeof(outp), "%s/bundle.hap", request);
+    // The documented public password of OpenHarmony's sample development keystore.
+#define COMMON "-signAlg", "SHA256withECDSA", "-mode", "localSign", "-keystoreFile", ASSETS "/sign/OpenHarmony.p12", \
+               "-keyPwd", "123456", "-keystorePwd", "123456", NULL
+    char *profile_cmd[] = {ASSETS "/hap-sign-tool", "sign-profile", "-keyAlias", "openharmony application profile release",
+                           "-profileCertFile", ASSETS "/sign/OpenHarmonyProfileRelease.pem", "-inFile", json,
+                           "-outFile", p7b, COMMON};
+    char *app_cmd[] = {ASSETS "/hap-sign-tool", "sign-app", "-keyAlias", "openharmony application release",
+                       "-appCertFile", ASSETS "/sign/OpenHarmonyApplication.pem", "-profileFile", p7b, "-inFile", in,
+                       "-outFile", outp, "-compatibleVersion", (char *) compatible, "-signCode", "1", COMMON};
+#undef COMMON
+    char **cmds[] = {profile_cmd, app_cmd};
+    for (int i = 0; i < 2; i++) {
+        int rc = run_as(cmds[i], store_uid, log, sizeof(log));
+        if (rc != 0) {
+            size_t len = strlen(log);
+            say("%s: %s exited %d: %s", pkg, cmds[i][1], rc, len > 1500 ? log + len - 1500 : log);
+            return -1;
+        }
+    }
+    return access(outp, R_OK) == 0 ? 0 : -1;
+}
+
 static int handle(const char *request, const char *pkg, uid_t store_uid) {
     char path[700], props_text_path[700];
     snprintf(props_text_path, sizeof(props_text_path), "%s/request.properties", request);
@@ -388,14 +459,28 @@ static int handle(const char *request, const char *pkg, uid_t store_uid) {
     property(props, "activity", activity, sizeof(activity));
     property(props, "native_targets", targets, sizeof(targets));
     property(props, "native_net_targets", net_targets, sizeof(net_targets));
+    char compatible[16] = "";
+    property(props, "compatible_version", compatible, sizeof(compatible));
     free(props);
     if (!activity[0]) return fail(request, "no activity");
     snprintf(path, sizeof(path), INSTALLED "/%s/base.apk", pkg);
     struct stat st;
     if (stat(path, &st) != 0 || st.st_uid != store_uid) return fail(request, "not published by the Store");
 
-    // 1. OH installs the app's own bundle (-r keeps its uid and data on a reinstall).
+    // An installed app's runtime and stage to clone (and to sign with).
+    char t_runtime[600], t_stage[600];
+    if (find_template(pkg, t_runtime, sizeof(t_runtime), t_stage, sizeof(t_stage)) != 0) {
+        return fail(request, "no installed app to clone a runtime from");
+    }
+
+    // 1. The bundle signed, in a process of its own; then OH installs it (-r keeps its uid and data on a reinstall).
     char out[65536];
+    snprintf(path, sizeof(path), "%s/unsigned.hap", request);
+    if (access(path, R_OK) == 0) {
+        time_t began = time(NULL);
+        if (sign_bundle(request, pkg, store_uid, compatible[0] ? compatible : "20") != 0) return fail(request, "signing");
+        say("%s: signed in %lld s", pkg, (long long) (time(NULL) - began));
+    }
     snprintf(path, sizeof(path), "%s/bundle.hap", request);
     char *install[] = {"/system/bin/bm", "install", "-r", "-p", path, NULL};
     run(install, out, sizeof(out));
@@ -421,10 +506,6 @@ static int handle(const char *request, const char *pkg, uid_t store_uid) {
     }
 
     // 2. The app's runtime and stage, cloned from an installed app's.
-    char t_runtime[600], t_stage[600];
-    if (find_template(pkg, t_runtime, sizeof(t_runtime), t_stage, sizeof(t_stage)) != 0) {
-        return fail(request, "no installed app to clone a runtime from");
-    }
     char suffix[33], runtime[600], stage[600], socket[64];
     random_suffix(suffix);
     snprintf(runtime, sizeof(runtime), APP_ROOT "/%s/files/a2hlab-source-%s", pkg, suffix);
