@@ -34,7 +34,11 @@ public final class LocalContentObservers {
 
     /** Whether this process uses these rather than the plain answers. */
     public static boolean active() {
-        return System.getenv("WESTLAKE_PLAY_SERVICES_SERVE") != null;
+        // WESTLAKE_CONTENT_OBSERVERS=1 turns them on for an app process too: an app that watches its own
+        // provider (Gmail's account list waits for its mail provider's "accounts loaded" change) never heard
+        // of a change without them.
+        return System.getenv("WESTLAKE_PLAY_SERVICES_SERVE") != null
+                || "1".equals(System.getenv("WESTLAKE_CONTENT_OBSERVERS"));
     }
 
     public static void register(Uri uri, boolean descendants, IContentObserver observer) {
