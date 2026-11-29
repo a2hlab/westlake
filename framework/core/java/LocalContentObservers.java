@@ -8,10 +8,8 @@ import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
- * ContentService's observers, within one process. The shared Play services process needs them: it
- * caches Gservices values until told they changed, so an Android ID read as 0 before check-in stayed 0.
- * Other processes keep the plain answers until this has had a regression pass, since delivering
- * changes alters what every app that observes a provider does.
+ * ContentService's observers, within one process. The shared Play services process needs them (it caches
+ * Gservices values until told they changed), and so does any app that watches its own provider.
  */
 public final class LocalContentObservers {
     private static final String TAG = "WL_Observers";
@@ -32,10 +30,23 @@ public final class LocalContentObservers {
 
     private LocalContentObservers() {}
 
-    /** Whether this process uses these rather than the plain answers. */
+    /**
+     * Whether this process delivers them: every process, as Android's ContentService does, unless
+     * WESTLAKE_CONTENT_OBSERVERS=0. They ran only in the shared Play services process at first; an app that
+     * watches its own provider never heard of a change (Gmail's account list waits for its mail provider's
+     * "accounts loaded" notice, and stayed empty).
+     */
     public static boolean active() {
-        return System.getenv("WESTLAKE_PLAY_SERVICES_SERVE") != null;
+        boolean on = !"0".equals(System.getenv("WESTLAKE_CONTENT_OBSERVERS"));
+        if (on && !sLogged) {
+            sLogged = true;
+            Log.i(TAG, "content observers delivered in this process");
+            System.err.println("[WL-OBSERVERS] content observers delivered in this process");
+        }
+        return on;
     }
+
+    private static volatile boolean sLogged;
 
     public static void register(Uri uri, boolean descendants, IContentObserver observer) {
         if (uri != null && observer != null) sRegistrations.add(new Registration(uri, descendants, observer));

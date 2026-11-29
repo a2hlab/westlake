@@ -98,10 +98,74 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub {
         String ability = System.getenv("ASX_LAUNCH_ACTIVITY");
         if (bundle == null || ability == null) return;
         try {
-            int rc = nativeStartAbility(bundle, ability, null, null, null, 0L);
+            // Not nativeStartAbility: under the managed launch its starts of the app's own activities run in this
+            // process (activity_task_manager_adapter.cpp), so it launched the bundle's activity here instead of
+            // raising anything (Play services' settings page, over the account chooser it was meant to bring up).
+            // This is OH's own StartAbility for the bundle's ability, which OH answers by bringing the ability's
+            // mission forward.
+            int rc = nativeStartAbilityInMission(bundle, ability, null, null, null, -1);
             System.err.println("[WL-MANAGED] the app's OH mission to the front (" + why + "): rc=" + rc);
         } catch (Throwable t) {
             System.err.println("[WL-MANAGED] the app's OH mission to the front (" + why + ") failed: " + t);
+        }
+    }
+
+    /**
+     * The caller's side of raiseOwnMission: brings another managed app's OH mission to the front, a while after this
+     * app handed it an activity. A host raising its own mission from the background gets rc 0 from OH and stays
+     * under the caller on OH 7.0 + SceneBoard (Play services' account chooser behind Pinterest's "Continue with
+     * Google"), while the same start made by the app in front brings it up, as it did from the shell. The host's
+     * bundle ability is the activity its managed bundle was made at: from WESTLAKE_HOST_ABILITIES, else its
+     * launcher activity; the starts come after the host has had time to make the activity's window.
+     */
+    // The OH ability of each verified app that started an activity here (its managed bundle's), which it sends with
+    // the start: the host raises the caller with it when the result goes back.
+    private static final java.util.Map<String, String> sAbilities = new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void rememberAbility(String pkg, String ability) {
+        if (pkg != null && ability != null && !ability.isEmpty()) sAbilities.put(pkg, ability);
+    }
+
+    static void raiseMissionOf(String pkg, String why) {
+        if (!"1".equals(System.getenv("WESTLAKE_MANAGED_LAUNCH")) || pkg == null) return;
+        String ability = sAbilities.get(pkg);
+        // A host without a launcher activity (Play services) is named by the launch: WESTLAKE_HOST_ABILITIES
+        // lists package:ability pairs for the hosts the app was given.
+        String hosts = System.getenv("WESTLAKE_HOST_ABILITIES");
+        if (ability == null && hosts != null) for (String pair : hosts.split(",")) {
+            int colon = pair.indexOf(':');
+            if (colon > 0 && pair.substring(0, colon).equals(pkg)) ability = pair.substring(colon + 1);
+        }
+        if (ability == null) try {
+            android.content.Intent launch = android.app.ActivityThread.currentApplication().getPackageManager()
+                    .getLaunchIntentForPackage(pkg);
+            if (launch != null && launch.getComponent() != null) ability = launch.getComponent().getClassName();
+        } catch (Throwable t) {
+            System.err.println("[WL-MANAGED] " + pkg + "'s launcher activity: " + t);
+        }
+        if (ability == null) {
+            System.err.println("[WL-MANAGED] " + pkg + "'s OH mission (" + why + "): no launcher activity");
+            return;
+        }
+        final String name = ability;
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        final boolean[] raised = {false};
+        for (long delay : new long[] {1200L, 3000L}) {
+            main.postDelayed(() -> {
+                // Once raised, this app is behind the host and OH refuses a second start from the background (2097177).
+                if (raised[0]) return;
+                try {
+                    // With this app's own OH ability as the caller: OH refuses a start without one ("dominate
+                    // screen", 2097205 on OH 6.1).
+                    long caller = adapter.core.OhTokenRegistry.anyOhToken();
+                    int rc = nativeStartAbility(pkg, name, null, null, null, caller);
+                    raised[0] = rc == 0;
+                    System.err.println("[WL-MANAGED] " + pkg + "'s OH mission to the front (" + why + "): rc=" + rc
+                            + (caller == 0L ? " (no caller ability)" : ""));
+                } catch (Throwable t) {
+                    System.err.println("[WL-MANAGED] " + pkg + "'s OH mission to the front failed: " + t);
+                }
+            }, delay);
         }
     }
 
@@ -250,6 +314,7 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub {
     private int startOutside(Intent intent, int flags, IBinder resultTo, ActivityResults.Request request) {
         if (Intent.ACTION_CHOOSER.equals(intent.getAction())) return startChooser(intent, flags, resultTo, request);
         if (!adapter.packagemanager.PackageManagerAdapter.ohHandles(intent) && !sharesText(intent)) {
+            if (answersAccountChooser(intent, request)) return ActivityManager.START_SUCCESS;
             if (alwaysOnAndroid(intent)) {
                 // Apps start these screens unguarded: aat asks for all-files access in Settings as it
                 // starts, socks5 for VPN consent, viewer for a document. Each died when the start
@@ -314,6 +379,78 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub {
         String action = intent.getAction();
         if (Intent.ACTION_MAIN.equals(action) && intent.hasCategory(Intent.CATEGORY_HOME)) return true;
         return action != null && (action.startsWith("android.settings.") || PICKER_ACTIONS.contains(action));
+    }
+
+    private static final String ACCOUNT_CHOOSER = "android.accounts.ChooseTypeAndAccountActivity";
+
+    /**
+     * AccountManager.newChooseAccountIntent: Android's account picker (ChooseTypeAndAccountActivity, a screen of
+     * the "android" package). It answers at once, without a screen, when there is nothing to choose: exactly one
+     * account of the allowed types (and among the allowed accounts, if named) and the caller did not ask to be
+     * prompted always, as Android's picker does; RESULT_CANCELED when there is none. Westlake has no picker screen
+     * yet, so several accounts answer RESULT_CANCELED too, and the log says why. Before, the start reported success
+     * and no result ever came: Aurora Store's "Google" sign-in (with microG) waited for it without end.
+     */
+    private boolean answersAccountChooser(Intent intent, ActivityResults.Request request) {
+        android.content.ComponentName c = intent.getComponent();
+        if (c == null || !"android".equals(c.getPackageName()) || !ACCOUNT_CHOOSER.equals(c.getClassName())) return false;
+        String[] types = intent.getStringArrayExtra("allowableAccountTypes");
+        java.util.ArrayList<android.accounts.Account> allowed =
+                intent.getParcelableArrayListExtra("allowableAccounts", android.accounts.Account.class);
+        boolean alwaysPrompt = intent.getBooleanExtra("alwaysPromptForAccount", false);
+        // The account manager's own process runs the picker's rule (it sees every account and may make the one
+        // chosen visible to this app); this process alone only sees what it was already shown.
+        int[] count = new int[1];
+        android.accounts.Account picked = PlayServicesChannel.chooseAccount(types, allowed, alwaysPrompt, count);
+        if (count[0] >= 0) {
+            int resultCode = android.app.Activity.RESULT_CANCELED;
+            Intent data = null;
+            if (picked != null) {
+                resultCode = android.app.Activity.RESULT_OK;
+                data = new Intent();
+                data.putExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME, picked.name);
+                data.putExtra(android.accounts.AccountManager.KEY_ACCOUNT_TYPE, picked.type);
+            }
+            System.err.println("[ATMA] account chooser for types " + java.util.Arrays.toString(types) + ": " + count[0]
+                    + " account(s) the Play services process could show, " + (picked != null ? "the one returned" : "cancelled"));
+            if (request != null && request.remote == null && request.requestCode >= 0) {
+                final int code = resultCode;
+                final Intent result = data;
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> ActivityResults.sendNow(
+                        request.resultTo, request.resultWho, request.requestCode, code, result));
+            }
+            return true;
+        }
+        java.util.List<android.accounts.Account> found = new java.util.ArrayList<>();
+        try {
+            android.app.Application app = ActivityThread.currentApplication();
+            for (android.accounts.Account account : android.accounts.AccountManager.get(app).getAccounts()) {
+                if (types != null && !java.util.Arrays.asList(types).contains(account.type)) continue;
+                if (allowed != null && !allowed.contains(account)) continue;
+                found.add(account);
+            }
+        } catch (RuntimeException e) {
+            Log.i(TAG, "account chooser: the accounts could not be read: " + e);
+        }
+        int resultCode = android.app.Activity.RESULT_CANCELED;
+        Intent data = null;
+        if (found.size() == 1 && !alwaysPrompt) {
+            resultCode = android.app.Activity.RESULT_OK;
+            data = new Intent();
+            data.putExtra(android.accounts.AccountManager.KEY_ACCOUNT_NAME, found.get(0).name);
+            data.putExtra(android.accounts.AccountManager.KEY_ACCOUNT_TYPE, found.get(0).type);
+        }
+        Log.i(TAG, "account chooser for types " + java.util.Arrays.toString(types) + ": " + found.size()
+                + " account(s)" + (resultCode == android.app.Activity.RESULT_OK ? ", the one returned"
+                : found.isEmpty() ? ", cancelled" : alwaysPrompt ? ", cancelled (a prompt was asked for; no picker screen yet)"
+                : ", cancelled (several accounts; no picker screen yet)"));
+        if (request != null && request.remote == null && request.requestCode >= 0) {
+            final int code = resultCode;
+            final Intent result = data;
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> ActivityResults.sendNow(
+                    request.resultTo, request.resultWho, request.requestCode, code, result));
+        }
+        return true;
     }
 
     /** A text share with no target named: the native start copies its text to the clipboard. */

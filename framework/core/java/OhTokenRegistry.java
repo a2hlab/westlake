@@ -52,6 +52,18 @@ public final class OhTokenRegistry {
         return b;
     }
 
+    /**
+     * An OH ability token this process holds (0 if none): the caller token of a start this app makes on its own
+     * behalf. OH refuses an app's start without one as "dominate screen" (ability_permission_util, ERR_INVALID_CALLER
+     * 2097205) unless the target is on the system's allow list.
+     */
+    public static long anyOhToken() {
+        for (Long addr : sOhToAndroid.keySet()) {
+            if (addr != null && addr.longValue() != 0L) return addr.longValue();
+        }
+        return 0L;
+    }
+
     public static IBinder findByOhToken(long ohTokenAddr) {
         return sOhToAndroid.get(ohTokenAddr);
     }

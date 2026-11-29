@@ -82,6 +82,7 @@ public final class RemoteActivities {
             pending.cancellation = cancellation;
             if (pending.done.get()) pending.cancelRemote();
             event("start_sent target=" + target.packageName + " process=" + target.processName);
+            ActivityTaskManagerAdapter.raiseMissionOf(target.packageName, "an activity this app started there");
             return ActivityManager.START_SUCCESS;
         } catch (RemoteException | RuntimeException error) {
             pending.abandon();
@@ -115,6 +116,7 @@ public final class RemoteActivities {
             if (pending.cancellation == null) { pending.abandon(); return ActivityManager.START_CANCELED; }
             if (pending.done.get()) pending.cancelRemote();
             event("pending_activity_sent creator=" + facts.packageName);
+            ActivityTaskManagerAdapter.raiseMissionOf(facts.packageName, "a pending activity this app started there");
             return ActivityManager.START_SUCCESS;
         } catch (RemoteException | RuntimeException error) {
             pending.abandon();
@@ -125,6 +127,11 @@ public final class RemoteActivities {
 
     /** Called on the target host after its channel has verified the client APK and signer. */
     static List<ResolveInfo> resolveHere(Intent intent, String type, long flags, boolean sameApp) {
+        return resolveHere(intent, type, flags, sameApp, null);
+    }
+
+    /** callerPackage: the verified caller, which may start a consent screen the account manager gave it. */
+    static List<ResolveInfo> resolveHere(Intent intent, String type, long flags, boolean sameApp, String callerPackage) {
         List<ResolveInfo> allowed = new ArrayList<>();
         if (!enabled() || intent == null) return allowed;
         for (ResolveInfo match : SourcePackageRegistry.queryActivities(intent, type, flags)) {
@@ -134,7 +141,9 @@ public final class RemoteActivities {
                     || !adapter.packagemanager.SourcePackageRegistry.isEnabled(info)) continue;
             // Permission-bearing foreign activities need a trusted grant service, not permissions
             // self-reported in HELLO or the shared native uid. Fail closed until that exists.
-            if (!sameApp && (!info.exported || (info.permission != null && !info.permission.isEmpty()))) continue;
+            if (!sameApp && (!info.exported || (info.permission != null && !info.permission.isEmpty()))
+                    && !adapter.core.AccountIntentGrants.allows(callerPackage,
+                            new ComponentName(info.packageName, info.name))) continue;
             allowed.add(match);
         }
         return allowed;
@@ -174,7 +183,8 @@ public final class RemoteActivities {
                 | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION;
         if (intent == null || (intent.getFlags() & grants) != 0)
             throw new SecurityException("remote activity URI grants are not implemented");
-        List<ResolveInfo> matches = resolveHere(intent, intent.getType(), PackageManager.MATCH_DEFAULT_ONLY, sameApp);
+        List<ResolveInfo> matches = resolveHere(intent, intent.getType(), PackageManager.MATCH_DEFAULT_ONLY, sameApp,
+                verifiedPackage);
         if (matches.isEmpty()) throw new SecurityException("activity is not an enabled exported target");
         ActivityInfo info = matches.get(0).activityInfo;
         if (!AppProcesses.runsHere(AppProcesses.activityProcessOf(info)))
@@ -385,6 +395,9 @@ public final class RemoteActivities {
                         data.writeInterfaceToken(RESULT); data.writeInt(result); data.writeTypedObject(intent, 0);
                         callback.transact(1, data, null, IBinder.FLAG_ONEWAY);
                         event("result_sent caller=" + caller.getPackageName() + " result_code=" + result);
+                        // The caller raises its own mission when the result arrives, from the background, which OH
+                        // 7.0 + SceneBoard does not bring forward; this host, still in front, raises it too.
+                        ActivityTaskManagerAdapter.raiseMissionOf(caller.getPackageName(), "the result went back");
                     } catch (RemoteException | RuntimeException error) { event("result_peer_unavailable=true"); }
                     finally { data.recycle(); }
                 }

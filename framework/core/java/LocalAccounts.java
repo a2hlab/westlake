@@ -310,6 +310,26 @@ final class LocalAccounts {
         if (own == null || own.isEmpty()) {
             Context app = ActivityThread.currentApplication();
             own = signers(app.getPackageManager(), app.getPackageName());
+            // Android's account manager reads the authenticator's signature from the package manager, which answers
+            // with the spoofed one for a package that requests FAKE_PACKAGE_SIGNATURE (microG, user-approved 11-26):
+            // apps signed like Google's Play services then see its Google accounts, as they do with microG on Android.
+            try {
+                PackageInfo full = app.getPackageManager().getPackageInfo(app.getPackageName(),
+                        PackageManager.GET_SIGNING_CERTIFICATES | PackageManager.GET_PERMISSIONS
+                                | PackageManager.GET_META_DATA);
+                PackageInfo spoofed = app.getPackageManager().getPackageInfo(app.getPackageName(),
+                        PackageManager.GET_SIGNING_CERTIFICATES);
+                adapter.packagemanager.GuestPackages.fakeHostedSignature(full, spoofed);
+                if (spoofed.signingInfo != null) {
+                    Set<Signature> fake = new java.util.HashSet<>(Arrays.asList(spoofed.signingInfo.getApkContentsSigners()));
+                    if (!fake.equals(own)) {
+                        System.err.println("[WL-ACCOUNTS] authenticator signature: the one this package presents (spoofed)");
+                        own = fake;
+                    }
+                }
+            } catch (PackageManager.NameNotFoundException | RuntimeException e) {
+                System.err.println("[WL-ACCOUNTS] authenticator signature: " + e);
+            }
             sOwnSigners = own;
         }
         return own;
@@ -380,6 +400,9 @@ final class LocalAccounts {
             System.err.println("[WL-ACCOUNTS] accounts of " + (type != null ? type : "every type") + " for "
                     + packageName + ": " + counts);
         }
+        // An app that sees an account was told when it became visible to it (LOGIN_ACCOUNTS_CHANGED), as
+        // Android tells every app on each change; here it may have become visible before this process ran.
+        if (!shown.isEmpty() && !includeManagedNotVisible) accountsChangedFor(packageName);
         return shown.toArray(new Account[0]);
     }
 
@@ -393,6 +416,32 @@ final class LocalAccounts {
         if (type == null) return visibleTo(caller, null, false);
         if (!managedByCaller()) return new Account[0];
         return visibleTo(packageName, type, true);
+    }
+
+    /**
+     * Android's account picker (ChooseTypeAndAccountActivity) for a package that asked for one
+     * (AccountManager.newChooseAccountIntent): the accounts of the allowed types (and among the allowed accounts,
+     * if named) that the package sees or may be shown; with exactly one and no prompt asked for, the picker returns
+     * it at once and makes it visible to the package, as Android's picker does. Westlake has no picker screen, so
+     * with none or several nothing is chosen. Run in the account manager's own process, which sees every account,
+     * for a package its channel verified. count[0]: how many the package could have been shown.
+     */
+    static Account chooseFor(String packageName, String[] types, java.util.List<Account> allowed, boolean alwaysPrompt,
+            int[] count) {
+        java.util.List<Account> possible = new java.util.ArrayList<>();
+        for (Account account : visibleTo(packageName, null, true)) {
+            if (types != null && !java.util.Arrays.asList(types).contains(account.type)) continue;
+            if (allowed != null && !allowed.contains(account)) continue;
+            possible.add(account);
+        }
+        count[0] = possible.size();
+        if (possible.size() != 1 || alwaysPrompt) return null;
+        Account chosen = possible.get(0);
+        if (!visible(resolveVisibility(chosen, packageName))) {
+            setVisibility(chosen, packageName, AccountManager.VISIBILITY_VISIBLE, true);
+        }
+        System.err.println("[WL-ACCOUNTS] account picker for " + packageName + ": the one account of its types, now visible to it");
+        return chosen;
     }
 
     /** getAccountVisibility: a package's visibility as resolved, or the stored legacy defaults themselves. */
@@ -440,6 +489,7 @@ final class LocalAccounts {
                 save();
             }
         }
+        if (notify && !special) accountsChangedFor(packageName);
         if (!changedValue) return true;
         System.err.println("[WL-ACCOUNTS] visibility of an account of type " + account.type + " for " + packageName
                 + ": " + newVisibility);
@@ -526,6 +576,33 @@ final class LocalAccounts {
      * (PlayServicesChannel.deliverToLiveClient). An app that has gone is not started for it: its listener went
      * with its process, and Android wakes an app for this broadcast only if it declares a receiver for it.
      */
+    private static final Set<String> sToldChanged = java.util.Collections.synchronizedSet(new TreeSet<>());
+
+    /**
+     * LOGIN_ACCOUNTS_CHANGED for another app: AccountManagerService sends it (sendAccountsChangedBroadcast) on every
+     * setAccountVisibility, to every app, and it is exempt from Android 8's implicit-broadcast limits, so an app's
+     * manifest receiver gets it. Gmail adds a Google account to its own mail accounts there
+     * (AccountsChangedReceiver) after Play services made the account visible to it; this process's broadcast
+     * reached only its own package, and Gmail listed no address. Told once per package per process: Play
+     * services sets the same visibility again and again.
+     */
+    private static void accountsChangedFor(String packageName) {
+        Context app = ActivityThread.currentApplication();
+        if (app == null || packageName.equals(app.getPackageName()) || !sToldChanged.add(packageName)) return;
+        Intent intent = new Intent(AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION).setPackage(packageName)
+                .addFlags(Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND);
+        boolean delivered;
+        try {
+            delivered = (Boolean) Class.forName("adapter.activity.PlayServicesChannel")
+                    .getMethod("deliverToLiveClient", Intent.class).invoke(null, intent);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            delivered = false;
+        }
+        if (!delivered) sToldChanged.remove(packageName);
+        System.err.println("[WL-ACCOUNTS] accounts changed, for " + packageName + ": "
+                + (delivered ? "told it" : "not connected, not told"));
+    }
+
     private static void notifyPackage(String packageName) {
         Intent intent = new Intent(AccountManager.ACTION_VISIBLE_ACCOUNTS_CHANGED).setPackage(packageName)
                 .addFlags(Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND);
@@ -778,6 +855,14 @@ final class LocalAccounts {
                         + request.getInt(AccountManager.KEY_CALLER_UID) + ": "
                         + (token != null ? "token" : value == null ? "no result"
                                 : "no token, keys " + new TreeSet<>(value.keySet())));   // the names, never the values
+                // A consent screen of this (the authenticator's) package, for the package that asked: it may start
+                // that screen although it is not exported, as an app starts the KEY_INTENT on Android.
+                android.content.Intent consent = value == null ? null
+                        : value.getParcelable(AccountManager.KEY_INTENT, android.content.Intent.class);
+                if (consent != null && consent.getComponent() != null && who != null
+                        && consent.getComponent().getPackageName().equals(ActivityThread.currentApplication().getPackageName())) {
+                    AccountIntentGrants.grant(who, consent.getComponent());
+                }
                 if (caller != null) caller.onResult(value);
             }
 
