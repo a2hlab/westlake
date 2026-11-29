@@ -400,6 +400,9 @@ final class LocalAccounts {
             System.err.println("[WL-ACCOUNTS] accounts of " + (type != null ? type : "every type") + " for "
                     + packageName + ": " + counts);
         }
+        // An app that sees an account was told when it became visible to it (LOGIN_ACCOUNTS_CHANGED), as
+        // Android tells every app on each change; here it may have become visible before this process ran.
+        if (!shown.isEmpty() && !includeManagedNotVisible) accountsChangedFor(packageName);
         return shown.toArray(new Account[0]);
     }
 
@@ -486,6 +489,7 @@ final class LocalAccounts {
                 save();
             }
         }
+        if (notify && !special) accountsChangedFor(packageName);
         if (!changedValue) return true;
         System.err.println("[WL-ACCOUNTS] visibility of an account of type " + account.type + " for " + packageName
                 + ": " + newVisibility);
@@ -572,6 +576,33 @@ final class LocalAccounts {
      * (PlayServicesChannel.deliverToLiveClient). An app that has gone is not started for it: its listener went
      * with its process, and Android wakes an app for this broadcast only if it declares a receiver for it.
      */
+    private static final Set<String> sToldChanged = java.util.Collections.synchronizedSet(new TreeSet<>());
+
+    /**
+     * LOGIN_ACCOUNTS_CHANGED for another app: AccountManagerService sends it (sendAccountsChangedBroadcast) on every
+     * setAccountVisibility, to every app, and it is exempt from Android 8's implicit-broadcast limits, so an app's
+     * manifest receiver gets it. Gmail adds a Google account to its own mail accounts there
+     * (AccountsChangedReceiver) after Play services made the account visible to it; this process's broadcast
+     * reached only its own package, and Gmail listed no address. Told once per package per process: Play
+     * services sets the same visibility again and again.
+     */
+    private static void accountsChangedFor(String packageName) {
+        Context app = ActivityThread.currentApplication();
+        if (app == null || packageName.equals(app.getPackageName()) || !sToldChanged.add(packageName)) return;
+        Intent intent = new Intent(AccountManager.LOGIN_ACCOUNTS_CHANGED_ACTION).setPackage(packageName)
+                .addFlags(Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND);
+        boolean delivered;
+        try {
+            delivered = (Boolean) Class.forName("adapter.activity.PlayServicesChannel")
+                    .getMethod("deliverToLiveClient", Intent.class).invoke(null, intent);
+        } catch (ReflectiveOperationException | RuntimeException e) {
+            delivered = false;
+        }
+        if (!delivered) sToldChanged.remove(packageName);
+        System.err.println("[WL-ACCOUNTS] accounts changed, for " + packageName + ": "
+                + (delivered ? "told it" : "not connected, not told"));
+    }
+
     private static void notifyPackage(String packageName) {
         Intent intent = new Intent(AccountManager.ACTION_VISIBLE_ACCOUNTS_CHANGED).setPackage(packageName)
                 .addFlags(Intent.FLAG_RECEIVER_INCLUDE_BACKGROUND);
