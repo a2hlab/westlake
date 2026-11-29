@@ -842,6 +842,66 @@ public final class PlayServicesChannel {
         }
     }
 
+    /**
+     * The Play hosts' answers about their own packages, kept in this app's data folder: given while the host's
+     * process is not running (a live answer always replaces them). Only package and application info, the
+     * questions an app asks to learn whether Play services or the Play Store is installed.
+     */
+    private static final class SavedAnswers {
+        private static final Set<String> sKeptLogged = Collections.synchronizedSet(new HashSet<>());
+        private static java.io.File file(String packageName, String kind, long flags) {
+            android.app.Application app = ActivityThread.currentApplication();
+            if (app == null) return null;
+            java.io.File dir = new java.io.File(app.getDataDir(), "westlake-play-packages");
+            dir.mkdirs();
+            return new java.io.File(dir, packageName + "-" + kind + "-" + Long.toHexString(flags) + ".parcel");
+        }
+
+        static void save(String packageName, String kind, long flags, android.os.Parcelable value) {
+            java.io.File f = file(packageName, kind, flags);
+            if (f == null) return;
+            if (value == null) {
+                f.delete();
+                return;
+            }
+            Parcel p = Parcel.obtain();
+            try {
+                p.writeTypedObject(value, 0);
+                java.io.File tmp = new java.io.File(f.getPath() + ".tmp");
+                try (java.io.FileOutputStream out = new java.io.FileOutputStream(tmp)) {
+                    out.write(p.marshall());
+                }
+                if (!tmp.renameTo(f)) tmp.delete();
+                if (sKeptLogged.add(f.getName())) System.err.println(TAG + "kept the " + kind + " info of " + packageName);
+            } catch (IOException | RuntimeException e) {
+                System.err.println(TAG + "could not keep the answer about " + packageName + ": " + e);
+            } finally {
+                p.recycle();
+            }
+        }
+
+        static <T> T load(String packageName, String kind, long flags, android.os.Parcelable.Creator<T> creator) {
+            java.io.File f = file(packageName, kind, flags);
+            if (f == null || !f.isFile()) return null;
+            Parcel p = Parcel.obtain();
+            try {
+                byte[] bytes = java.nio.file.Files.readAllBytes(f.toPath());
+                p.unmarshall(bytes, 0, bytes.length);
+                p.setDataPosition(0);
+                T value = p.readTypedObject(creator);
+                if (value != null && sKeptLogged.add("used " + f.getName())) {
+                    System.err.println(TAG + packageName + " is not running: its kept " + kind + " info answers");
+                }
+                return value;
+            } catch (IOException | RuntimeException e) {
+                f.delete();
+                return null;
+            } finally {
+                p.recycle();
+            }
+        }
+    }
+
     private static final class ClientSource implements RemotePackages.Source {
         @Override
         public boolean owns(String packageName) {
@@ -850,7 +910,10 @@ public final class PlayServicesChannel {
             if (packageName.equals(ownPackage())) return false;
             if (sPresent.contains(packageName)) return true;
             IBinder root = root(channelFor(packageName));
-            if (root == null) return false; // Not remembered: the other process may come back.
+            // The host is down: Android answers for an installed package whether or not its process runs, so a
+            // package this app was told about before is still there (Gmail's "requires the Google Play Store"
+            // whenever the Store's process was not running). Otherwise not remembered: it may come back.
+            if (root == null) return SavedAnswers.load(packageName, "package", 0, PackageInfo.CREATOR) != null;
             if (packageInfo(packageName, 0) != null) {
                 sPresent.add(packageName);
                 return true;
@@ -862,19 +925,29 @@ public final class PlayServicesChannel {
         @Override
         public PackageInfo packageInfo(String packageName, long flags) {
             Channel c = channelFor(packageName);
-            return localize(c, callForObject(c, PACKAGE_INFO, PackageInfo.CREATOR, data -> {
+            if (root(c) == null) {
+                PackageInfo kept = SavedAnswers.load(packageName, "package", flags, PackageInfo.CREATOR);
+                return kept != null ? kept : SavedAnswers.load(packageName, "package", 0, PackageInfo.CREATOR);
+            }
+            PackageInfo live = localize(c, callForObject(c, PACKAGE_INFO, PackageInfo.CREATOR, data -> {
                 data.writeString(packageName);
                 data.writeLong(flags);
             }));
+            SavedAnswers.save(packageName, "package", flags, live);
+            if (live != null && flags != 0) SavedAnswers.save(packageName, "package", 0, live);
+            return live;
         }
 
         @Override
         public ApplicationInfo applicationInfo(String packageName, long flags) {
             Channel c = channelFor(packageName);
-            return localize(c, callForObject(c, APPLICATION_INFO, ApplicationInfo.CREATOR, data -> {
+            if (root(c) == null) return SavedAnswers.load(packageName, "application", flags, ApplicationInfo.CREATOR);
+            ApplicationInfo live = localize(c, callForObject(c, APPLICATION_INFO, ApplicationInfo.CREATOR, data -> {
                 data.writeString(packageName);
                 data.writeLong(flags);
             }));
+            SavedAnswers.save(packageName, "application", flags, live);
+            return live;
         }
 
         @Override
