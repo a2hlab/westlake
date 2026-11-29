@@ -37,9 +37,17 @@ public final class LocalContentObservers {
         // WESTLAKE_CONTENT_OBSERVERS=1 turns them on for an app process too: an app that watches its own
         // provider (Gmail's account list waits for its mail provider's "accounts loaded" change) never heard
         // of a change without them.
-        return System.getenv("WESTLAKE_PLAY_SERVICES_SERVE") != null
+        boolean on = System.getenv("WESTLAKE_PLAY_SERVICES_SERVE") != null
                 || "1".equals(System.getenv("WESTLAKE_CONTENT_OBSERVERS"));
+        if (on && !sLogged) {
+            sLogged = true;
+            Log.i(TAG, "content observers delivered in this process");
+            System.err.println("[WL-OBSERVERS] content observers delivered in this process");
+        }
+        return on;
     }
+
+    private static volatile boolean sLogged;
 
     public static void register(Uri uri, boolean descendants, IContentObserver observer) {
         if (uri != null && observer != null) sRegistrations.add(new Registration(uri, descendants, observer));
