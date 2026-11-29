@@ -4,15 +4,16 @@
  * installer: OhManagedBundle, OhAppIcon, OhNativeLibraryCompat) and cannot do without root:
  *
  *   <requests>/<package>/          a directory the Store's uid owns (the same uid owns the installed apps' directory)
- *       unsigned.hap, profile.json the app's managed OH bundle and its signing profile (signed here into bundle.hap;
- *                                  or bundle.hap, already signed)
+ *       unsigned.hap, profile.json the app's managed OH bundle and its signing profile (signed here into bundle.hap
+ *                                  when it is to be signed; or bundle.hap, already signed)
  *       lib/                       its native libraries, already rewritten for OH's loader
  *       request.properties         activity=, native_targets=, native_net_targets= (':'-separated basenames),
  *                                  compatible_version= (the bundle's minAPIVersion, for its signature)
  *       READY                      written last
  *
- * For each ready request: sign the bundle (OH's hap-sign-tool, below); `bm install -r` it; read the app's uid and access token from `bm dump`; clone
- * an installed app's runtime and stage (hard links: the framework and Westlake's libraries are shared) into the
+ * For each ready request: `bm install -r` the bundle, unsigned where the image's bundle manager takes Westlake managed
+ * bundles so (westlake-oneplus westlake_bms_ext), else signed (OH's hap-sign-tool, below); read the app's uid and
+ * access token from `bm dump`; clone an installed app's runtime and stage (hard links: the framework and Westlake's libraries are shared) into the
  * app's own, with its libraries, run.sh (the template's, with the app's eight settings and socket), its spawn
  * request and a fresh data directory; register its spawner's socket and start script for the spawn router, which
  * starts the spawner when the app's icon is tapped; and write RESULT. What the PC's launcher (manifest
@@ -42,6 +43,7 @@
 #define STAGE_ROOT "/data/local/tmp/a2hlab-installed"
 #define APP_ROOT "/data/app/el2/100/base"
 #define ASSETS "/data/service/el1/public/appspawnx/installer"
+#define BMS_EXTENSIONS "/system/etc/app/bms-extensions.json"
 
 static FILE *g_log;
 
@@ -450,6 +452,22 @@ static int sign_bundle(const char *request, const char *pkg, uid_t store_uid, co
     return access(outp, R_OK) == 0 ? 0 : -1;
 }
 
+/* Whether OH installs pkg's managed bundle unsigned: this image's bundle manager has Westlake's extension, and the app
+ * is not installed yet or was installed unsigned (its app identifier is the extension's). */
+static int unsigned_install(const char *pkg) {
+    char *config = read_file(BMS_EXTENSIONS, NULL);
+    int extension = config != NULL && strstr(config, "\"WestlakeBundleMgrExt\"") != NULL;
+    free(config);
+    if (!extension) return 0;
+    static char out[65536];
+    char *dump[] = {"/system/bin/bm", "dump", "-n", (char *) pkg, NULL};
+    run(dump, out, sizeof(out));
+    if (strstr(out, "\"appId\"") == NULL) return 1;   // not installed
+    char identifier[300];
+    snprintf(identifier, sizeof(identifier), "\"appIdentifier\": \"westlake.%s\"", pkg);
+    return strstr(out, identifier) != NULL;
+}
+
 static int handle(const char *request, const char *pkg, uid_t store_uid) {
     char path[700], props_text_path[700];
     snprintf(props_text_path, sizeof(props_text_path), "%s/request.properties", request);
@@ -473,15 +491,21 @@ static int handle(const char *request, const char *pkg, uid_t store_uid) {
         return fail(request, "no installed app to clone a runtime from");
     }
 
-    // 1. The bundle signed, in a process of its own; then OH installs it (-r keeps its uid and data on a reinstall).
+    // 1. OH installs the bundle (-r keeps its uid and data on a reinstall): unsigned where this image's bundle manager
+    // takes Westlake managed bundles so (westlake_bms_ext), signed where it does not or where the app is installed
+    // signed already (an update must keep its signer).
     char out[65536];
     snprintf(path, sizeof(path), "%s/unsigned.hap", request);
-    if (access(path, R_OK) == 0) {
+    if (access(path, R_OK) == 0 && !unsigned_install(pkg)) {
         time_t began = time(NULL);
         if (sign_bundle(request, pkg, store_uid, compatible[0] ? compatible : "20") != 0) return fail(request, "signing");
         say("%s: signed in %lld s", pkg, (long long) (time(NULL) - began));
+        snprintf(path, sizeof(path), "%s/bundle.hap", request);
+    } else if (access(path, R_OK) == 0) {
+        say("%s: installed unsigned, as a Westlake managed bundle", pkg);
+    } else {
+        snprintf(path, sizeof(path), "%s/bundle.hap", request);
     }
-    snprintf(path, sizeof(path), "%s/bundle.hap", request);
     char *install[] = {"/system/bin/bm", "install", "-r", "-p", path, NULL};
     run(install, out, sizeof(out));
     if (strstr(out, "successfully") == NULL) return fail(request, "bm install did not succeed");
