@@ -5509,6 +5509,15 @@ void OHInputBridge::subscribeMmi(int32_t sessionId) {
     // consumer forwards it to the focused app's ViewRoot
     // (getActiveSessionId -> dispatchTouchViaViewRoot), making 2nd-layer windows
     // clickable. HANDLE_EVENT_TYPE_KP = key + pointer.
+    // Not in a managed launch (ADR-0008): each app has its own OH windows there, and OH delivers their input through
+    // the window consumer above. AddMonitor is a system API that the input service refuses an app (-201, "system
+    // api is called by non-system app"); every app process asked for it on every start, and the input service crashed
+    // in its binder threads releasing references (BinderInvoker::ProcDeferredDecRefs), mostly minutes after a boot
+    // while the first managed apps started.
+    if (const char* managed = getenv("WESTLAKE_MANAGED_LAUNCH"); managed != nullptr && strcmp(managed, "1") == 0) {
+        LOGI("subscribeMmi: managed launch, no global input monitor (per-window consumer only)");
+        return;
+    }
     int32_t monId = OHOS::MMI::InputManager::GetInstance()->AddMonitor(mmiConsumer_);
     if (monId < 0) {
         LOGE("subscribeMmi: AddMonitor rc=%d (ohos.permission.INPUT_MONITORING?) "
