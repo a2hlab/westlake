@@ -20,11 +20,13 @@
  * probe_source_app.py) writes for an installed managed app, without a PC.
  *
  * Usage: westlake_installd [--once] [<requests directory>]
+ *        westlake_installd --refresh   (every installed app's runtime gets the current framework; after a restage)
  */
 #define _GNU_SOURCE
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <ftw.h>
 #include <grp.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -34,6 +36,7 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/wait.h>
+#include <signal.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -468,6 +471,194 @@ static int unsigned_install(const char *pkg) {
     return strstr(out, identifier) != NULL;
 }
 
+/* ---- The current framework ----
+ *
+ * A new app's runtime is cloned from an installed app's, and so was its framework: whatever that app was set up
+ * with. The Play Store host's runtime is renewed with every restage of the phone's framework, so it holds the
+ * current one: every part an app's runtime shares with it (the framework jars and boot image, Westlake's and
+ * Android's libraries, appspawn-x, resources) is taken from it instead. The app's own parts stay: run.sh, its
+ * spawn request, libraries, data and namespace directories, and the guest packages ordinary apps carry. */
+
+static const char *const OWN_PARTS[] = {"lib", "run.sh", "spawn-request.bin", "app-data", "private-tmp", "data",
+                                        "namespace-*", "parent.log", "guests", "webview-t-data", NULL};
+
+static int remove_entry(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
+    (void) st; (void) ftw;
+    return flag == FTW_DP ? rmdir(path) : unlink(path);
+}
+
+static int is_own_part(const char *name) {
+    for (const char *const *s = OWN_PARTS; *s; s++) {
+        size_t n = strlen(*s);
+        if ((*s)[n - 1] == '*' ? strncmp(name, *s, n - 1) == 0 : strcmp(name, *s) == 0) return 1;
+    }
+    return 0;
+}
+
+/* The Play Store host's runtime (the current framework), from its start script; 0 if found. */
+static int store_runtime(char *out, size_t size) {
+    char path[600];
+    snprintf(path, sizeof(path), REGISTRY "/com.android.vending.start");
+    char *text = read_file(path, NULL);
+    char *ns = text ? strstr(text, "/source_app_namespace ") : NULL;
+    int rc = -1;
+    if (ns) {
+        char *rt = ns + strlen("/source_app_namespace ");
+        char *end = strchr(rt, ' ');
+        if (end && (size_t) (end - rt) < size) {
+            memcpy(out, rt, (size_t) (end - rt));
+            out[end - rt] = '\0';
+            rc = access(out, R_OK) == 0 ? 0 : -1;
+        }
+    }
+    free(text);
+    return rc;
+}
+
+/* Whether directory b holds the same tree as a: the same names, and the same files (hard links of them). */
+static int same_tree(const char *a, const char *b) {
+    DIR *da = opendir(a);
+    if (da == NULL) return 0;
+    int same = 1, count_a = 0;
+    struct dirent *e;
+    while (same && (e = readdir(da)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        count_a++;
+        char x[700], y[700];
+        snprintf(x, sizeof(x), "%s/%s", a, e->d_name);
+        snprintf(y, sizeof(y), "%s/%s", b, e->d_name);
+        struct stat sx, sy;
+        if (lstat(x, &sx) != 0 || lstat(y, &sy) != 0 || (sx.st_mode & S_IFMT) != (sy.st_mode & S_IFMT)) same = 0;
+        else if (S_ISDIR(sx.st_mode)) same = same_tree(x, y);
+        else if (S_ISREG(sx.st_mode)) same = sx.st_dev == sy.st_dev && sx.st_ino == sy.st_ino;
+    }
+    closedir(da);
+    if (!same) return 0;
+    DIR *db = opendir(b);
+    int count_b = 0;
+    while (db && (e = readdir(db)) != NULL) {
+        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..")) count_b++;
+    }
+    if (db) closedir(db);
+    return count_a == count_b;
+}
+
+/* Replaces every shared part of runtime with the current framework's; returns how many parts were renewed or
+ * -1 on an error. Hard links: a running app keeps the files it has open. */
+static int current_framework(const char *runtime, uid_t owner) {
+    char current[600];
+    if (store_runtime(current, sizeof(current)) != 0 || strcmp(current, runtime) == 0) return 0;
+    DIR *dir = opendir(runtime);
+    if (dir == NULL) return -1;
+    struct dirent *e;
+    int renewed = 0, rc = 0;
+    while ((e = readdir(dir)) != NULL) {
+        if (e->d_name[0] == '.' || is_own_part(e->d_name)) continue;
+        char from[700], to[700];
+        snprintf(from, sizeof(from), "%s/%s", current, e->d_name);
+        snprintf(to, sizeof(to), "%s/%s", runtime, e->d_name);
+        struct stat a, b;
+        if (lstat(from, &a) != 0 || lstat(to, &b) != 0) continue;   // a part only one of them has
+        if (S_ISREG(a.st_mode) && S_ISREG(b.st_mode)) {
+            if (a.st_dev == b.st_dev && a.st_ino == b.st_ino) continue;
+            char tmp[720];
+            snprintf(tmp, sizeof(tmp), "%s.new", to);
+            unlink(tmp);
+            if (link(from, tmp) != 0 || rename(tmp, to) != 0) { rc = -1; continue; }
+            renewed++;
+        } else if (S_ISDIR(a.st_mode) && S_ISDIR(b.st_mode)) {
+            if (same_tree(from, to)) continue;
+            char tmp[720];
+            snprintf(tmp, sizeof(tmp), "%s.new", to);
+            nftw(tmp, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+            if (clone_tree(from, tmp, NULL, owner) != 0) { rc = -1; continue; }
+            char old[720];
+            snprintf(old, sizeof(old), "%s.old", to);
+            nftw(old, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+            if (rename(to, old) != 0 || rename(tmp, to) != 0) { rc = -1; continue; }
+            nftw(old, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+            renewed++;
+        }
+    }
+    closedir(dir);
+    return rc == 0 ? renewed : -1;
+}
+
+/* Stops the spawner of the package (named n chars of name) that serves its registered socket; 1 if one was. */
+static int stop_spawner(const char *name, size_t n) {
+    char path[600], pkg[300];
+    if (n >= sizeof(pkg)) return 0;
+    memcpy(pkg, name, n); pkg[n] = '\0';
+    snprintf(path, sizeof(path), REGISTRY "/%s", pkg);
+    char *sock = read_file(path, NULL);     // /dev/unix/socket/<name>
+    char *base = sock ? strrchr(sock, '/') : NULL;
+    if (base == NULL) { free(sock); return 0; }
+    base++;
+    base[strcspn(base, "\n")] = '\0';
+    int stopped = 0;
+    DIR *proc = opendir("/proc");
+    struct dirent *e;
+    while (proc && (e = readdir(proc)) != NULL) {
+        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+        char cmd[700];
+        snprintf(cmd, sizeof(cmd), "/proc/%s/cmdline", e->d_name);
+        char args[1024];   // /proc files report no size: read what there is
+        int fd = open(cmd, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        ssize_t got = read(fd, args, sizeof(args) - 1);
+        close(fd);
+        if (got <= 0) continue;
+        args[got] = '\0';
+        size_t len = (size_t) got;
+        // appspawn-x\0--socket-name\0<name>: the spawner itself, not the apps it forked (they rename themselves)
+        if (strstr(args, "appspawn-x") && len > strlen(args) + 1) {
+            const char *a2 = args + strlen(args) + 1;
+            if (!strcmp(a2, "--socket-name") && (size_t) (a2 - args) + strlen(a2) + 1 < len &&
+                !strcmp(a2 + strlen(a2) + 1, base)) {
+                if (kill(atoi(e->d_name), SIGTERM) == 0) stopped = 1;
+            }
+        }
+    }
+    if (proc) closedir(proc);
+    free(sock);
+    return stopped;
+}
+
+/* --refresh: every installed app's runtime gets the current framework (run after a restage). Not the Play hosts:
+ * a restage renews their runtimes itself. */
+static int refresh_all(void) {
+    DIR *dir = opendir(REGISTRY);
+    if (dir == NULL) return 1;
+    struct dirent *e;
+    int failed = 0;
+    while ((e = readdir(dir)) != NULL) {
+        size_t n = strlen(e->d_name);
+        if (n < 7 || strcmp(e->d_name + n - 6, ".start") != 0) continue;
+        if (!strncmp(e->d_name, "com.google.android.gms.", 23) || !strncmp(e->d_name, "com.android.vending.", 20)) continue;
+        char path[600], runtime[600];
+        snprintf(path, sizeof(path), REGISTRY "/%s", e->d_name);
+        char *text = read_file(path, NULL);
+        char *ns = text ? strstr(text, "/source_app_namespace ") : NULL;
+        char *rt = ns ? ns + strlen("/source_app_namespace ") : NULL;
+        char *end = rt ? strchr(rt, ' ') : NULL;
+        if (end && (size_t) (end - rt) < sizeof(runtime)) {
+            memcpy(runtime, rt, (size_t) (end - rt));
+            runtime[end - rt] = '\0';
+            struct stat st;
+            int renewed = stat(runtime, &st) == 0 ? current_framework(runtime, st.st_uid) : -1;
+            // A spawner that runs has the old framework loaded and forks from it: stopped, the router starts
+            // a fresh one on the next tap. Its apps' processes go on (they are not its children to end).
+            int stopped = renewed > 0 ? stop_spawner(e->d_name, (size_t) (n - 6)) : 0;
+            say("%.*s: %d parts of the current framework%s", (int) (n - 6), e->d_name, renewed,
+                stopped ? ", its spawner stopped" : "");
+            if (renewed < 0) failed++;
+        }
+        free(text);
+    }
+    closedir(dir);
+    return failed ? 1 : 0;
+}
+
 static int handle(const char *request, const char *pkg, uid_t store_uid) {
     char path[700], props_text_path[700];
     snprintf(props_text_path, sizeof(props_text_path), "%s/request.properties", request);
@@ -542,6 +733,9 @@ static int handle(const char *request, const char *pkg, uid_t store_uid) {
                                                "namespace-*", "parent.log", NULL};
     static const char *const stage_skip[] = {"request.bin", "parent.log", NULL};
     if (clone_tree(t_runtime, runtime, runtime_skip, (uid_t) uid) != 0) return fail(request, "runtime clone");
+    int renewed = current_framework(runtime, (uid_t) uid);
+    if (renewed < 0) return fail(request, "current framework");
+    if (renewed > 0) say("%s: %d parts of the current framework (from the Play Store host's runtime)", pkg, renewed);
     if (clone_tree(t_stage, stage, stage_skip, 0) != 0) return fail(request, "stage clone");
     chown(runtime, (uid_t) uid, (uid_t) uid);
 
@@ -629,6 +823,11 @@ static void scan(const char *root, uid_t store_uid) {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "--refresh")) {
+        g_log = fopen(STAGE_ROOT "/installd.log", "a");
+        if (g_log == NULL) g_log = stderr;
+        return refresh_all();
+    }
     int once = 0;
     const char *root = REQUESTS;
     for (int i = 1; i < argc; i++) {
