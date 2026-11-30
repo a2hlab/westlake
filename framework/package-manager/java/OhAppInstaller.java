@@ -86,7 +86,8 @@ public final class OhAppInstaller {
             // 1. The app's managed bundle with its own name and icon, and its signing profile.
             OhAppIcon icon = OhAppIcon.read(installed, packageName);
             File unsigned = new File(work, "unsigned.hap");
-            OhManagedBundle.make(new File(ASSETS, "host.hap"), unsigned, packageName, launcher.info.name,
+            String activity = launchClass(launcher);
+            OhManagedBundle.make(new File(ASSETS, "host.hap"), unsigned, packageName, activity,
                     launcher.info.screenOrientation, icon.label, icon.png);
             int compatible = profile(unsigned, packageName, work);
             // 2. Its native libraries, rewritten for OH's loader; the ones on libc++_shared go to Android's namespace.
@@ -102,14 +103,14 @@ public final class OhAppInstaller {
             }
             String targets = String.join(":", androidNamespaceTargets(libs));
             // 3. The request, READY last; then it takes the package's name for the helper.
-            write(new File(work, "request.properties"), ("activity=" + launcher.info.name + "\nnative_targets="
+            write(new File(work, "request.properties"), ("activity=" + activity + "\nnative_targets="
                     + targets + "\nnative_net_targets=\ncompatible_version=" + compatible + "\nlabel=" + icon.label.replace('\n', ' ') + "\n")
                     .getBytes(StandardCharsets.UTF_8));
             write(new File(work, "READY"), new byte[0]);
             File request = new File(REQUESTS, packageName);
             deleteTree(request);
             if (!work.renameTo(request)) throw new IOException("cannot put the request in place");
-            System.err.println(TAG + packageName + ": OH app requested (" + icon.label + ", " + launcher.info.name
+            System.err.println(TAG + packageName + ": OH app requested (" + icon.label + ", " + activity
                     + ", " + libs.size() + " libraries, " + (System.currentTimeMillis() - started) + " ms)");
         } catch (Throwable e) {
             deleteTree(work);
@@ -117,8 +118,14 @@ public final class OhAppInstaller {
         }
     }
 
+    /**
+     * The app's launcher entry: the first enabled component with MAIN and LAUNCHER. It can be an
+     * activity-alias (the parser lists aliases among the activities, with targetActivity set); apps switch
+     * their launcher icon by enabling one alias and disabling the others, so a disabled one is passed over.
+     */
     static PackageParser.Activity launcherActivity(PackageParser.Package parsed) {
         for (PackageParser.Activity a : parsed.activities) {
+            if (!a.info.enabled) continue;
             for (PackageParser.ActivityIntentInfo filter : a.intents) {
                 if (filter.hasAction("android.intent.action.MAIN") && filter.hasCategory("android.intent.category.LAUNCHER")) {
                     return a;
@@ -126,6 +133,16 @@ public final class OhAppInstaller {
             }
         }
         return null;
+    }
+
+    /**
+     * The activity class a launch starts: an alias's target (Android resolves an alias to it; there is no class
+     * of the alias's own name), else the activity itself. Pocket Casts' launcher entry is the alias
+     * ui.MainActivity_18: launched by that name, its process found no such class and exited.
+     */
+    static String launchClass(PackageParser.Activity launcher) {
+        String target = launcher.info.targetActivity;
+        return target != null && !target.isEmpty() ? target : launcher.info.name;
     }
 
     /** The APKs' arm64 libraries by name (the base first, then the splits'). */
