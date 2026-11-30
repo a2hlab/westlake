@@ -130,6 +130,21 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
         }
     }
 
+    /**
+     * ADR-0008: BACKGROUND for an OH ability that has no live activity to stop (its activity finished, or a host such
+     * as Play services runs without one). Nothing else would report it: OH's background request timed out
+     * (LIFECYCLE_TIMEOUT) and OH terminated the ability, which took the host's process down with it.
+     */
+    static void reportBackgroundForOhToken(long ohTokenAddr) {
+        try {
+            int rc = nativeAbilityTransitionDone(ohTokenAddr, OH_STATE_BACKGROUND);
+            System.err.println("[WL-MANAGED] ability token 0x" + Long.toHexString(ohTokenAddr)
+                    + ": no live activity to stop; BACKGROUND reported (rc=" + rc + ")");
+        } catch (Throwable t) {
+            System.err.println("[WL-MANAGED] BACKGROUND report failed: " + t);
+        }
+    }
+
     private void reportOhLifecycle(IBinder token, int ohState, String tag) {
         // G2.14f — direct BCP call. OhTokenRegistry was moved to BCP-resident
         // adapter.core.OhTokenRegistry (G2.14b token bridge work). The old

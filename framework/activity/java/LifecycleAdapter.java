@@ -314,6 +314,21 @@ public class LifecycleAdapter {
         }
     }
 
+    /** Whether this process has an activity that is not finishing (one that a background request can stop). */
+    static boolean hasLiveActivities() {
+        try {
+            java.lang.reflect.Field field = android.app.ActivityThread.class.getDeclaredField("mActivities");
+            field.setAccessible(true);
+            java.util.Map<?, ?> records = (java.util.Map<?, ?>) field.get(android.app.ActivityThread.currentActivityThread());
+            for (Object record : records.values()) {
+                if (!finishing(record)) return true;
+            }
+            return false;
+        } catch (Throwable t) {
+            return true;
+        }
+    }
+
     private static boolean liveRecord(android.os.IBinder token) {
         try {
             java.lang.reflect.Field field = android.app.ActivityThread.class.getDeclaredField("mActivities");
