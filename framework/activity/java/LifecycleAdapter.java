@@ -242,6 +242,16 @@ public class LifecycleAdapter {
         // INITIAL (no prev, destroy semantics preserved).  See mapOHToAndroid().
         int prevOhState = mOhStateByToken.getOrDefault(activityToken, OH_STATE_INITIAL);
         int androidState = mapOHToAndroid(prevOhState, ohState);
+        // ADR-0008: a managed app's OH ability passes from its first activity to the ones after it (a splash
+        // screen hands over to the main one), so the activity OH now names may have no recorded FOREGROUND of its
+        // own. OH's INITIAL for it is the app going to the background, never a cold-launch baseline: the activity
+        // exists. Destroying it took down the app's current screen (and its window) on every trip to the home
+        // screen, so the app came back to an empty window: stop it, as Android stops a task's activities.
+        if (androidState == ANDROID_STATE_DESTROYED && ohState == OH_STATE_INITIAL
+                && "1".equals(System.getenv("WESTLAKE_MANAGED_LAUNCH")) && liveRecord(activityToken)) {
+            Log.i(TAG, "[WL-MANAGED] OH INITIAL for a live activity: STOPPED, not DESTROYED");
+            androidState = ANDROID_STATE_STOPPED;
+        }
         Log.i(TAG, "OH callback (direct token): state=" + ohStateName(prevOhState)
                 + "->" + ohStateName(ohState)
                 + " -> " + androidStateName(androidState)
@@ -251,7 +261,90 @@ public class LifecycleAdapter {
         // where we'd want to clear; map kept until process death (memory leak
         // is negligible — one Integer entry per activity instance).
         mOhStateByToken.put(activityToken, ohState);
-        dispatchByActivityToken(activityToken, androidState);
+        java.util.List<android.os.IBinder> targets = liveTargets(activityToken, androidState);
+        if (targets == null) {
+            dispatchByActivityToken(activityToken, androidState);
+        } else {
+            for (android.os.IBinder target : targets) dispatchByActivityToken(target, androidState);
+        }
+    }
+
+    /**
+     * ADR-0008: the OH ability of a managed app carries the token of the activity it started with. When that
+     * activity has finished (a splash screen that started the app's main activity), OH's later foreground and
+     * background requests named an activity that no longer exists: nothing resumed, the app reported no
+     * FOREGROUND, OH gave up, and the app could not be brought back from its home-screen icon once it had gone to
+     * the background. Android moves the whole task instead: its top activity resumes when the task comes to the
+     * front, and its activities stop when it goes to the back. Null keeps the named activity (it is alive, or
+     * this is not a managed launch).
+     */
+    private static java.util.List<android.os.IBinder> liveTargets(android.os.IBinder token, int androidState) {
+        if (!"1".equals(System.getenv("WESTLAKE_MANAGED_LAUNCH"))) return null;
+        if (androidState != ANDROID_STATE_RESUMED && androidState != ANDROID_STATE_STOPPED
+                && androidState != ANDROID_STATE_PAUSED) {
+            return null;
+        }
+        try {
+            java.lang.reflect.Field field = android.app.ActivityThread.class.getDeclaredField("mActivities");
+            field.setAccessible(true);
+            java.util.Map<?, ?> records = (java.util.Map<?, ?>) field.get(android.app.ActivityThread.currentActivityThread());
+            Object named = records.get(token);
+            if (named != null && !finishing(named)) return null;
+            java.util.List<android.os.IBinder> live = new java.util.ArrayList<>();
+            android.os.IBinder newest = null;
+            int newestIdent = Integer.MIN_VALUE;
+            for (java.util.Map.Entry<?, ?> entry : records.entrySet()) {
+                Object record = entry.getValue();
+                if (finishing(record)) continue;
+                android.os.IBinder key = (android.os.IBinder) entry.getKey();
+                live.add(key);
+                int ident = intField(record, "ident");
+                if (newest == null || ident > newestIdent) {
+                    newest = key;
+                    newestIdent = ident;
+                }
+            }
+            if (live.isEmpty()) return null;
+            Log.i(TAG, "[WL-MANAGED] the ability's activity has finished: " + androidStateName(androidState)
+                    + " goes to " + (androidState == ANDROID_STATE_RESUMED ? "the app's newest activity" : live.size() + " live activities"));
+            return androidState == ANDROID_STATE_RESUMED ? java.util.Collections.singletonList(newest) : live;
+        } catch (Throwable t) {
+            Log.w(TAG, "[WL-MANAGED] live activities: " + t);
+            return null;
+        }
+    }
+
+    private static boolean liveRecord(android.os.IBinder token) {
+        try {
+            java.lang.reflect.Field field = android.app.ActivityThread.class.getDeclaredField("mActivities");
+            field.setAccessible(true);
+            java.util.Map<?, ?> records = (java.util.Map<?, ?>) field.get(android.app.ActivityThread.currentActivityThread());
+            Object record = records.get(token);
+            return record != null && !finishing(record);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    private static boolean finishing(Object record) {
+        try {
+            java.lang.reflect.Field f = record.getClass().getDeclaredField("activity");
+            f.setAccessible(true);
+            android.app.Activity activity = (android.app.Activity) f.get(record);
+            return activity == null || activity.isFinishing() || activity.isDestroyed();
+        } catch (ReflectiveOperationException e) {
+            return true;
+        }
+    }
+
+    private static int intField(Object record, String name) {
+        try {
+            java.lang.reflect.Field f = record.getClass().getDeclaredField(name);
+            f.setAccessible(true);
+            return f.getInt(record);
+        } catch (ReflectiveOperationException e) {
+            return 0;
+        }
     }
 
     /**
