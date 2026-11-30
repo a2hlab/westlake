@@ -18,7 +18,8 @@
  *
  *   - OH's codecs are asynchronous (callbacks hand over buffer indices); MediaCodec's synchronous
  *     dequeue calls are served from queues of those indices, and its callback mode is driven from
- *     them directly, the way the bridge's audio path does it.
+ *     them directly, the way the bridge's audio path does it. The deprecated buffer arrays
+ *     (getInputBuffers, getOutputBuffers) are kept up to date with the indices (wGetBuffers).
  *   - The codec-specific data a player passes in a video format (csd-0, csd-1: H.264's SPS and PPS,
  *     HEVC's VPS/SPS/PPS) is submitted first as a codec-data buffer, as Android's codec framework
  *     does itself, since a player does not queue it.
@@ -57,6 +58,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <deque>
@@ -470,7 +472,7 @@ const Offered* offeredByMime(const char* mime)
 /* ---- one decoder ------------------------------------------------------------------------ */
 
 /* MediaCodec's dequeue answers and buffer flag. */
-enum { MC_TRY_AGAIN = -1, MC_FORMAT_CHANGED = -2 };
+enum { MC_TRY_AGAIN = -1, MC_FORMAT_CHANGED = -2, MC_BUFFERS_CHANGED = -3 };
 enum { MC_FLAG_SYNC = 1, MC_FLAG_CODEC_CONFIG = 2, MC_FLAG_EOS = 4 };
 /* MediaCodecInfo.CodecCapabilities color formats. */
 enum { COLOR_YUV420_SEMIPLANAR = 21, COLOR_YUV420_FLEXIBLE = 0x7F420888, COLOR_SURFACE = 0x7F000789 };
@@ -508,6 +510,18 @@ struct Codec {
     jobject javaCodec = nullptr;                 /* async mode */
     jobject callback = nullptr;
     bool asyncFormatSent = false;
+    /* The deprecated buffer arrays (getInputBuffers, getOutputBuffers; see wGetBuffers), [0] for
+     * output and [1] for input. seen: where OH's buffer for each index was when OH last handed it
+     * over (under mu). array: the array last handed out (a global reference, or null), and covers:
+     * the memory each of its elements covers (both under arraysMu, which is never held with mu). */
+    struct Memory { uint8_t* address; int32_t capacity; };
+    std::map<uint32_t, Memory> seen[2];
+    std::mutex arraysMu;
+    jobject array[2] = {nullptr, nullptr};
+    std::map<uint32_t, uint8_t*> covers[2];
+    bool heldLogged = false;
+    int changesLogged = 0;
+    bool parametersLogged = false;               /* setParameters: its keys are logged once */
 };
 
 const char* logTag(const Codec* v) { return v->audio ? "[WL-AUDIOCODEC]" : "[WL-VIDEOCODEC]"; }
@@ -518,7 +532,7 @@ std::set<Codec*> g_codecs;
 jfieldID g_context;
 jfieldID g_infoOffset, g_infoSize, g_infoPts, g_infoFlags;
 JavaVM* g_vm;
-jclass g_hashMap, g_integer, g_infoClass, g_formatClass, g_string;
+jclass g_hashMap, g_integer, g_infoClass, g_formatClass, g_string, g_byteBuffer;
 jmethodID g_hashMapInit, g_hashMapPut, g_integerValueOf, g_infoInit, g_infoSet, g_formatFromMap;
 jmethodID g_cbInput, g_cbOutput, g_cbFormat;
 jmethodID g_bufferOrder, g_bufferLimit, g_bufferPosition;
@@ -697,6 +711,7 @@ void onNeedInput(OH_AVCodec*, uint32_t index, OH_AVBuffer* buffer, void* user)
     bool forApp;
     {
         std::lock_guard<std::mutex> l(v->mu);
+        if (buffer != nullptr) v->seen[1][index] = {oh.bufferAddr(buffer), oh.bufferCapacity(buffer)};
         forApp = !submitCodecData(v, index, buffer);
         if (forApp) { v->inputs.push_back(index); v->inputBuffers[index] = buffer; }
     }
@@ -726,6 +741,7 @@ void onNewOutput(OH_AVCodec*, uint32_t index, OH_AVBuffer* buffer, void* user)
         }
         v->outputs.push_back({index, attr});
         v->outputBuffers[index] = buffer;
+        if (buffer != nullptr) v->seen[0][index] = {oh.bufferAddr(buffer), oh.bufferCapacity(buffer)};
         if (v->audio) v->outputData[index] = attr;
     }
     if (v->audio && v->outputsLogged < 3) {
@@ -1390,6 +1406,23 @@ void clearQueues(Codec* v)
     v->outputData.clear();
 }
 
+/* MediaCodec's stop(), reset() and release() free the arrays it took (freeAllTrackedBuffers), and
+ * the buffers OH hands over after another start may lie elsewhere: forget both. */
+void dropArrays(JNIEnv* env, Codec* v)
+{
+    {
+        std::lock_guard<std::mutex> l(v->arraysMu);
+        for (int side = 0; side < 2; side++) {
+            if (v->array[side] != nullptr) env->DeleteGlobalRef(v->array[side]);
+            v->array[side] = nullptr;
+            v->covers[side].clear();
+        }
+    }
+    std::lock_guard<std::mutex> l(v->mu);
+    v->seen[0].clear();
+    v->seen[1].clear();
+}
+
 void wStop(JNIEnv* env, jobject thiz)
 {
     Codec* v = codecOf(env, thiz);
@@ -1397,6 +1430,7 @@ void wStop(JNIEnv* env, jobject thiz)
     v->api->stop(v->codec);
     v->running = false;
     clearQueues(v);
+    dropArrays(env, v);
 }
 
 void wFlush(JNIEnv* env, jobject thiz)
@@ -1426,6 +1460,7 @@ void destroy(JNIEnv* env, jobject thiz, Codec* v)
     { std::lock_guard<std::mutex> l(g_registry); g_codecs.erase(v); }
     v->api->stop(v->codec);
     v->api->destroy(v->codec);
+    dropArrays(env, v);
     if (v->window != nullptr) {
         typedef void (*Release)(void*);
         Release release = (Release) dlsym(RTLD_DEFAULT, "ANativeWindow_release");
@@ -1441,6 +1476,7 @@ void wReset(JNIEnv* env, jobject thiz)
 {
     Codec* v = codecOf(env, thiz);
     if (v == nullptr) { if (b_reset != nullptr) b_reset(env, thiz); return; }
+    dropArrays(env, v);
     if (v->audio) {
         resetAudio(v);
         return;
@@ -1464,22 +1500,6 @@ void wFinalize(JNIEnv* env, jobject thiz)
     destroy(env, thiz, v);
 }
 
-jint wDequeueInput(JNIEnv* env, jobject thiz, jlong timeoutUs)
-{
-    Codec* v = codecOf(env, thiz);
-    if (v == nullptr) return b_dequeueInput != nullptr ? b_dequeueInput(env, thiz, timeoutUs) : MC_TRY_AGAIN;
-    std::unique_lock<std::mutex> l(v->mu);
-    auto ready = [&] { return !v->inputs.empty() || v->err; };
-    if (!ready() && timeoutUs != 0) {
-        if (timeoutUs < 0) v->cv.wait(l, ready);
-        else v->cv.wait_for(l, std::chrono::microseconds(timeoutUs), ready);
-    }
-    if (v->inputs.empty()) return MC_TRY_AGAIN;
-    uint32_t index = v->inputs.front();
-    v->inputs.pop_front();
-    return (jint) index;
-}
-
 jobject orderedBuffer(JNIEnv* env, uint8_t* address, int32_t capacity)
 {
     jobject buffer = env->NewDirectByteBuffer(address, capacity);
@@ -1487,6 +1507,133 @@ jobject orderedBuffer(JNIEnv* env, uint8_t* address, int32_t capacity)
     jobject same = env->CallObjectMethod(buffer, g_bufferOrder, g_nativeOrder);
     if (same != nullptr) env->DeleteLocalRef(same);
     return buffer;
+}
+
+/* The length of the array last handed out for a side (0 output, 1 input), or -1 when none is out. */
+jsize arrayLength(JNIEnv* env, Codec* v, int side)
+{
+    std::lock_guard<std::mutex> l(v->arraysMu);
+    return v->array[side] != nullptr ? env->GetArrayLength(static_cast<jarray>(v->array[side])) : -1;
+}
+
+/* Before an index goes to the app: its element in the array last handed out, if one is out, covers
+ * the buffer OH gave for the index this time (it stays when OH gave the same memory again). A
+ * Surface's output has no element, as on Android. */
+void coverIndex(JNIEnv* env, Codec* v, int side, uint32_t index, OH_AVBuffer* buffer)
+{
+    if (side == 0 && v->surface) return;
+    uint8_t* address = buffer != nullptr ? oh.bufferAddr(buffer) : nullptr;
+    int32_t capacity = buffer != nullptr ? oh.bufferCapacity(buffer) : 0;
+    std::lock_guard<std::mutex> l(v->arraysMu);
+    jobjectArray array = static_cast<jobjectArray>(v->array[side]);
+    if (array == nullptr || (jsize) index >= env->GetArrayLength(array)) return;
+    auto it = v->covers[side].find(index);
+    if (it != v->covers[side].end() && it->second == address && address != nullptr) return;
+    jobject element = address != nullptr && capacity > 0 ? orderedBuffer(env, address, capacity) : nullptr;
+    if (env->ExceptionCheck()) { env->ExceptionClear(); element = nullptr; }
+    env->SetObjectArrayElement(array, (jsize) index, element);
+    if (element != nullptr) env->DeleteLocalRef(element);
+    v->covers[side][index] = element != nullptr ? address : nullptr;
+}
+
+/*
+ * getBuffers(input): the deprecated getInputBuffers() and getOutputBuffers() arrays, one ByteBuffer
+ * per buffer index (null for output to a Surface, as Android's). MediaCodec takes an array when the
+ * app first asks for it (cacheBuffersLocked) and again after INFO_OUTPUT_BUFFERS_CHANGED. Players
+ * written for them (ExoPlayer 2 before 2.9, which ad SDKs carry as copies) take both right after
+ * start() and use array[index] for each index they dequeue. Without this native, MediaCodec threw
+ * UnsatisfiedLinkError, an Error that players do not catch, and the app's crash handler ended the
+ * app: a Fyber video ad's AAC track in a Quran reader, an HEVC video in Blue Archive.
+ *
+ * OH hands its buffers over by index, from its own thread, and may hand an index over at another
+ * address. So an array holds the indices OH has handed over so far (an input array is taken right
+ * after start(), so it waits briefly for OH's first inputs), and an index's element is made again
+ * before the index goes to the app when its memory moved (coverIndex). An output index beyond the
+ * array answers INFO_OUTPUT_BUFFERS_CHANGED first: MediaCodec takes a new array and the player asks
+ * for it, as on Android. An input index beyond the array is held back, since Android has no such
+ * signal for inputs. In callback mode and outside the running state Android has no arrays:
+ * IllegalStateException, which cacheBuffersLocked catches. The bridge's own codecs (MP3) have none.
+ */
+jobjectArray wGetBuffers(JNIEnv* env, jobject thiz, jboolean input)
+{
+    Codec* v = codecOf(env, thiz);
+    if (v == nullptr || v->callback != nullptr || !v->running || g_byteBuffer == nullptr) {
+        throwState(env, "no buffer array: not running, in callback mode, or not one of these decoders");
+        return nullptr;
+    }
+    const int side = input ? 1 : 0;
+    std::vector<std::pair<uint32_t, Codec::Memory>> known;
+    jsize length = 0;
+    {
+        std::unique_lock<std::mutex> l(v->mu);
+        if (input) {
+            v->cv.wait_for(l, std::chrono::milliseconds(500), [&] { return !v->seen[1].empty() || v->err; });
+            for (int settle = 0; settle < 10; settle++) {
+                size_t before = v->seen[1].size();
+                v->cv.wait_for(l, std::chrono::milliseconds(20));
+                if (v->seen[1].size() == before) break;
+            }
+        }
+        known.assign(v->seen[side].begin(), v->seen[side].end());
+        /* Long enough for every index handed over, queued or held now. */
+        auto reach = [&](uint32_t index) { length = std::max(length, (jsize) index + 1); };
+        for (const auto& k : known) reach(k.first);
+        for (const auto& held : (input ? v->inputBuffers : v->outputBuffers)) reach(held.first);
+        if (input) for (uint32_t index : v->inputs) reach(index);
+        else for (const Codec::Output& out : v->outputs) reach(out.index);
+    }
+    jobjectArray array = env->NewObjectArray(length, g_byteBuffer, nullptr);
+    if (array == nullptr) return nullptr;   /* OutOfMemoryError pending */
+    std::lock_guard<std::mutex> l(v->arraysMu);
+    if (v->array[side] != nullptr) env->DeleteGlobalRef(v->array[side]);
+    v->array[side] = env->NewGlobalRef(array);
+    v->covers[side].clear();
+    if (side == 1 || !v->surface) {
+        for (const auto& k : known) {
+            if (k.second.address == nullptr || k.second.capacity <= 0) continue;
+            jobject element = orderedBuffer(env, k.second.address, k.second.capacity);
+            if (env->ExceptionCheck()) { env->ExceptionClear(); continue; }
+            env->SetObjectArrayElement(array, (jsize) k.first, element);
+            if (element != nullptr) env->DeleteLocalRef(element);
+            v->covers[side][k.first] = k.second.address;
+        }
+    }
+    vlog("%s get%sBuffers: an array of %d (the deprecated buffer arrays)", logTag(v), input ? "Input" : "Output",
+         (int) length);
+    return array;
+}
+
+jint wDequeueInput(JNIEnv* env, jobject thiz, jlong timeoutUs)
+{
+    Codec* v = codecOf(env, thiz);
+    if (v == nullptr) return b_dequeueInput != nullptr ? b_dequeueInput(env, thiz, timeoutUs) : MC_TRY_AGAIN;
+    /* With an input array out, only an index it reaches goes to the app (see wGetBuffers). */
+    jsize limit = arrayLength(env, v, 1);
+    std::unique_lock<std::mutex> l(v->mu);
+    auto usable = [&] {
+        return std::find_if(v->inputs.begin(), v->inputs.end(),
+                            [&](uint32_t i) { return limit < 0 || (jsize) i < limit; });
+    };
+    auto ready = [&] { return usable() != v->inputs.end() || v->err; };
+    if (!ready() && timeoutUs != 0) {
+        if (timeoutUs < 0) v->cv.wait(l, ready);
+        else v->cv.wait_for(l, std::chrono::microseconds(timeoutUs), ready);
+    }
+    auto next = usable();
+    if (next == v->inputs.end()) {
+        if (!v->inputs.empty() && !v->heldLogged) {
+            v->heldLogged = true;
+            vlog("%s input %u is beyond the app's input array (%d): held back", logTag(v), v->inputs.front(), (int) limit);
+        }
+        return MC_TRY_AGAIN;
+    }
+    uint32_t index = *next;
+    v->inputs.erase(next);
+    auto held = v->inputBuffers.find(index);
+    OH_AVBuffer* buffer = held != v->inputBuffers.end() ? held->second : nullptr;
+    l.unlock();
+    coverIndex(env, v, 1, index, buffer);
+    return (jint) index;
 }
 
 jobject wGetBuffer(JNIEnv* env, jobject thiz, jboolean input, jint index)
@@ -1549,6 +1696,7 @@ jint wDequeueOutput(JNIEnv* env, jobject thiz, jobject info, jlong timeoutUs)
 {
     Codec* v = codecOf(env, thiz);
     if (v == nullptr) return b_dequeueOutput != nullptr ? b_dequeueOutput(env, thiz, info, timeoutUs) : MC_TRY_AGAIN;
+    jsize limit = arrayLength(env, v, 0);
     std::unique_lock<std::mutex> l(v->mu);
     auto ready = [&] { return !v->outputs.empty() || v->err; };
     if (!ready() && timeoutUs != 0) {
@@ -1561,9 +1709,26 @@ jint wDequeueOutput(JNIEnv* env, jobject thiz, jobject info, jlong timeoutUs)
         v->formatPending = false;
         return MC_FORMAT_CHANGED;
     }
+    /* An index the app's output array does not reach: the app takes a new array first (wGetBuffers). */
+    if (limit >= 0 && (jsize) v->outputs.front().index >= limit) {
+        uint32_t index = v->outputs.front().index;
+        bool log = v->changesLogged < 3;
+        if (log) v->changesLogged++;
+        l.unlock();
+        if (log) vlog("%s output %u is beyond the app's output array (%d): INFO_OUTPUT_BUFFERS_CHANGED", logTag(v), index,
+                      (int) limit);
+        std::lock_guard<std::mutex> a(v->arraysMu);
+        if (v->array[0] != nullptr) env->DeleteGlobalRef(v->array[0]);
+        v->array[0] = nullptr;
+        v->covers[0].clear();
+        return MC_BUFFERS_CHANGED;
+    }
     Codec::Output out = v->outputs.front();
     v->outputs.pop_front();
+    auto held = v->outputBuffers.find(out.index);
+    OH_AVBuffer* buffer = held != v->outputBuffers.end() ? held->second : nullptr;
     l.unlock();
+    coverIndex(env, v, 0, out.index, buffer);
     if (info != nullptr) {
         env->SetIntField(info, g_infoOffset, out.attr.offset);
         env->SetIntField(info, g_infoSize, out.attr.size);
@@ -1861,6 +2026,44 @@ void wSetSurface(JNIEnv* env, jobject thiz, jobject surface)
  */
 void wSetVideoScalingMode(JNIEnv*, jobject, jint) {}
 
+/*
+ * MediaCodec.setParameters, which neither backend registered: ExoPlayer's asynchronous queueing
+ * thread calls it (the operating rate, among others), and the UnsatisfiedLinkError there was
+ * uncaught, so the app ended (L'Equipe, FreeReels). Android hands the keys to the codec, which
+ * ignores those it does not support. These are decoders (no encoder's bitrate, sync-frame
+ * request or suspension), without tunneling, and OH's decoders change nothing else while they run,
+ * so the call is taken as Android's codec takes keys it does not support. The keys are logged once
+ * per codec. A codec released or never set up throws IllegalStateException, as Android's does.
+ */
+void wSetParameters(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray values)
+{
+    if (g_context == nullptr || env->GetLongField(thiz, g_context) == 0) {
+        throwState(env, "setParameters on a released codec");
+        return;
+    }
+    Codec* v = codecOf(env, thiz);
+    static std::atomic<bool> bridgeLogged{false};
+    bool log = v != nullptr ? !v->parametersLogged : !bridgeLogged.exchange(true);
+    if (!log) return;
+    if (v != nullptr) v->parametersLogged = true;
+    std::string names;
+    jsize n = keys != nullptr ? env->GetArrayLength(keys) : 0;
+    for (jsize i = 0; i < n && i < 8; i++) {
+        jstring k = (jstring) env->GetObjectArrayElement(keys, i);
+        if (k == nullptr) continue;
+        const char* c = env->GetStringUTFChars(k, nullptr);
+        if (c != nullptr) {
+            if (!names.empty()) names += ", ";
+            names += c;
+            env->ReleaseStringUTFChars(k, c);
+        }
+        env->DeleteLocalRef(k);
+    }
+    (void) values;
+    vlog("%s setParameters [%s]: taken; a decoder here has none of them to change",
+         v != nullptr ? logTag(v) : "[WL-MEDIACODEC]", names.c_str());
+}
+
 /* Returns how many natives were wrapped; 0 leaves both classes as the bridge registered them. */
 /*
  * MediaCodec.getOwnCodecInfo, which the bridge never registered (ReelShort's player stops on it):
@@ -1937,6 +2140,7 @@ extern "C" int wl_register_video_codec(JNIEnv* env)
     g_integer = (jclass) env->NewGlobalRef(integer);
     g_integerValueOf = env->GetStaticMethodID(integer, "valueOf", "(I)Ljava/lang/Integer;");
     g_string = (jclass) env->NewGlobalRef(string);
+    g_byteBuffer = (jclass) env->NewGlobalRef(byteBuffer);
     g_bufferOrder = env->GetMethodID(byteBuffer, "order", "(Ljava/nio/ByteOrder;)Ljava/nio/ByteBuffer;");
     g_bufferLimit = env->GetMethodID(byteBuffer, "limit", "(I)Ljava/nio/Buffer;");
     g_bufferPosition = env->GetMethodID(byteBuffer, "position", "(I)Ljava/nio/Buffer;");
@@ -2003,12 +2207,14 @@ extern "C" int wl_register_video_codec(JNIEnv* env)
         {"native_queueInputBuffer", "(IIIJI)V", (void*) wQueueInput},
         {"releaseOutputBuffer", "(IZZJ)V", (void*) wReleaseOutput},
         {"getBuffer", "(ZI)Ljava/nio/ByteBuffer;", (void*) wGetBuffer},
+        {"getBuffers", "(Z)[Ljava/nio/ByteBuffer;", (void*) wGetBuffers},
         {"getOutputFormatNative", "(I)Ljava/util/Map;", (void*) wOutputFormat},
         {"getFormatNative", "(Z)Ljava/util/Map;", (void*) wFormat},
         {"getCanonicalName", "()Ljava/lang/String;", (void*) wCanonicalName},
         {"native_setCallback", "(Landroid/media/MediaCodec$Callback;)V", (void*) wSetCallback},
         {"getOwnCodecInfo", "()Landroid/media/MediaCodecInfo;", (void*) wOwnCodecInfo},
         {"setVideoScalingMode", "(I)V", (void*) wSetVideoScalingMode},
+        {"setParameters", "([Ljava/lang/String;[Ljava/lang/Object;)V", (void*) wSetParameters},
         {"native_setSurface", "(Landroid/view/Surface;)V", (void*) wSetSurface},
     };
     static const JNINativeMethod kList[] = {

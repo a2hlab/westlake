@@ -619,6 +619,10 @@ public class AppSchedulerBridge {
             // in same dex — root cause TBD; inlining unblocks Phase 1).
             DisplaySnapshot disp = getDisplaySnapshot();
             android.content.res.Configuration cfg = buildConfiguration(ohConfigKv, disp);
+            // The app's own languages (LocaleManager.setApplicationLocales, kept in its data directory) over the
+            // system's, as Android applies an app's per-app languages to its configuration from its start.
+            adapter.core.AppLocales.init(appInfo.packageName, appInfo.dataDir);
+            adapter.core.AppLocales.overlay(cfg);
 
             // 3. Construct ActivityThread.AppBindData (package-private inner class).
             Class<?> appBindDataCls = Class.forName(
@@ -721,8 +725,8 @@ public class AppSchedulerBridge {
             // A source package's <uses-library> list comes from its PackageParser result.
             if (sourcePackage) {
                 try {
-                    org.json.JSONArray names = new org.json.JSONArray(
-                            adapter.packagemanager.SourcePackageRegistry.usesLibraries());
+                    org.json.JSONArray names = new org.json.JSONArray(withImplicitLibraries(
+                            adapter.packagemanager.SourcePackageRegistry.usesLibraries(), appInfo.targetSdkVersion));
                     if (names.length() > 0) {
                         appInfo.sharedLibraryFiles = sharedLibraryJars(names);
                         appInfo.sharedLibraryInfos = sharedLibraryInfos(appInfo.sharedLibraryFiles);
@@ -2218,9 +2222,21 @@ public class AppSchedulerBridge {
                 intent = original;
             }
 
+            // Launch modes and task flags: ActivityStarter's decision, which a start in this process has no
+            // system server to make. A reused instance gets the intent, and nothing is launched (LaunchModes).
+            if (launchRequest == null && ohTokenAddr == 0L) {
+                String referrer = extractReferrer(wantJson);
+                if (LaunchModes.reuse(applicationThread, packageName, activityInfo, intent,
+                        referrer != null ? referrer : packageName)) {
+                    return;
+                }
+            }
+
             // §1.2.4.3: token map. Create/get Android IBinder for this OH token,
             // store mapping for reverse callback (finishActivity / pause / stop).
             IBinder token = OhTokenRegistry.acquireAndroidToken(abilityRecordId, ohTokenAddr);
+            // The task holds its activities in the order they start, as ATMS adds a started activity to its task.
+            ActivityClientControllerAdapter.joinTask(token);
             if (pending != null) ActivityResults.bind(token, pending.request);
 
             System.err.println("[B47-SLA] intent.component=" + intent.getComponent()
@@ -2947,6 +2963,22 @@ public class AppSchedulerBridge {
 
     private void logOhOnly(String method, String reason) {
         Log.d(TAG, "[OH_ONLY] " + method + " - " + reason);
+    }
+
+    /**
+     * The <uses-library> names plus the ones Android's package parser adds for an old target
+     * (PackageSharedLibraryUpdater): org.apache.http.legacy below API 28, as OrgApacheHttpLegacyUpdater does,
+     * since the library left the boot class path in Android 9. Teen Patti targets 26, declares no library and
+     * builds a DefaultHttpClient: NoClassDefFoundError (org/apache/http/impl/client/DefaultHttpClient).
+     */
+    static java.util.List<String> withImplicitLibraries(java.util.List<String> declared, int targetSdk) {
+        java.util.ArrayList<String> names = new java.util.ArrayList<>(declared);
+        if (targetSdk < android.os.Build.VERSION_CODES.P && !names.contains("org.apache.http.legacy")) {
+            names.add("org.apache.http.legacy");
+            System.err.println("[B43-BIND] uses-library org.apache.http.legacy: implicit below API 28 (target "
+                    + targetSdk + ")");
+        }
+        return names;
     }
 
     /**
