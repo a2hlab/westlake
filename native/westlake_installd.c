@@ -265,6 +265,47 @@ static int find_template(const char *except, char *runtime, size_t rsize, char *
     return found;
 }
 
+/* A registered package's runtime and stage, from its start script (nohup <stage>/source_app_namespace <runtime> ...). */
+static int start_paths(const char *pkg, char *runtime, size_t rsize, char *stage, size_t ssize) {
+    char path[600];
+    snprintf(path, sizeof(path), REGISTRY "/%s.start", pkg);
+    char *text = read_file(path, NULL);
+    char *ns = text ? strstr(text, "/source_app_namespace ") : NULL;
+    char *start = ns ? strstr(text, "nohup ") : NULL;
+    int rc = -1;
+    if (ns && start) {
+        start += 6;
+        size_t slen = (size_t) (ns - start);
+        char *rt = ns + strlen("/source_app_namespace ");
+        char *rend = strchr(rt, ' ');
+        if (slen < ssize && rend && (size_t) (rend - rt) < rsize) {
+            memcpy(stage, start, slen); stage[slen] = '\0';
+            memcpy(runtime, rt, (size_t) (rend - rt)); runtime[rend - rt] = '\0';
+            rc = access(runtime, R_OK) == 0 && access(stage, R_OK) == 0 ? 0 : -1;
+        }
+    }
+    free(text);
+    return rc;
+}
+
+/* The two Play packages an app's runtime carries as guests (ASX_GUEST_APKS), linked from the Play hosts' runtimes. */
+static int link_guests(const char *runtime, uid_t owner) {
+    char store[600], gms[600], stage[600], dir[700], from[700], to[700];
+    if (start_paths("com.android.vending", store, sizeof(store), stage, sizeof(stage)) != 0 ||
+        start_paths("com.google.android.gms", gms, sizeof(gms), stage, sizeof(stage)) != 0) return -1;
+    snprintf(dir, sizeof(dir), "%s/guests", runtime);
+    mkdir(dir, 0755);
+    if (chown(dir, owner, owner) != 0) return -1;
+    const char *const pairs[][2] = {{store, "com.android.vending"}, {gms, "com.google.android.gms"}};
+    for (int i = 0; i < 2; i++) {
+        snprintf(from, sizeof(from), "%s/hk-%s.apk", pairs[i][0], pairs[i][1]);
+        snprintf(to, sizeof(to), "%s/%s.apk", dir, pairs[i][1]);
+        unlink(to);
+        if (link(from, to) != 0) return -1;
+    }
+    return 0;
+}
+
 /* The template's run.sh with the app's own settings. */
 static char *app_run_sh(const char *template, const char *pkg, const char *runtime, const char *socket, uid_t uid,
                         const char *activity, const char *splits, const char *targets, const char *net_targets) {
@@ -293,6 +334,12 @@ static char *app_run_sh(const char *template, const char *pkg, const char *runti
         SET("WESTLAKE_ANDROID_NATIVE_TARGETS", "%s", targets[0] ? targets : "''");
         else if (len > 13 && !strncmp(line, "exec ", 5) && strstr(line, "--socket-name ") != NULL)
             snprintf(repl, sizeof(repl), "exec /data/local/tmp/asx/appspawn-x --socket-name %s", socket);
+        // A Play Store host's run.sh (the template on a phone with no other app yet): the app is the Store's client.
+        else if (len >= 33 && !strncmp(line, "export WESTLAKE_ONDEVICE_INSTALL=", 33)) { line = end ? end + 1 : line + len; continue; }
+        else if (len > 34 && !strncmp(line, "export WESTLAKE_PLAY_STORE_SERVE=", 33))
+            snprintf(repl, sizeof(repl), "export WESTLAKE_PLAY_STORE_CONNECT=%.*s\nexport ASX_GUEST_APKS="
+                     "/data/local/tmp/asx/guests/com.android.vending.apk:/data/local/tmp/asx/guests/com.google.android.gms.apk",
+                     (int) (len - 33), line + 33);
 #undef SET
         const char *src = repl[0] ? repl : line;
         size_t slen = repl[0] ? strlen(repl) : len;
@@ -678,8 +725,14 @@ static int handle(const char *request, const char *pkg, uid_t store_uid) {
 
     // An installed app's runtime and stage to clone (and to sign with).
     char t_runtime[600], t_stage[600];
+    // The first app on a phone has none: the Play Store host's runtime and stage then, without the host's own
+    // packages (its run.sh is made an app's, and the guests are linked: see app_run_sh, link_guests).
+    int from_store = 0;
     if (find_template(pkg, t_runtime, sizeof(t_runtime), t_stage, sizeof(t_stage)) != 0) {
-        return fail(request, "no installed app to clone a runtime from");
+        if (start_paths("com.android.vending", t_runtime, sizeof(t_runtime), t_stage, sizeof(t_stage)) != 0)
+            return fail(request, "no installed app or Play Store host to clone a runtime from");
+        from_store = 1;
+        say("%s: no installed app yet; the runtime is made from the Play Store host's", pkg);
     }
 
     // 1. OH installs the bundle (-r keeps its uid and data on a reinstall): unsigned where this image's bundle manager
@@ -730,12 +783,13 @@ static int handle(const char *request, const char *pkg, uid_t store_uid) {
     mkdir(path, 0771);
     chown(path, (uid_t) uid, (uid_t) uid);
     static const char *const runtime_skip[] = {"lib", "run.sh", "spawn-request.bin", "app-data", "private-tmp", "data",
-                                               "namespace-*", "parent.log", NULL};
+                                               "namespace-*", "parent.log", "hk-*", "split_*", NULL};
     static const char *const stage_skip[] = {"request.bin", "parent.log", NULL};
     if (clone_tree(t_runtime, runtime, runtime_skip, (uid_t) uid) != 0) return fail(request, "runtime clone");
     int renewed = current_framework(runtime, (uid_t) uid);
     if (renewed < 0) return fail(request, "current framework");
     if (renewed > 0) say("%s: %d parts of the current framework (from the Play Store host's runtime)", pkg, renewed);
+    if (from_store && link_guests(runtime, (uid_t) uid) != 0) return fail(request, "guest packages");
     if (clone_tree(t_stage, stage, stage_skip, 0) != 0) return fail(request, "stage clone");
     chown(runtime, (uid_t) uid, (uid_t) uid);
 
