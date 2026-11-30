@@ -800,6 +800,9 @@ public final class InstallerSessions {
                 throw new IOException("cannot put " + packageName + " in place");
             }
             deleteTree(old);
+            // A phone's Store: the published app becomes an app OH starts from its home screen (its own bundle,
+            // staged by the root helper), with no PC.
+            OhAppInstaller.published(packageName);
         } catch (IOException | android.content.pm.PackageParser.PackageParserException | RuntimeException e) {
             deleteTree(staging);
             int status = e instanceof android.content.pm.PackageParser.PackageParserException
