@@ -49,7 +49,9 @@ public final class OHTouchInjector {
             }
             return;
         }
-        Task task = new Task(view, event);
+        final int window = targetWindow;   // this event's; the tap channel's own dispatches leave it -1
+        targetWindow = -1;
+        Task task = new Task(view, event, window);
         // WESTLAKE §698: surface-only windows can be laid out and rendered while the
         // DecorView's attach-info run queue is never drained.  View.post() then returns true but
         // the task never runs (Toutiao: invokeCount=18, runCount=0).  Post to Android's actual
@@ -172,10 +174,12 @@ public final class OHTouchInjector {
     static final class Task implements Runnable {
         private final View view;
         private final MotionEvent event;
+        private final int window;
 
-        Task(View view, MotionEvent event) {
+        Task(View view, MotionEvent event, int window) {
             this.view = view;
             this.event = event;
+            this.window = window;
         }
 
         @Override
@@ -203,7 +207,7 @@ public final class OHTouchInjector {
             }
             runCount++;
             try {
-                View target = targetFor(view, event)[0];
+                View target = targetFor(view, event, window)[0];
                 event.offsetLocation(-gestureLeft, -gestureTop);
                 android.view.InputQueue queue = takenInputQueue(target);
                 if (queue != null) {
@@ -237,10 +241,19 @@ public final class OHTouchInjector {
     // window keeps the gesture until UP. OpenHarmony stacks this app's windows in creation
     // order, which is OH session order, so the topmost window is the one with the highest
     // session id.
+    //
+    // Session ids are not creation order, though: OH reuses freed ids, so a second activity's window can get a
+    // lower id than the main window it covers (Wikipedia: onboarding 48 over MainActivity 76, every touch went
+    // to the hidden MainActivity). When the input service named the window it delivered the event to (its
+    // target window, set by the native consumer), that window's root is the target.
     private static View gestureView;
     private static int gestureLeft, gestureTop;
 
-    private static View[] targetFor(View fallback, MotionEvent event) {
+    /** The OH window the input service delivered the next event to; -1 when not known. Set by the native consumer
+     * just before dispatchTouchOnMain, on the same thread. */
+    public static volatile int targetWindow = -1;
+
+    private static View[] targetFor(View fallback, MotionEvent event, int window) {
         final int action = event.getActionMasked();
         if (action != MotionEvent.ACTION_DOWN && gestureView != null) {
             return new View[] { gestureView };
@@ -251,9 +264,18 @@ public final class OHTouchInjector {
         try {
             java.util.List<View> roots =
                     android.view.WindowManagerGlobal.getInstance().getWindowViews();
+            if (window >= 0) {
+                for (View root : roots) {
+                    if (root != null && root.isAttachedToWindow()
+                            && InputEventBridge.getInstance().getSessionId(root.getWindowToken()) == window) {
+                        chosen = root;
+                        break;
+                    }
+                }
+            }
             float x = event.getX();
             float y = event.getY();
-            for (View root : roots) {
+            for (View root : chosen != null ? java.util.Collections.<View>emptyList() : roots) {
                 if (root == null || !root.isAttachedToWindow() || root.getVisibility() != View.VISIBLE) continue;
                 if (!(root.getLayoutParams() instanceof android.view.WindowManager.LayoutParams)) continue;
                 android.view.WindowManager.LayoutParams lp =

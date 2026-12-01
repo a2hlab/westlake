@@ -4410,6 +4410,9 @@ int32_t OHInputBridge::dispatchDragViaViewRoot(float x1, float y1, float x2, flo
 // dispatchTouchViaViewRoot only acts on UP (synthesizes a tap) and discards the
 // real DOWN + all MOVE samples -> no scroll. This forwards the actual action.
 // ============================================================
+// The OH window the input service delivered the pointer event being dispatched to (-1: not from the service).
+static std::atomic<int32_t> g_wlTouchTargetWindow{-1};
+
 int32_t OHInputBridge::dispatchSingleTouchViaViewRoot(int32_t action, float x, float y,
                                                       int64_t downTimeNs, int64_t eventTimeNs) {
     if (!jvm_) { LOGE("dispatchSingleTouch: no JavaVM"); return -1; }
@@ -4546,6 +4549,13 @@ int32_t OHInputBridge::dispatchSingleTouchViaViewRoot(int32_t action, float x, f
     if (e) {
         env->CallVoidMethod(e, setSrc, (jint)0x1002 /* SOURCE_TOUCHSCREEN */);
         if (useAsyncHelper) {
+            // The window the input service delivered this event to (OnInputEvent sets it): the helper hands the
+            // event to that window's root. Older helpers have no such field.
+            jfieldID targetWindowF = env->GetStaticFieldID(helperCls, "targetWindow", "I");
+            if (env->ExceptionCheck()) { env->ExceptionClear(); targetWindowF = nullptr; }
+            if (targetWindowF != nullptr) {
+                env->SetStaticIntField(helperCls, targetWindowF, (jint)g_wlTouchTargetWindow.load());
+            }
             env->CallStaticVoidMethod(helperCls, dispM, decorView, e);
             LOGI("dispatchSingleTouch: action=%d -> async UI helper", action);
         }
@@ -5013,8 +5023,10 @@ public:
         // synthesizes a stationary tap, discarding the real DOWN+MOVE samples ->
         // no scroll; that path is kept for the control channel + tab-proxy.)
         // Fall back to the InputChannel write if no receiver.
+        g_wlTouchTargetWindow.store(pointerEvent->GetTargetWindowId());
         int32_t trc = OHInputBridge::getInstance().dispatchSingleTouchViaViewRoot(
             androidAction, x, y, downTimeNs, eventTimeNs);
+        g_wlTouchTargetWindow.store(-1);
         if (trc != 0) {
             OHInputBridge::getInstance().injectTouchEvent(
                 sessionId, androidAction, x, y, downTimeNs, eventTimeNs);
