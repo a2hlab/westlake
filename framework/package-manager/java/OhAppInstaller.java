@@ -170,8 +170,13 @@ public final class OhAppInstaller {
     }
 
     /** The APKs' arm64 libraries by name (the base first, then the splits'). */
+    /**
+     * The package's arm64-v8a libraries (base.apk first, then its splits in name order; the first of a name wins), read
+     * when asked: a map of where each one is. An app's libraries together can exceed the Store's Java heap (Zoom: an
+     * OutOfMemoryError at 256 MB with all of them held), so only the one in use is in memory.
+     */
     static Map<String, byte[]> nativeLibraries(File installed) throws IOException {
-        Map<String, byte[]> libs = new LinkedHashMap<>();
+        LazyLibraries libs = new LazyLibraries();
         List<File> apks = new ArrayList<>();
         apks.add(new File(installed, "base.apk"));
         File[] files = installed.listFiles();
@@ -185,13 +190,53 @@ public final class OhAppInstaller {
                     ZipEntry entry = e.nextElement();
                     String name = entry.getName();
                     if (!name.startsWith("lib/arm64-v8a/") || !name.endsWith(".so") || name.indexOf('/', 14) >= 0) continue;
-                    try (InputStream in = zip.getInputStream(entry)) {
-                        libs.putIfAbsent(name.substring(14), readAll(in));
-                    }
+                    libs.where.putIfAbsent(name.substring(14), new String[] {apk.getPath(), name});
                 }
             }
         }
         return libs;
+    }
+
+    /** A library map whose values are read from their APK on each get: nothing is held between reads. */
+    static final class LazyLibraries extends java.util.AbstractMap<String, byte[]> {
+        final Map<String, String[]> where = new LinkedHashMap<>();
+
+        static byte[] read(String[] at) {
+            try (ZipFile zip = new ZipFile(at[0]); InputStream in = zip.getInputStream(zip.getEntry(at[1]))) {
+                return readAll(in);
+            } catch (IOException e) {
+                throw new java.io.UncheckedIOException(at[0] + "!" + at[1], e);
+            }
+        }
+
+        @Override public byte[] get(Object key) {
+            String[] at = where.get(key);
+            return at == null ? null : read(at);
+        }
+
+        @Override public boolean containsKey(Object key) { return where.containsKey(key); }
+
+        @Override public Set<String> keySet() { return java.util.Collections.unmodifiableSet(where.keySet()); }
+
+        @Override public int size() { return where.size(); }
+
+        @Override public Set<Map.Entry<String, byte[]>> entrySet() {
+            return new java.util.AbstractSet<Map.Entry<String, byte[]>>() {
+                @Override public int size() { return where.size(); }
+                @Override public java.util.Iterator<Map.Entry<String, byte[]>> iterator() {
+                    java.util.Iterator<Map.Entry<String, String[]>> it = where.entrySet().iterator();
+                    return new java.util.Iterator<Map.Entry<String, byte[]>>() {
+                        @Override public boolean hasNext() { return it.hasNext(); }
+                        @Override public Map.Entry<String, byte[]> next() {
+                            Map.Entry<String, String[]> e = it.next();
+                            return new java.util.AbstractMap.SimpleImmutableEntry<String, byte[]>(e.getKey(), null) {
+                                @Override public byte[] getValue() { return read(e.getValue()); }
+                            };
+                        }
+                    };
+                }
+            };
+        }
     }
 
     /** libc++_shared.so and every library that needs it or imports its std::__ndk1 names (the PC's rule). */
