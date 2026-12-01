@@ -10,6 +10,8 @@
  *       request.properties         activity=, native_targets=, native_net_targets= (':'-separated basenames),
  *                                  compatible_version= (the bundle's minAPIVersion, for its signature)
  *       READY                      written last
+ *   or, for a package the Store uninstalled, only request.properties with action=uninstall, and READY: the app's OH
+ *   bundle (its icon and data), its registration with the spawn router and its stage are removed (handle_uninstall).
  *
  * For each ready request: `bm install -r` the bundle, unsigned where the image's bundle manager takes Westlake managed
  * bundles so (westlake-oneplus westlake_bms_ext), else signed (OH's hap-sign-tool, below); read the app's uid and
@@ -706,11 +708,65 @@ static int refresh_all(void) {
     return failed ? 1 : 0;
 }
 
+/* An uninstall request (action=uninstall): the Store removed the package; its OH app goes too. Only an app this helper
+ * (or the PC's launcher) registered for the spawn router, never a Play host, and only once the Store's copy is gone.
+ * The router stops knowing the app first, so a tap cannot start its spawner again; then the spawner is stopped, OH
+ * uninstalls the bundle (its icon, its data with the app's runtime) and the app's stage is removed. */
+static int handle_uninstall(const char *request, const char *pkg) {
+    char path[700];
+    if (!strcmp(pkg, "com.android.vending") || !strcmp(pkg, "com.google.android.gms") ||
+        !strcmp(pkg, "com.google.android.gsf"))
+        return fail(request, "a Play host is not removed");
+    snprintf(path, sizeof(path), INSTALLED "/%s", pkg);
+    if (access(path, F_OK) == 0) return fail(request, "the Store still has the package");
+    char start[700];
+    snprintf(start, sizeof(start), REGISTRY "/%s.start", pkg);
+    if (access(start, F_OK) != 0) return fail(request, "not an app Westlake set up");
+    char runtime[600] = "", stage[600] = "";
+    if (start_paths(pkg, runtime, sizeof(runtime), stage, sizeof(stage)) != 0) stage[0] = '\0';
+
+    // 1. The router no longer starts it; the running spawner stops (it reads the socket name from the registry entry).
+    unlink(start);
+    int stopped = stop_spawner(pkg, strlen(pkg));
+    snprintf(path, sizeof(path), REGISTRY "/%s", pkg);
+    unlink(path);
+
+    // 2. OH removes the bundle: the home-screen icon, the app's processes and its data (the runtime lives there).
+    char out[8192];
+    char *uninstall[] = {"/system/bin/bm", "uninstall", "-n", (char *) pkg, NULL};
+    run(uninstall, out, sizeof(out));
+    int removed = strstr(out, "successfully") != NULL;
+
+    // 3. The app's stage, if it is one of the installer's (a2hlab-app-<suffix> under the stage root).
+    const char *prefix = STAGE_ROOT "/a2hlab-app-";
+    if (stage[0] && !strncmp(stage, prefix, strlen(prefix)) && !strchr(stage + strlen(prefix), '/'))
+        nftw(stage, remove_entry, 16, FTW_DEPTH | FTW_PHYS);
+
+    if (!removed) {
+        out[strcspn(out, "\n")] = '\0';
+        say("%s: bm uninstall: %s", pkg, out);
+        return fail(request, "bm uninstall did not succeed");
+    }
+    snprintf(path, sizeof(path), "%s/RESULT", request);
+    write_file(path, "uninstalled\n", 12, 0644, (uid_t) -1);
+    snprintf(path, sizeof(path), "%s/READY", request);
+    unlink(path);
+    say("%s uninstalled: OH bundle removed%s, stage %s", pkg, stopped ? ", its spawner stopped" : "",
+        stage[0] ? stage : "(none)");
+    return 0;
+}
+
 static int handle(const char *request, const char *pkg, uid_t store_uid) {
     char path[700], props_text_path[700];
     snprintf(props_text_path, sizeof(props_text_path), "%s/request.properties", request);
     char *props = read_file(props_text_path, NULL);
     if (props == NULL) return fail(request, "no request.properties");
+    char action[32] = "";
+    property(props, "action", action, sizeof(action));
+    if (!strcmp(action, "uninstall")) {
+        free(props);
+        return handle_uninstall(request, pkg);
+    }
     char activity[256] = "", targets[4096] = "", net_targets[4096] = "";
     property(props, "activity", activity, sizeof(activity));
     property(props, "native_targets", targets, sizeof(targets));

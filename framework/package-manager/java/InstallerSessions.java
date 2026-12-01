@@ -688,6 +688,7 @@ public final class InstallerSessions {
                         code = android.content.pm.PackageManager.DELETE_SUCCEEDED;
                         message = "DELETE_SUCCEEDED";
                         packageRemoved(packageName);
+                        OhAppInstaller.removed(packageName);
                     } else {
                         code = android.content.pm.PackageManager.DELETE_FAILED_INTERNAL_ERROR;
                         message = "cannot remove " + dir;

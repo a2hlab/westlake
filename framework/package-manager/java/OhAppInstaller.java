@@ -73,6 +73,30 @@ public final class OhAppInstaller {
         t.start();
     }
 
+    /**
+     * Called once a package is uninstalled: asks westlake_installd to remove the app's OH bundle (its home-screen icon
+     * and data), its runtime and its registration with the spawn router. The request has only request.properties
+     * (action=uninstall) and READY; it takes the package's name like an install request, so a pending install of the
+     * same package is replaced by it.
+     */
+    static void removed(String packageName) {
+        if (!enabled()) return;
+        File work = new File(REQUESTS, "." + packageName + "-remove-" + Long.toHexString(System.currentTimeMillis()));
+        try {
+            deleteTree(work);
+            if (!work.mkdirs()) throw new IOException("cannot create " + work);
+            write(new File(work, "request.properties"), "action=uninstall\n".getBytes(StandardCharsets.UTF_8));
+            write(new File(work, "READY"), new byte[0]);
+            File request = new File(REQUESTS, packageName);
+            deleteTree(request);
+            if (!work.renameTo(request)) throw new IOException("cannot put the request in place");
+            System.err.println(TAG + packageName + ": OH app removal requested");
+        } catch (Throwable e) {
+            deleteTree(work);
+            System.err.println(TAG + packageName + ": OH app removal not requested: " + e);
+        }
+    }
+
     static void prepare(String packageName) throws Exception {
         long started = System.currentTimeMillis();
         File installed = new File(InstalledPackages.DIR, packageName);
