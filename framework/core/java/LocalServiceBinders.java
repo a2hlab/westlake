@@ -269,9 +269,56 @@ public final class LocalServiceBinders {
         if (System.getenv("WESTLAKE_PLAY_STORE_SERVE") != null
                 || System.getenv("WESTLAKE_PLAY_SERVICES_CONNECT") != null) {
             IBinder remote = playServicesHostService("account");
-            if (remote != null) return remote;
+            if (remote != null) return reconnecting("android.accounts.IAccountManager", remote,
+                    () -> playServicesHostService("account"));
         }
         return proxy("account", "android.accounts.IAccountManager", (method, args) -> DEFAULT);
+    }
+
+    /**
+     * A service of another process that this process keeps across that process's restarts. The app caches the
+     * binder it was given (AccountManager holds it for good); when the Play services host restarted, every call
+     * failed with DeadObjectException, which AccountManager turns into DeadSystemException: the Play Store's main
+     * thread died on it. A call that finds the remote dead asks for the service again and is retried once.
+     */
+    private static IBinder reconnecting(String descriptor, IBinder first, java.util.function.Supplier<IBinder> again)
+            throws ClassNotFoundException {
+        Class<?> iface = Class.forName(descriptor);
+        java.lang.reflect.Method asInterface;
+        try {
+            asInterface = Class.forName(descriptor + "$Stub").getMethod("asInterface", IBinder.class);
+        } catch (NoSuchMethodException e) {
+            return first;
+        }
+        java.util.concurrent.atomic.AtomicReference<Object> current = new java.util.concurrent.atomic.AtomicReference<>();
+        try {
+            current.set(asInterface.invoke(null, first));
+        } catch (ReflectiveOperationException e) {
+            return first;
+        }
+        Binder binder = new Binder();
+        Object local = Proxy.newProxyInstance(LocalServiceBinders.class.getClassLoader(), new Class<?>[] {iface},
+                (proxy, method, args) -> {
+                    if ("asBinder".equals(method.getName())) return binder;
+                    for (int attempt = 0; ; attempt++) {
+                        Object target = current.get();
+                        try {
+                            return method.invoke(target, args);
+                        } catch (java.lang.reflect.InvocationTargetException e) {
+                            Throwable cause = e.getCause();
+                            boolean dead = cause instanceof android.os.DeadObjectException
+                                    || (cause instanceof android.os.RemoteException && target instanceof android.os.IInterface
+                                        && !((android.os.IInterface) target).asBinder().isBinderAlive());
+                            if (!dead || attempt > 0) throw cause;
+                            IBinder fresh = again.get();
+                            if (fresh == null) throw cause;
+                            current.set(asInterface.invoke(null, fresh));
+                            System.err.println("[" + TAG + "] " + descriptor + ": the remote restarted; connected again");
+                        }
+                    }
+                });
+        binder.attachInterface((android.os.IInterface) local, descriptor);
+        return binder;
     }
 
     /** PlayServicesChannel.homeService: the launched process's service, in another process of the same app. */
