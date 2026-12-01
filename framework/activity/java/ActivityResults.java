@@ -148,7 +148,7 @@ final class ActivityResults {
             IApplicationThread app = thread.getApplicationThread();
             ClientTransaction transaction = ClientTransaction.obtain(app);
             transaction.addTransactionItem(ActivityResultItem.obtain(resultTo, Collections.singletonList(
-                    new ResultInfo(resultWho, requestCode, resultCode, data))));
+                    new ResultInfo(resultWho, requestCode, resultCode, CredentialResults.adapt(data)))));
             thread.executeTransaction(transaction);
             System.err.println("[WESTLAKE-RESULT] delivered requestCode=" + requestCode
                     + " resultCode=" + resultCode + " data=" + (data != null) + " to "
