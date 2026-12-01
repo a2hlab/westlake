@@ -974,14 +974,24 @@ public class AppSchedulerBridge {
 
         // screenLayout
         int screenLayout = android.content.res.Configuration.SCREENLAYOUT_LAYOUTDIR_LTR;
-        int sw = cfg.smallestScreenWidthDp;
-        if (sw >= 720) screenLayout |= android.content.res.Configuration.SCREENLAYOUT_SIZE_XLARGE;
-        else if (sw >= 600) screenLayout |= android.content.res.Configuration.SCREENLAYOUT_SIZE_LARGE;
-        else if (sw >= 480) screenLayout |= android.content.res.Configuration.SCREENLAYOUT_SIZE_NORMAL;
-        else screenLayout |= android.content.res.Configuration.SCREENLAYOUT_SIZE_SMALL;
-        float lr = (float) Math.max(disp.widthPx, disp.heightPx)
-                  / Math.min(disp.widthPx, disp.heightPx);
-        screenLayout |= lr >= 1.6f
+        // The size class as Android's Configuration.reduceScreenLayout gives it, from the screen's long and short sides
+        // in dp (not the smallest width alone: a 384x810 dp phone was SIZE_SMALL, which Android reserves for screens
+        // whose long side is under 470 dp; Google Play takes the uploaded configuration's size class into the device's
+        // type, and registered the phones as tablets).
+        int longDp = Math.max(cfg.screenWidthDp, cfg.screenHeightDp), shortDp = Math.min(cfg.screenWidthDp, cfg.screenHeightDp);
+        int sizeMask;
+        boolean longScreen;
+        if (longDp < 470) {
+            sizeMask = android.content.res.Configuration.SCREENLAYOUT_SIZE_SMALL;
+            longScreen = false;
+        } else {
+            if (longDp >= 960 && shortDp >= 720) sizeMask = android.content.res.Configuration.SCREENLAYOUT_SIZE_XLARGE;
+            else if (longDp >= 640 && shortDp >= 480) sizeMask = android.content.res.Configuration.SCREENLAYOUT_SIZE_LARGE;
+            else sizeMask = android.content.res.Configuration.SCREENLAYOUT_SIZE_NORMAL;
+            longScreen = (longDp * 3) / 5 >= shortDp - 1;
+        }
+        screenLayout |= sizeMask;
+        screenLayout |= longScreen
                 ? android.content.res.Configuration.SCREENLAYOUT_LONG_YES
                 : android.content.res.Configuration.SCREENLAYOUT_LONG_NO;
         cfg.screenLayout = screenLayout;
