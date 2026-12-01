@@ -673,8 +673,23 @@ static int stop_spawner(const char *name, size_t n) {
     return stopped;
 }
 
+/* An app's native libraries executable, as Android installs them (0755): an app may run one as a program (Chromium's
+ * Crashpad starts libcrashpad_handler.so with execve; DuckDuckGo aborted on "Permission denied"). Runtimes made before
+ * the installer wrote 0755, and the PC's launcher, left them 0644. */
+static int lib_mode(const char *path, const struct stat *st, int flag, struct FTW *ftw) {
+    (void) ftw;
+    if (flag == FTW_F && S_ISREG(st->st_mode) && (st->st_mode & 0111) != 0111) chmod(path, (st->st_mode & 07777) | 0755);
+    return 0;
+}
+
+static void executable_libs(const char *runtime) {
+    char lib[700];
+    snprintf(lib, sizeof(lib), "%s/lib", runtime);
+    nftw(lib, lib_mode, 16, FTW_PHYS);
+}
+
 /* --refresh: every installed app's runtime gets the current framework (run after a restage). Not the Play hosts:
- * a restage renews their runtimes itself. */
+ * a restage renews their runtimes itself. Every registered app's libraries are made executable (executable_libs). */
 static int refresh_all(void) {
     DIR *dir = opendir(REGISTRY);
     if (dir == NULL) return 1;
@@ -683,7 +698,7 @@ static int refresh_all(void) {
     while ((e = readdir(dir)) != NULL) {
         size_t n = strlen(e->d_name);
         if (n < 7 || strcmp(e->d_name + n - 6, ".start") != 0) continue;
-        if (!strncmp(e->d_name, "com.google.android.gms.", 23) || !strncmp(e->d_name, "com.android.vending.", 20)) continue;
+        int host = !strncmp(e->d_name, "com.google.android.gms.", 23) || !strncmp(e->d_name, "com.android.vending.", 20);
         char path[600], runtime[600];
         snprintf(path, sizeof(path), REGISTRY "/%s", e->d_name);
         char *text = read_file(path, NULL);
@@ -693,6 +708,9 @@ static int refresh_all(void) {
         if (end && (size_t) (end - rt) < sizeof(runtime)) {
             memcpy(runtime, rt, (size_t) (end - rt));
             runtime[end - rt] = '\0';
+            executable_libs(runtime);
+        }
+        if (!host && end && (size_t) (end - rt) < sizeof(runtime)) {
             struct stat st;
             int renewed = stat(runtime, &st) == 0 ? current_framework(runtime, st.st_uid) : -1;
             // A spawner that runs has the old framework loaded and forks from it: stopped, the router starts
