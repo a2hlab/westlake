@@ -124,6 +124,10 @@ public class AbilitySchedulerBridge {
                     + Long.toHexString(tokenAddr) + " — transaction dropped");
             return;
         }
+        if (targetState == OH_ABILITY_STATE_FOREGROUND_NEW && "1".equals(System.getenv("WESTLAKE_MANAGED_LAUNCH"))) {
+            boolean again = !FOREGROUNDED.add(tokenAddr);
+            if (again && isNewWant) deliverNewWant(wantJson);
+        }
 
         // Map OH state to Android state and dispatch via LifecycleAdapter.
         LifecycleAdapter lifecycle = LifecycleAdapter.getInstance();
@@ -146,6 +150,45 @@ public class AbilitySchedulerBridge {
 
         // Dispatch via LifecycleAdapter using the resolved Android Activity IBinder.
         lifecycle.dispatchOhLifecycleByActivityToken(activityToken, ohState);
+    }
+
+    /** The abilities (OH tokens) brought to the foreground at least once: the first FOREGROUND is the launch. */
+    private static final java.util.Set<Long> FOREGROUNDED =
+            java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+
+    /**
+     * A new want for an ability that is already running (OH's isNewWant: a link, a notification tap, another app's
+     * start), as Android delivers the intent of a start into a running task: the app's own startActivity with it,
+     * whose launch mode decides between onNewIntent (singleTop, singleTask: LaunchModes) and a new activity on top.
+     * A want with nothing but the launcher's MAIN action is a tap on the app's icon, which on Android only brings
+     * the task to the front: left to the lifecycle. Before this, the want was dropped: a market:// link opened in a
+     * running Aurora left it on the page it showed (2026-12-02).
+     */
+    private static void deliverNewWant(String wantJson) {
+        android.content.Intent intent;
+        try {
+            intent = adapter.activity.IntentWantConverter.wantJsonToIntent(wantJson);
+        } catch (RuntimeException e) {
+            System.err.println("[WL-NEWWANT] want not read: " + e);
+            return;
+        }
+        String action = intent.getAction();
+        boolean launcher = (action == null || android.content.Intent.ACTION_MAIN.equals(action))
+                && intent.getData() == null && (intent.getExtras() == null || intent.getExtras().isEmpty());
+        if (launcher || intent.getComponent() == null) return;
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            try {
+                android.app.Application app = android.app.ActivityThread.currentApplication();
+                if (app == null) return;
+                intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                app.startActivity(intent);
+                System.err.println("[WL-NEWWANT] the running app got the new want: action=" + action
+                        + " data=" + (intent.getData() != null ? intent.getData().getScheme() + ":..." : "none")
+                        + " to " + intent.getComponent().getClassName());
+            } catch (RuntimeException e) {
+                System.err.println("[WL-NEWWANT] new want not delivered: " + e);
+            }
+        });
     }
 
     /**
