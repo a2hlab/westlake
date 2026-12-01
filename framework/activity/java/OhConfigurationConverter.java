@@ -84,20 +84,24 @@ public final class OhConfigurationConverter {
 
         // ---------------- screenLayout (size + long + layoutdir) ----------
         int screenLayout = Configuration.SCREENLAYOUT_LAYOUTDIR_LTR;
-        // SizeMask
+        // The size class as Android's Configuration.reduceScreenLayout gives it, from the screen's long and short sides
+        // in dp (not the smallest width alone: a 384x810 dp phone was SIZE_SMALL, which Android reserves for screens
+        // whose long side is under 470 dp; Google Play takes the uploaded configuration's size class into the device's
+        // type, and registered the phones as tablets).
+        int longDp = Math.max(wDp, hDp), shortDp = Math.min(wDp, hDp);
         int sizeMask;
-        int sw = cfg.smallestScreenWidthDp;
-        if (sw >= 720)      sizeMask = Configuration.SCREENLAYOUT_SIZE_XLARGE;
-        else if (sw >= 600) sizeMask = Configuration.SCREENLAYOUT_SIZE_LARGE;
-        else if (sw >= 480) sizeMask = Configuration.SCREENLAYOUT_SIZE_NORMAL;
-        else                sizeMask = Configuration.SCREENLAYOUT_SIZE_SMALL;
+        boolean longScreen;
+        if (longDp < 470) {
+            sizeMask = Configuration.SCREENLAYOUT_SIZE_SMALL;
+            longScreen = false;
+        } else {
+            if (longDp >= 960 && shortDp >= 720) sizeMask = Configuration.SCREENLAYOUT_SIZE_XLARGE;
+            else if (longDp >= 640 && shortDp >= 480) sizeMask = Configuration.SCREENLAYOUT_SIZE_LARGE;
+            else sizeMask = Configuration.SCREENLAYOUT_SIZE_NORMAL;
+            longScreen = (longDp * 3) / 5 >= shortDp - 1;
+        }
         screenLayout |= sizeMask;
-        // long if aspect ratio > 1.6
-        float longRatio = (float) Math.max(display.widthPx, display.heightPx)
-                          / Math.min(display.widthPx, display.heightPx);
-        screenLayout |= longRatio >= 1.6f
-                ? Configuration.SCREENLAYOUT_LONG_YES
-                : Configuration.SCREENLAYOUT_LONG_NO;
+        screenLayout |= longScreen ? Configuration.SCREENLAYOUT_LONG_YES : Configuration.SCREENLAYOUT_LONG_NO;
         cfg.screenLayout = screenLayout;
 
         // ---------------- uiMode: night + type ----------------
