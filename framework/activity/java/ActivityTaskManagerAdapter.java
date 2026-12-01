@@ -150,7 +150,7 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub {
         final String name = ability;
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
         final boolean[] raised = {false};
-        for (long delay : new long[] {1200L, 3000L}) {
+        for (long delay : new long[] {0L, 1200L, 3000L}) {  // at once, while this app is still in front
             main.postDelayed(() -> {
                 // Once raised, this app is behind the host and OH refuses a second start from the background (2097177).
                 if (raised[0]) return;

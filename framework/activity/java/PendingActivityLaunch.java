@@ -35,7 +35,7 @@ final class PendingActivityLaunch {
         if (!RemoteActivities.enabled() || callback == null || !SocketBinder.isCallingPeer(callback)
                 || caller == null || !origin.packageName.equals(caller.getPackageName()))
             throw new SecurityException("pending activity caller is not verified");
-        Relay relay = new Relay(callback);
+        Relay relay = new Relay(callback, caller.getPackageName());
         callback.linkToDeath(relay, 0);
         // Preparation stays inside the creator's namespace. A worker starts a new execution operation;
         // it does not expose the same-app Intent-reading transaction to the initiating foreign call.
@@ -87,7 +87,9 @@ final class PendingActivityLaunch {
         volatile IBinder host, target;
         final IBinder.DeathRecipient hostDeath = () -> finish(0, null);
 
-        Relay(IBinder callback) { this.callback = callback; }
+        final String callerPackage;
+
+        Relay(IBinder callback, String callerPackage) { this.callback = callback; this.callerPackage = callerPackage; }
 
         @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
             if (code != 1) throw new SecurityException("unknown pending activity operation");
@@ -120,6 +122,13 @@ final class PendingActivityLaunch {
                 data.writeInterfaceToken("adapter.activity.RemoteActivityResult");
                 data.writeInt(result); data.writeTypedObject(intent, 0);
                 callback.transact(1, data, null, IBinder.FLAG_ONEWAY);
+                // The activity ran in a process of this app that has no OH ability (Play services' sign-in
+                // screens run in its :ui process), which cannot raise the caller; the caller's own raise comes
+                // from the background and OH refuses it (2097205). This process holds the ability that is in
+                // front, so it brings the caller back, as a result over the remote-activity channel does.
+                if (callerPackage != null) {
+                    ActivityTaskManagerAdapter.raiseMissionOf(callerPackage, "the pending activity's result went back");
+                }
             } catch (RemoteException | RuntimeException ignored) {
             } finally { data.recycle(); }
         }

@@ -135,6 +135,16 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
      * as Play services runs without one). Nothing else would report it: OH's background request timed out
      * (LIFECYCLE_TIMEOUT) and OH terminated the ability, which took the host's process down with it.
      */
+    static void reportForegroundForOhToken(long ohTokenAddr) {
+        try {
+            int rc = nativeAbilityTransitionDone(ohTokenAddr, OH_STATE_FOREGROUND);
+            System.err.println("[WL-MANAGED] ability token 0x" + Long.toHexString(ohTokenAddr)
+                    + ": no live activity to resume; FOREGROUND reported (rc=" + rc + ")");
+        } catch (Throwable t) {
+            System.err.println("[WL-MANAGED] FOREGROUND report failed: " + t);
+        }
+    }
+
     static void reportBackgroundForOhToken(long ohTokenAddr) {
         try {
             int rc = nativeAbilityTransitionDone(ohTokenAddr, OH_STATE_BACKGROUND);

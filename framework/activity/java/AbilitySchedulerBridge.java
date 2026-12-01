@@ -103,6 +103,16 @@ public class AbilitySchedulerBridge {
         // lives in BCP (oh-adapter-framework.jar) but AppSchedulerBridge lives in
         // PathClassLoader (oh-adapter-runtime.jar) and is not visible to BCP code.
         IBinder activityToken = adapter.core.OhTokenRegistry.findByOhToken(tokenAddr);
+        // The same for FOREGROUND (5): a host raised for a sheet it shows from another process reported nothing,
+        // OH timed out (LIFECYCLE_TIMEOUT) and terminated the ability, ending the host in the middle of sign-in.
+        if (targetState == 5 && "1".equals(System.getenv("WESTLAKE_MANAGED_LAUNCH"))
+                && (activityToken == null || !LifecycleAdapter.hasLiveActivities())) {
+            // After the bridge has shown the ability's main window again (wl_managed_foreground_main runs when this
+            // returns): reported at once, the sheet the host was raised for found no main window to attach to.
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+                    () -> ActivityClientControllerAdapter.reportForegroundForOhToken(tokenAddr), 1500);
+            if (activityToken == null) return;
+        }
         boolean background = targetState == OH_ABILITY_STATE_BACKGROUND_NEW || targetState == 6;
         if (background && "1".equals(System.getenv("WESTLAKE_MANAGED_LAUNCH"))
                 && (activityToken == null || !LifecycleAdapter.hasLiveActivities())) {
