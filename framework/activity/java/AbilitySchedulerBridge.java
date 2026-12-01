@@ -103,6 +103,12 @@ public class AbilitySchedulerBridge {
         // lives in BCP (oh-adapter-framework.jar) but AppSchedulerBridge lives in
         // PathClassLoader (oh-adapter-runtime.jar) and is not visible to BCP code.
         IBinder activityToken = adapter.core.OhTokenRegistry.findByOhToken(tokenAddr);
+        boolean background = targetState == OH_ABILITY_STATE_BACKGROUND_NEW || targetState == 6;
+        if (background && "1".equals(System.getenv("WESTLAKE_MANAGED_LAUNCH"))
+                && (activityToken == null || !LifecycleAdapter.hasLiveActivities())) {
+            ActivityClientControllerAdapter.reportBackgroundForOhToken(tokenAddr);
+            if (activityToken == null) return;
+        }
         if (activityToken == null) {
             Log.w(TAG, "onScheduleAbilityTransaction: no Android token for OH tokenAddr=0x"
                     + Long.toHexString(tokenAddr) + " — transaction dropped");
