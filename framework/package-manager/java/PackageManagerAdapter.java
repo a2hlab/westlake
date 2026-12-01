@@ -1287,6 +1287,12 @@ public class PackageManagerAdapter extends IPackageManager.Stub {
         // without the feature has no adapter at all, while Westlake's apps get one.
         CLAIMED_FEATURES.put("android.hardware.bluetooth", 0);
         CLAIMED_FEATURES.put("android.hardware.bluetooth_le", 0);
+        // Telephony as on a phone with no SIM in use: TelephonyManager's answers without a "phone" service are
+        // Android's own defaults (no SIM, no service), which apps meet on any SIM-less phone. Unclaimed, Google Play
+        // registered every Westlake phone as a tablet ("This app is available only for your other devices": Uber, X,
+        // Instagram, Waze on a OnePlus 6, 11-30); the D600 showed as a phone only because it registered under its own
+        // Android.
+        CLAIMED_FEATURES.put("android.hardware.telephony", 0);
         CLAIMED_FEATURES.put("android.hardware.screen.portrait", 0);
         CLAIMED_FEATURES.put("android.hardware.screen.landscape", 0);
         CLAIMED_FEATURES.put("android.hardware.vulkan.version", VULKAN_API_VERSION);
