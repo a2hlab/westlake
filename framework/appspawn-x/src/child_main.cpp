@@ -1061,20 +1061,26 @@ static void wl_name_java_method(void* ctx) {
     // is created by appspawn_x.cfg specifically for our use.
     LOGI("[CHILD] entering stderr redirect probe");
     {
+        // ADR-0010 security-isolation (sec:cross-uid-data-isolation):
+        // Keep per-child stderr logs strictly root-owned (0600) inside root-only (0700)
+        // appspawnx directories. Never fall back to world-writable /data/local/tmp or
+        // open with 0666, which allowed any untrusted app UID to read other apps' logs.
+        // Because dup2(errFd, 1/2) runs before applyDac(), this child still writes via
+        // its inherited descriptors after dropping privileges.
         const char* candPaths[] = {
             "/data/service/el1/public/appspawnx",
             "/data/misc/appspawnx",
-            "/data/local/tmp",
-            "/data/log",
         };
+        chmod("/data/service/el1/public/appspawnx", 0700);
         int errFd = -1;
         char chosenPath[128] = {0};
         for (const char* dir : candPaths) {
             snprintf(chosenPath, sizeof(chosenPath),
                      "%s/adapter_child_%d.stderr", dir, myPid);
-            errFd = open(chosenPath, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+            errFd = open(chosenPath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
             if (errFd >= 0) {
-                LOGI("[CHILD] opened %s fd=%d", chosenPath, errFd);
+                fchmod(errFd, 0600);
+                LOGI("[CHILD] opened %s fd=%d (mode 0600)", chosenPath, errFd);
                 break;
             }
             LOGW("[CHILD] open(%s) failed: errno=%d %s",
