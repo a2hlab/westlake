@@ -161,9 +161,13 @@ uint32_t ChannelCount(const ::android::media::audio::common::AudioChannelLayout&
         cfg.sharedBuffer = mem;
         cfg.frameCount = 0;   // derived from the buffer size
     } else {
-        // AudioFlinger's normal-mixer minimum: at least two server spans, scaled
-        // to the track rate; never below what the client asked for.
-        const int64_t minFrames = 2 * AudioOutputRegistry::kAfFrameCount * static_cast<int64_t>(sampleRate) / AudioOutputRegistry::kAfSampleRate;
+        // Normal OH IPC path strips AUDIO_OUTPUT_FLAG_FAST and drains in 20 ms
+        // server spans (~105 ms sink latency). Give streaming tracks at least
+        // four server spans (80 ms, ceiling-rounded for 44.1 kHz -> 3528 frames)
+        // so AAudio/OpenSL low-latency game streams have headroom against
+        // GC/render jitter and can expand mBufferSizeInFrames via Oboe tuning.
+        const int64_t minFrames = (4 * AudioOutputRegistry::kAfFrameCount * static_cast<int64_t>(sampleRate)
+                + AudioOutputRegistry::kAfSampleRate - 1) / AudioOutputRegistry::kAfSampleRate;
         int64_t frames = std::max<int64_t>(request.frameCount, minFrames);
         cfg.frameCount = static_cast<size_t>(frames);
     }
@@ -463,9 +467,9 @@ uint32_t ChannelCount(const ::android::media::audio::common::AudioChannelLayout&
 }
 
 ::android::binder::Status AudioFlingerAdapter::frameCountHAL(int32_t ioHandle, int64_t* _aidl_return) {
-    ALOGE_UNSUPPORTED_ONCE("frameCountHAL");
-    return ::android::binder::Status::fromExceptionCode(
-        ::android::binder::Status::EX_UNSUPPORTED_OPERATION, "audio adapter: not implemented");
+    (void)ioHandle;
+    if (_aidl_return) *_aidl_return = AudioOutputRegistry::kAfFrameCount;
+    return Status::ok();
 }
 
 ::android::binder::Status AudioFlingerAdapter::getMicrophones(::std::vector<::android::media::MicrophoneInfoFw>* _aidl_return) {
@@ -499,15 +503,15 @@ uint32_t ChannelCount(const ::android::media::audio::common::AudioChannelLayout&
 }
 
 ::android::binder::Status AudioFlingerAdapter::getAAudioMixerBurstCount(int32_t* _aidl_return) {
-    ALOGE_UNSUPPORTED_ONCE("getAAudioMixerBurstCount");
-    return ::android::binder::Status::fromExceptionCode(
-        ::android::binder::Status::EX_UNSUPPORTED_OPERATION, "audio adapter: not implemented");
+    // Two 20 ms OH spans (40 ms) baseline burst count for Legacy AAudio streams.
+    if (_aidl_return) *_aidl_return = 2;
+    return Status::ok();
 }
 
 ::android::binder::Status AudioFlingerAdapter::getAAudioHardwareBurstMinUsec(int32_t* _aidl_return) {
-    ALOGE_UNSUPPORTED_ONCE("getAAudioHardwareBurstMinUsec");
-    return ::android::binder::Status::fromExceptionCode(
-        ::android::binder::Status::EX_UNSUPPORTED_OPERATION, "audio adapter: not implemented");
+    // OH HPAE primary sink unified span is 20 ms (960 frames @ 48 kHz).
+    if (_aidl_return) *_aidl_return = 20000;
+    return Status::ok();
 }
 
 ::android::binder::Status AudioFlingerAdapter::setDeviceConnectedState(const ::android::media::AudioPortFw& devicePort, ::android::media::DeviceConnectedState state) {

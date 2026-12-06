@@ -67,14 +67,24 @@ bool IsOhSamplingRate(int32_t r) {
 
 class OhRendererImpl : public OhRenderer {
 public:
-    OhRendererImpl(std::unique_ptr<AudioRenderer> r, std::shared_ptr<PortRendererCallback> cb)
-        : r_(std::move(r)), cb_(std::move(cb)) {}
+    OhRendererImpl(std::unique_ptr<AudioRenderer> r, std::shared_ptr<PortRendererCallback> cb,
+                   const OhRendererParams& params)
+        : r_(std::move(r)), cb_(std::move(cb)), params_(params) {}
     ~OhRendererImpl() override {
         if (r_ != nullptr && !released_) {
             r_->Release();
         }
     }
-    bool Start() override { return r_->Start(); }
+    bool Start() override {
+        const bool ok = r_->Start();
+        if (!ok) {
+            uint32_t sid = 0;
+            r_->GetAudioStreamId(sid);
+            LOGW("Start: OH AudioRenderer::Start failed stream=%{public}u rate=%{public}d ch=%{public}d fmt=%{public}d usage=%{public}d",
+                 sid, params_.sampleRate, params_.channels, params_.format, params_.usage);
+        }
+        return ok;
+    }
     bool Pause() override { return r_->Pause(); }
     bool Stop() override { return r_->Stop(); }
     bool Flush() override { return r_->Flush(); }
@@ -114,6 +124,7 @@ public:
 private:
     std::unique_ptr<AudioRenderer> r_;
     std::shared_ptr<PortRendererCallback> cb_;
+    OhRendererParams params_;
     bool released_ = false;
 };
 
@@ -153,7 +164,7 @@ std::unique_ptr<OhRenderer> OhRenderer::Create(const OhRendererParams& p, OhInte
     }
     LOGI("Create: OH renderer rate=%{public}d ch=%{public}d fmt=%{public}d usage=%{public}d content=%{public}d",
          p.sampleRate, p.channels, p.format, p.usage, p.contentType);
-    return std::make_unique<OhRendererImpl>(std::move(r), pcb);
+    return std::make_unique<OhRendererImpl>(std::move(r), pcb, p);
 }
 
 // ---------------------------------------------------------------------------

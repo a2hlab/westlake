@@ -5,17 +5,19 @@
  *
  * Design: doc/design/sub-service/audio_adapter_design_v2.html 5.2 "OhAudioTrack".
  *
- * Data plane.  The cblk + PCM ring live in one ashmem region laid out exactly
- * as AudioFlinger's Track does it (audio_track_cblk_t first, frames after it,
- * or the caller's shared buffer for MODE_STATIC).  The client side keeps its
- * stock AudioTrackClientProxy; this side drives AOSP's own
- * AudioTrackServerProxy / StaticAudioTrackServerProxy (vendored
- * AudioTrackShared.cpp), so futex wake-ups, flush/stop/underrun accounting,
- * position and timestamp queues all keep their AudioFlinger semantics.  One
- * consumer thread per track pulls frames with obtainBuffer(), pushes them into
- * the OH renderer with the blocking Write(), and releases them; when the
- * client has nothing ready it writes silence and tallies the underrun, as the
- * mixer does for a streaming track.
+ * Data plane (RC-73 decoupled 2-thread metronome).  The cblk + PCM ring live
+ * in one ashmem region laid out exactly as AudioFlinger's Track does it
+ * (audio_track_cblk_t first, frames after it, or the caller's shared buffer
+ * for MODE_STATIC).  The client side keeps its stock AudioTrackClientProxy;
+ * this side drives AOSP's own AudioTrackServerProxy /
+ * StaticAudioTrackServerProxy (vendored AudioTrackShared.cpp), so futex
+ * wake-ups, flush/stop/underrun accounting, position and timestamp queues all
+ * keep their AudioFlinger semantics.  Because OH AudioRenderer::Write()
+ * bursts against ALSA DMA (~235 ms blocking per 250 ms period), the pacer
+ * thread (OhAudioConsumer) drains 1 span (20 ms) per exact monotonic tick,
+ * releases the cblk immediately, and enqueues PCM into a bounded
+ * AsyncSinkState absorber queue (~560 ms); a dedicated OhAudioSink writer
+ * thread owns all blocking OH Write/Drain/Stop/SetVolume calls outside mLock.
  *
  * Control plane.  start -> OH Start (the renderer is created lazily on the
  * first start); pause -> OH Pause; stop -> let the ring drain, OH Drain + Stop
@@ -31,10 +33,12 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <android/media/BnAudioTrack.h>
 #include <android/media/CreateTrackRequest.h>
@@ -100,11 +104,39 @@ private:
     explicit OhAudioTrack(const Config& cfg);
     bool init();
     void consumerLoop();
+    void sinkWriterLoop();
+    static void* sinkWriterEntry(void* arg);
     bool ensureRendererLocked();
-    void publishTimestampLocked(int64_t framesReleased);
+    void publishTimestamp(int64_t framesReleased, uint64_t framesWrittenToOh,
+                          uint64_t pendingInSink, bool haveSinkPos,
+                          uint64_t sinkFrames, int64_t sinkTime);
     void teardownRenderer();
 
     enum State { IDLE, ACTIVE, PAUSED, STOPPING, STOPPED, RELEASED };
+
+    // Bounded async sink queue decoupling Android's 20 ms cblk metronome from
+    // OH AudioRenderer's bursty blocking Write() (~235 ms per 250 ms DMA period).
+    // Lock order invariant: mLock is always acquired before mSink.mu; the writer
+    // thread never acquires mLock.
+    struct AsyncSinkState {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::deque<std::vector<uint8_t>> queue;
+        OhRenderer* renderer = nullptr;
+        size_t frameSize = 4;
+        uint64_t framesWritten = 0;
+        size_t queuedFrames = 0;
+        size_t inFlightFrames = 0;
+        uint64_t runGen = 0;
+        bool exitReq = false;
+        bool drainStopReq = false;
+        bool drainedDone = false;
+        bool drainCancelled = false;
+        bool writeFailed = false;
+        bool hasPendingVol = false;
+        float pendingVol = 1.0f;
+        static constexpr size_t kMaxQueuedChunks = 28;  // ~560 ms absorber (> 2x OH 250 ms DMA burst)
+    };
 
     Config mCfg;
     size_t mFrameSize = 4;
@@ -123,6 +155,8 @@ private:
     uint64_t mFramesWrittenToOh = 0;
     uint32_t mLastVolumeLR = 0xFFFFFFFFu;
     uint64_t mLatencyUs = 0;
+    uint64_t mStartGen = 0;
+    AsyncSinkState mSink;
     // Interrupt from OH (audio focus lost/regained); forwarded to Java via the
     // AudioServiceAdapter static hook, see audio_service_jni.cpp.
     static void onOhInterrupt(int32_t forceType, int32_t hint, int32_t portId);
