@@ -428,10 +428,9 @@ public class AppSchedulerBridge {
             // android:enabled="false" is never instantiated).  All of them run
             // in this one process: see getProvidersForBind for the difference.
             java.util.List<android.content.pm.ProviderInfo> realProviders =
-                    adapter.packagemanager.PackageManagerAdapter.getProvidersForBind(bundleName,processNameForBind);
-            if (realProviders == null) {
-                realProviders = new java.util.ArrayList<>();
-            }
+                    deduplicateBindProviders(
+                            adapter.packagemanager.PackageManagerAdapter.getProvidersForBind(
+                                    bundleName, processNameForBind));
             // CP-race fix (2026-08-18): register own-app authorities BEFORE any
             // component code can acquire them.  An acquire that races ahead of
             // ActivityThread.installContentProviders now gets a canRunHere
@@ -551,6 +550,59 @@ public class AppSchedulerBridge {
             probeLogStack(t);
             // Don't mark done — let next ScheduleLaunchAbility retry.
         }
+    }
+
+    /**
+     * RC-44: Match AOSP {@code ContentProviderHelper.generateApplicationProvidersLocked()}
+     * and {@code ComponentResolverBase.addProvidersLocked()}: each semicolon-separated
+     * authority segment may only be claimed by the first enabled provider in
+     * {@code initOrder}/manifest order. Any subsequent provider whose authorities are all
+     * already claimed (e.g. a library-merged {@code FileProvider} duplicate stripped by R8)
+     * is skipped so {@code ActivityThread.installContentProviders()} never instantiates it
+     * and {@code ContentProviderRegistry.registerOwnAppProviders()} never overwrites the
+     * winning provider. Partially overlapping providers are cloned via
+     * {@link android.content.pm.ProviderInfo#ProviderInfo(android.content.pm.ProviderInfo)}
+     * so cached {@code ProviderInfo} instances are never mutated in place.
+     */
+    static java.util.List<android.content.pm.ProviderInfo> deduplicateBindProviders(
+            java.util.List<android.content.pm.ProviderInfo> rawProviders) {
+        java.util.List<android.content.pm.ProviderInfo> out = new java.util.ArrayList<>();
+        if (rawProviders == null || rawProviders.isEmpty()) {
+            return out;
+        }
+        java.util.HashSet<String> claimedAuthorities = new java.util.HashSet<>();
+        for (android.content.pm.ProviderInfo p : rawProviders) {
+            if (p == null) continue;
+            android.content.pm.ProviderInfo effective = p;
+            if (p.authority != null && !p.authority.isEmpty()) {
+                String[] segs = p.authority.split(";");
+                StringBuilder kept = new StringBuilder();
+                boolean hadNonEmpty = false;
+                for (String rawSeg : segs) {
+                    String seg = rawSeg.trim();
+                    if (seg.isEmpty()) continue;
+                    hadNonEmpty = true;
+                    if (claimedAuthorities.add(seg)) {
+                        if (kept.length() > 0) kept.append(';');
+                        kept.append(seg);
+                    }
+                }
+                if (hadNonEmpty && kept.length() == 0) {
+                    AdapterLog.w(TAG, "RC-44 Skipping duplicate-authority provider at bind: "
+                            + p.name + " (already claimed: " + p.authority + ")");
+                    continue;
+                }
+                if (hadNonEmpty) {
+                    String normalized = kept.toString();
+                    if (!normalized.equals(p.authority)) {
+                        effective = new android.content.pm.ProviderInfo(p);
+                        effective.authority = normalized;
+                    }
+                }
+            }
+            out.add(effective);
+        }
+        return out;
     }
 
     /**
