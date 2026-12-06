@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.helloworld">
+
+    <!-- Required by PowerManager.WakeLock.acquire() on stock Android too
+         (PowerManagerService enforces it); the adapter's PermissionMapper
+         translates it to ohos.permission.RUNNING_LOCK at install time. -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- camera2 preview (camera_adapter_design C-2a).  Declared here and asked
+         for at runtime, exactly as on stock Android; the adapter is exercised
+         through android.hardware.camera2 only. -->
+    <uses-permission android:name="android.permission.CAMERA" />
+
+    <application
+        android:name=".HelloWorldApplication"
+        android:label="Hello World"
+        android:icon="@android:drawable/ic_dialog_info"
+        android:theme="@android:style/Theme.Material.Light">
+
+        <activity
+            android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <activity
+            android:name=".SecondActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".VideoDecodeActivity"
+            android:exported="false" />
+
+        <!-- Task-semantics tests moved to the activity-test APK
+             (doc/verify/test_apk_design_v3.html). -->
+
+        <service
+            android:name=".HelloService"
+            android:exported="false" />
+
+    </application>
+</manifest>

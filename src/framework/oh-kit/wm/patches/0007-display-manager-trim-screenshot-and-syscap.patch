@@ -1,0 +1,266 @@
+# oh-shim patch - B1/B2 trims in window_manager/dm/src/display_manager.cpp
+#
+# B1 screenshot/readback family (7 bodies -> loud nullptr/empty): GetScreenshot
+# x2, GetScreenHDRshot, GetSnapshotByPicker, GetScreenshotwithConfig,
+# GetScreenshotWithOption x2. They post-process via Media::PixelMap::Create /
+# GetWidth / GetHeight - image_framework is not ported, and screenshot is a
+# DMS server facility outside the adapter dm use face (GetDefaultDisplay +
+# Display getters, see manifest).
+# B2: two TLOGI decorations calling SysCapUtil::GetBundleName() (excluded
+# sys_cap_util.cpp would drag the BMS client for a log string) -> "oh-shim".
+# Also: SetScreenBrightness / GetScreenBrightness bodies (RSInterfaces
+# backlight = unported RS client interface singleton; DMS/RS power face) and
+# the RSUIDirectorToStr debug formatter in 0006 (GetRSUIContext non-inline).
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1 wm): same trims re-anchored on the .39 code.
+# 2026-11-05: + GetScreenshot(displayId, rect, size, rotation, errorCode) - the .39 crop/scale overload
+# also builds a Media::PixelMap (PixelMap::Create / GetWidth / GetHeight); same rationale.
+--- a/foundation/window/window_manager/dm/src/display_manager.cpp
++++ b/foundation/window/window_manager/dm/src/display_manager.cpp
+@@ -981,112 +981,29 @@
+ 
+ std::shared_ptr<Media::PixelMap> DisplayManager::GetSnapshotByPicker(Media::Rect &rect, DmErrorCode* errorCode)
+ {
+-    std::unique_lock<std::mutex> lock(snapBypickerMutex, std::defer_lock);
+-    if (!lock.try_lock()) {
+-        TLOGE(WmsLogTag::DMS, "try_lock failed!");
+-        return nullptr;
+-    }
+-    std::shared_ptr<Media::PixelMap> screenShot =
+-        SingletonContainer::Get<DisplayManagerAdapter>().GetSnapshotByPicker(rect, errorCode);
+-    lock.unlock();
+-    if (screenShot == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "failed!");
+-        return nullptr;
+-    }
+-    TLOGI(WmsLogTag::DMS, "snapshot area left:%{public}d, top:%{public}d, width:%{public}d, height:%{public}d",
+-        rect.left, rect.top, rect.width, rect.height);
+-    // create crop pixel map
+-    if (rect.width == 0 || rect.height == 0) {
+-        TLOGE(WmsLogTag::DMS, "width or height is invalid!");
+-        return nullptr;
+-    }
+-    Media::InitializationOptions opt;
+-    opt.size.width = rect.width;
+-    opt.size.height = rect.height;
+-    opt.scaleMode = Media::ScaleMode::FIT_TARGET_SIZE;
+-    opt.editable = false;
+-    auto pixelMap = Media::PixelMap::Create(*screenShot, rect, opt);
+-    if (pixelMap == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "Media pixel map create failed");
+-        return nullptr;
+-    }
+-    return pixelMap;
++    // oh-shim B1 trim: screenshot readback is a DMS server facility; PixelMap
++    // (image_framework) is not ported.
++    (void)rect; (void)errorCode;
++    TLOGE(WmsLogTag::DMS, "GetSnapshotByPicker not supported in oh-shim");
++    return nullptr;
+ }
+ 
+ std::shared_ptr<Media::PixelMap> DisplayManager::GetScreenshotwithConfig(const SnapShotConfig &snapShotConfig,
+     DmErrorCode* errorCode, bool isUseDma)
+ {
+-    std::shared_ptr<Media::PixelMap> screenShot = GetScreenshot(snapShotConfig.displayId_, errorCode, isUseDma,
+-        snapShotConfig.isCaptureFullOfScreen);
+-    if (screenShot == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "failed!");
+-        return nullptr;
+-    }
+-    // check parameters
+-    int32_t oriHeight = screenShot->GetHeight();
+-    int32_t oriWidth = screenShot->GetWidth();
+-    if (!pImpl_->CheckRectValid(snapShotConfig.imageRect_, oriHeight, oriWidth)) {
+-        TLOGE(WmsLogTag::DMS, "rect invalid! left %{public}d, top %{public}d, w %{public}d, h %{public}d",
+-            snapShotConfig.imageRect_.left, snapShotConfig.imageRect_.top,
+-            snapShotConfig.imageRect_.width, snapShotConfig.imageRect_.height);
+-        return nullptr;
+-    }
+-    if (!pImpl_->CheckSizeValid(snapShotConfig.imageSize_, oriHeight, oriWidth)) {
+-        TLOGE(WmsLogTag::DMS, "size invalid! w %{public}d, h %{public}d", snapShotConfig.imageSize_.width,
+-            snapShotConfig.imageSize_.height);
+-        return nullptr;
+-    }
+-    // create crop dest pixelmap
+-    Media::InitializationOptions opt;
+-    opt.size.width = snapShotConfig.imageSize_.width;
+-    opt.size.height = snapShotConfig.imageSize_.height;
+-    opt.scaleMode = Media::ScaleMode::FIT_TARGET_SIZE;
+-    opt.editable = false;
+-    auto pixelMap = Media::PixelMap::Create(*screenShot, snapShotConfig.imageRect_, opt);
+-    if (pixelMap == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "Media::PixelMap::Create failed!");
+-        return nullptr;
+-    }
+-    std::shared_ptr<Media::PixelMap> dstScreenshot(pixelMap.release());
+-    return dstScreenshot;
++    // oh-shim B1 trim: same rationale as GetScreenshot above.
++    TLOGE(WmsLogTag::DMS, "GetScreenshotwithConfig not supported in oh-shim");
++    return nullptr;
+ }
+ 
+ std::shared_ptr<Media::PixelMap> DisplayManager::GetScreenshot(DisplayId displayId, const Media::Rect &rect,
+     const Media::Size &size, int rotation, DmErrorCode* errorCode)
+ {
+-    std::shared_ptr<Media::PixelMap> screenShot = GetScreenshot(displayId, errorCode);
+-    if (screenShot == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "failed!");
+-        return nullptr;
+-    }
+-
+-    // check parameters
+-    int32_t oriHeight = screenShot->GetHeight();
+-    int32_t oriWidth = screenShot->GetWidth();
+-    if (!pImpl_->CheckRectValid(rect, oriHeight, oriWidth)) {
+-        TLOGE(WmsLogTag::DMS, "rect invalid! left %{public}d, top %{public}d, w %{public}d, h %{public}d",
+-            rect.left, rect.top, rect.width, rect.height);
+-        return nullptr;
+-    }
+-    if (!pImpl_->CheckSizeValid(size, oriHeight, oriWidth)) {
+-        TLOGE(WmsLogTag::DMS, "size invalid! w %{public}d, h %{public}d", rect.width, rect.height);
+-        return nullptr;
+-    }
+-
+-    // create crop dest pixelmap
+-    Media::InitializationOptions opt;
+-    opt.size.width = size.width;
+-    opt.size.height = size.height;
+-    opt.scaleMode = Media::ScaleMode::FIT_TARGET_SIZE;
+-    opt.editable = false;
+-    auto pixelMap = Media::PixelMap::Create(*screenShot, rect, opt);
+-    if (pixelMap == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "Media::PixelMap::Create failed!");
+-        return nullptr;
+-    }
+-    std::shared_ptr<Media::PixelMap> dstScreenshot(pixelMap.release());
+-
+-    return dstScreenshot;
++    // oh-shim B1 trim (patch 0007): crop/scale screenshot readback builds a
++    // Media::PixelMap (image_framework not ported); screenshot is a DMS server facility.
++    (void)displayId; (void)rect; (void)size; (void)rotation; (void)errorCode;
++    TLOGE(WmsLogTag::DMS, "GetScreenshot(rect, size) not supported in oh-shim");
++    return nullptr;
+ }
+ 
+ sptr<Display> DisplayManager::GetDefaultDisplay()
+@@ -1388,7 +1305,7 @@
+ 
+ DMError DisplayManager::ForceSetFoldStatusAndLock(FoldStatus targetFoldStatus)
+ {
+-    TLOGI(WmsLogTag::DMS, "BoundName: %{public}s, pid: %{public}d", SysCapUtil::GetBundleName().c_str(),
++    TLOGI(WmsLogTag::DMS, "BoundName: %{public}s, pid: %{public}d", "oh-shim",
+         IPCSkeleton::GetCallingPid());
+     return pImpl_->ForceSetFoldStatusAndLock(targetFoldStatus);
+ }
+@@ -1400,7 +1317,7 @@
+ 
+ DMError DisplayManager::RestorePhysicalFoldStatus()
+ {
+-    TLOGI(WmsLogTag::DMS, "BoundName: %{public}s, pid: %{public}d", SysCapUtil::GetBundleName().c_str(),
++    TLOGI(WmsLogTag::DMS, "BoundName: %{public}s, pid: %{public}d", "oh-shim",
+         IPCSkeleton::GetCallingPid());
+     return pImpl_->RestorePhysicalFoldStatus();
+ }
+@@ -2635,18 +2552,19 @@
+ 
+ bool DisplayManager::SetScreenBrightness(const DmsScreenBrightnessData& brightnessData)
+ {
+-    RsScreenBrightnessData data{brightnessData.screenId, brightnessData.level, brightnessData.brightnessPosition};
+-    TLOGI(WmsLogTag::DMS, "[UL_POWER]ScreenId:%{public}" PRIu64", level:%{public}u, brightnessPosition:%{public}.4f",
+-        data.screenId, data.level, data.brightnessPosition);
+-    RSInterfaces::GetInstance().SetScreenBacklight(data);
+-    return true;
++    // oh-shim B1 trim: screen backlight rides RSInterfaces (unported RS client
++    // interface singleton); brightness is a DMS/RS server-side power face.
++    (void)brightnessData;
++    TLOGE(WmsLogTag::DMS, "SetScreenBrightness not supported in oh-shim");
++    return false;
+ }
+ 
+ uint32_t DisplayManager::GetScreenBrightness(uint64_t screenId) const
+ {
+-    uint32_t level = static_cast<uint32_t>(RSInterfaces::GetInstance().GetScreenBacklight(screenId));
+-    TLOGD(WmsLogTag::DMS, "GetScreenBrightness screenId:%{public}" PRIu64", level:%{public}u,", screenId, level);
+-    return level;
++    // oh-shim B1 trim: same rationale as SetScreenBrightness above.
++    (void)screenId;
++    TLOGE(WmsLogTag::DMS, "GetScreenBrightness not supported in oh-shim");
++    return 0;
+ }
+ 
+ void DisplayManager::NotifyDisplayEvent(DisplayEvent event)
+@@ -2877,68 +2795,18 @@
+ std::shared_ptr<Media::PixelMap> DisplayManager::GetScreenshotWithOption(const CaptureOption& captureOption,
+     DmErrorCode* errorCode)
+ {
+-    if (captureOption.displayId_ == DISPLAY_ID_INVALID) {
+-        TLOGE(WmsLogTag::DMS, "displayId invalid!");
+-        return nullptr;
+-    }
+-    std::shared_ptr<Media::PixelMap> screenShot =
+-        SingletonContainer::Get<DisplayManagerAdapter>().GetDisplaySnapshotWithOption(captureOption, errorCode);
+-    if (screenShot == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "get snapshot with option failed!");
+-        return nullptr;
+-    }
+-    return screenShot;
++    // oh-shim B1 trim: same rationale as GetScreenshot above.
++    TLOGE(WmsLogTag::DMS, "GetScreenshotWithOption not supported in oh-shim");
++    return nullptr;
+ }
+ 
+ std::shared_ptr<Media::PixelMap> DisplayManager::GetScreenshotWithOption(const CaptureOption& captureOption,
+     const Media::Rect &rect, const Media::Size &size, int rotation, DmErrorCode* errorCode)
+ {
+-    sptr<DisplayInfo> displayInfo =
+-        SingletonContainer::Get<DisplayManagerAdapter>().GetDisplayInfo(captureOption.displayId_);
+-    if (displayInfo == nullptr) {
+-        TLOGW(WmsLogTag::DMS, "display null id : %{public}" PRIu64 " ", captureOption.displayId_);
+-        return nullptr;
+-    }
+-    // check parameters
+-    int32_t oriHeight = displayInfo->GetHeight();
+-    int32_t oriWidth = displayInfo->GetWidth();
+-    if (!pImpl_->CheckRectValid(rect, oriHeight, oriWidth)) {
+-        TLOGE(WmsLogTag::DMS,
+-              "rect invalid! left %{public}d, top %{public}d, w %{public}d, h %{public}d, oriHeight %{public}d, "
+-              "oriWidth %{public}d", rect.left, rect.top, rect.width, rect.height, oriHeight, oriWidth);
+-        return nullptr;
+-    }
+-    if (!pImpl_->CheckSizeValid(size, oriHeight, oriWidth)) {
+-        TLOGE(WmsLogTag::DMS, "size invalid! w %{public}d, h %{public}d", size.width, size.height);
+-        return nullptr;
+-    }
+-    std::shared_ptr<Media::PixelMap> screenShot = nullptr;
+-    if (CheckUseGpuScreenshotWithOption(rect, size)) {
+-        screenShot = GetScreenshotWithOptionUseGpu(captureOption, rect, size, rotation, errorCode);
+-        if (screenShot != nullptr) {
+-            TLOGI(WmsLogTag::DMS, "set snapshot with option by gpu success!");
+-            return screenShot;
+-        }
+-        TLOGI(WmsLogTag::DMS, "set snapshot with option by gpu failed, try to use cpu!");
+-    }
+-    screenShot = GetScreenshotWithOption(captureOption, errorCode);
+-    if (screenShot == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "set snapshot with option failed!");
+-        return nullptr;
+-    }
+-    // create crop dest pixelmap
+-    Media::InitializationOptions opt;
+-    opt.size.width = size.width;
+-    opt.size.height = size.height;
+-    opt.scaleMode = Media::ScaleMode::FIT_TARGET_SIZE;
+-    opt.editable = false;
+-    auto pixelMap = Media::PixelMap::Create(*screenShot, rect, opt);
+-    if (pixelMap == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "Media::PixelMap::Create failed!");
+-        return nullptr;
+-    }
+-    std::shared_ptr<Media::PixelMap> dstScreenshot(pixelMap.release());
+-    return dstScreenshot;
++    // oh-shim B1 trim: same rationale as GetScreenshot above.
++    (void)rect; (void)size; (void)rotation;
++    TLOGE(WmsLogTag::DMS, "GetScreenshotWithOption(rect) not supported in oh-shim");
++    return nullptr;
+ }
+ 
+ bool DisplayManager::CheckUseGpuScreenshotWithOption(const Media::Rect &rect, const Media::Size &size)

@@ -1,0 +1,19 @@
+# aosp_shared_libraries.txt — AOSP shared libraries (SystemConfig <library>) built for the device (R-ADP-076)
+#
+# NOT boot-classpath jars: apps get them on their class loader through <uses-library> (and AOSP's implicit rules,
+# adapter.packagemanager.SharedLibraryLogic), declared to the device by a permissions XML under
+# /system/android/etc/permissions whose file= is /system/android/framework/<name>.jar.  Kept apart from
+# aosp_native_modules.txt on purpose: that list is the BCP (apex_classpath() puts every entry on the adapter jar's
+# compile classpath and Phase E audits each), and these must not be either.
+#
+# Syntax as aosp_native_modules.txt: <name>[:<soong target>]; a java_sdk_library builds "<name>.impl" (its dex jar is
+# <name>.jar).  Built by build/build_aosp_fwk.sh --target=shared-libs (inner/aosp_fwk/compile_shared_libraries.sh,
+# which hands each to compile_apex_module.sh) into out/aosp_fwk/<name>.jar.
+
+org.apache.http.legacy    # external/apache-http java_sdk_library; declared by etc/permissions/org.apache.http.legacy.xml.
+                          # 639 of the 1029 library apps declare it (Maps SDK, required=false), 3 target < P (implicit,
+                          # required).  Missing: ColorNote / handoff42 / ctm NoClassDefFoundError org.apache.http.*.
+android.test.base         # frameworks/base/test-base; declared in platform.xml (AOSP's entry, our path).  Implicitly
+                          # REQUIRED for targetSdk <= Q (AndroidTestBaseUpdater; 10 of the library apps).
+android.test.mock         # frameworks/base/test-mock; platform.xml.  Implied by android.test.runner.
+android.test.runner       # frameworks/base/test-runner; platform.xml (dependency="android.test.base:android.test.mock").

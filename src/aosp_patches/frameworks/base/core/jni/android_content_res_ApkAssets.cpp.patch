@@ -1,0 +1,36 @@
+--- a/frameworks/base/core/jni/android_content_res_ApkAssets.cpp
++++ b/frameworks/base/core/jni/android_content_res_ApkAssets.cpp
+@@ -19,6 +19,7 @@
+ #include "android_content_res_ApkAssets.h"
+ 
+ #include <mutex>
++#include <cstring>
+ 
+ #include "android-base/logging.h"
+ #include "android-base/macros.h"
+@@ -268,6 +269,16 @@
+     return 0;
+   }
+ 
++  // OH adapter (G4 2026-08-06): AssetManager.FRAMEWORK_APK_PATH is the
++  // hard-coded constant /system/framework/framework-res.apk, but on this
++  // device /system/framework belongs to OH (ArkTS .abc) and the Android
++  // asset tree is rooted at /system/android (follow OH paths, never
++  // relocate files into OH directories).  Remap exactly this one path;
++  // every other path passes through untouched.
++  const char* apk_path = path.c_str();
++  if (strcmp(apk_path, "/system/framework/framework-res.apk") == 0) {
++    apk_path = "/system/android/framework/framework-res.apk";
++  }
+   ATRACE_NAME(base::StringPrintf("LoadApkAssets(%s)", path.c_str()).c_str());
+ 
+   auto flag_func = [=](FlagMap& map) { return GetFlagValues(env, map); };
+@@ -276,7 +287,7 @@
+   AssetManager2::ApkAssetsPtr apk_assets;
+   switch (format) {
+     case FORMAT_APK: {
+-        auto assets = AssetsProvider::CreateWithOverride(ZipAssetsProvider::Create(path.c_str(),
++        auto assets = AssetsProvider::CreateWithOverride(ZipAssetsProvider::Create(apk_path,
+                                                                                    property_flags),
+                                                          std::move(loader_assets));
+         apk_assets = ApkAssets::Load(std::move(assets), std::move(flag_func), property_flags);

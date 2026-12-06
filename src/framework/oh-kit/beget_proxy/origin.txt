@@ -1,0 +1,29 @@
+# origin.txt - pristine file provenance + md5 baseline for oh-kit/beget_proxy
+# Fetched 2026-11-13 from the ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100).
+# Scope: the parameter-watcher CLIENT of upstream libbeget_proxy
+#        (base/startup/init/interfaces/innerkits/BUILD.gn "libbeget_proxy",
+#        enable_ohos_startup_init_feature_watcher branch): WatchParameter /
+#        RemoveParameterWatcher (service_watcher.c) -> SystemWatchParameter
+#        (watcher_manager_kits.cpp) -> param_watcher SA 3901 (IWatcherManager)
+#        with an IWatcher callback stub.  Consumer: the Settings animation-scale
+#        change notification (open defect D3.5-03).
+# NOT taken: device_info.cpp / device_info_kits.cpp (UDID via the deviceinfo SA)
+#        -- also linked into upstream libbeget_proxy but unrelated to watching.
+# Headers outside this list come from oh-kit/begetutil, cutils, hilog, ipc, samgr.
+# gen-idl/init_param/: idl_tool output of services/param/watcher/IWatcherManager.idl
+#        (+ IWatcher.idl), copied from ECS ~/oh/out/wukong100/gen/base/startup/init/
+#        interfaces/innerkits/ (same standing practice as oh-kit/power gen-idl).
+# Format: <md5>  <path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+54c3521418d9273cae08f60e6ed66cbc *base/startup/init/interfaces/innerkits/service_watcher/service_watcher.c
+b648dc7d750b5b24bdbe3eb2ad9c0feb *base/startup/init/services/param/watcher/agent/watcher.cpp
+a9b68aa46d4e25f46dd58cd6c9353ebc *base/startup/init/services/param/watcher/agent/watcher.h
+d5b5681bd771d42a5c10cd0c802df966 *base/startup/init/services/param/watcher/agent/watcher_manager_kits.cpp
+9eb892d3e936ceb22e7157b3eb0952cd *base/startup/init/services/param/watcher/agent/watcher_manager_kits.h
+679171a8fc9d324ce31afee9f56358d1 *base/startup/init/services/param/watcher/include/watcher_utils.h
+61c48ae13f47df08d9d4c1ec36624025 *gen-idl/init_param/iwatcher.h
+32fe4e2f3fc89285dee17b0a31f90e9b *gen-idl/init_param/iwatcher_manager.h
+c78f120127f2075fdee57e150e1ea6ca *gen-idl/init_param/watcher_manager_proxy.cpp
+5445e83ba11a08a9c599ba7d7952930d *gen-idl/init_param/watcher_manager_proxy.h
+ed937ff21eb0afb74d4d395420025a38 *gen-idl/init_param/watcher_stub.cpp
+197a5f5524b69bb3c44d81b3ab285482 *gen-idl/init_param/watcher_stub.h

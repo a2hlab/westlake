@@ -1,0 +1,10 @@
+--- a/third_party/sqlite/patch/BUILD.gn
++++ b/third_party/sqlite/patch/BUILD.gn
+@@ -21,6 +21,7 @@
+   visibility = [ "*" ]
+   script = "${sqlite_patch_dir}/apply_patch.sh"
+   inputs = [ 
++    "$sqlite_src_dir/src/sqlite3.c",
+     "./0001-History-features-on-OH.patch",
+     "./0002-Enable-and-optimize-ICU.patch",
+     "./0003-Busy-debug-and-log-dump.patch",

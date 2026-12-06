@@ -1,0 +1,136 @@
+# Copyright (c) 2026 adapter project
+#
+# Install-time dexopt domain.
+#
+# Shape copied from OH's own compiler domain (ohos_policy/arkcompiler/
+# ets_runtime/system/ark_aot.te): installd must NOT run a compiler inside its
+# own domain -- `installs` is scoped for an installer and deliberately lacks
+# things a compiler needs (it has no getattr on system_bin_file, which is what
+# made the Bionic linker abort at startup: "unable to stat either
+# /proc/self/exe or /system/android/bin/dex2oat: Permission denied", with the
+# denial dontaudit'ed so dmesg showed nothing).  Exec'ing dex2oat therefore
+# auto-transitions into this domain, exactly as ark_aot_exec -> ark_aot does.
+#
+# What runs here: the AOSP dex2oat, compiling with --compiler-filter=verify at
+# install time (AOSP's own first-install behaviour once speed-profile degrades
+# for want of a profile).  It reads the deployed APK, maps the Android runtime
+# under /system/android/lib, reads the boot image under
+# /system/android/framework, and writes base.{odex,vdex} into the bundle's
+# oat/<isa>/ directory.
+
+domain_auto_transition_pattern(installs, dex2oat_exec, dex2oat);
+
+# The binary itself and the Android world it links against.  The linker stats
+# the executable at startup, so getattr here is mandatory, not optional.
+allow dex2oat dex2oat_exec:file { execute getattr map open read };
+allow dex2oat system_lib_file:file { execute getattr map open read };
+allow dex2oat system_file:file { map open read getattr };
+allow dex2oat system_file:dir { search getattr open read };
+
+# Input: the deployed APK.  Read-only -- OH forbids anyone but the installer
+# from writing data_app_el1_file, and the compiler has no business doing so.
+allow dex2oat data_app_el1_file:dir { search getattr open read };
+allow dex2oat data_app_el1_file:file { getattr map open read };
+
+# Output: the oat dir carries its own type so the write above is not needed.
+# Same split OH uses for data_app_el1_arkcache and AOSP for dalvikcache_data_file.
+allow dex2oat data_app_el1_androidoat:dir { search getattr open read write add_name remove_name };
+allow dex2oat data_app_el1_androidoat:file { create getattr map open read write unlink setattr rename };
+
+# Inherited fds and the pipe/log file installd handed down.
+allow dex2oat installs:fd { use };
+allow dex2oat installs:process { sigchld };
+
+# Runtime bits every OH native process touches.  Deliberately minimal: what
+# else dex2oat needs is discovered from real denials rather than guessed
+# (OH has no generic `proc`/`tmpfs` types -- access to those goes through
+# the fine-grained proc_*_file types, added here only when a denial shows up).
+allow dex2oat dev_kmsg_file:chr_file { write };
+allow dex2oat hilog_param:file { map open read };
+allow dex2oat hook_param:file { map open read };
+allow dex2oat data_file:dir { search };
+# Bionic reads system properties during startup; without this the linker
+# aborts before dex2oat's own code runs (device-measured denials on
+# /dev/__properties__ getattr+read from the dex2oat domain).
+allow dex2oat androidprop_file:dir { search getattr open read };
+allow dex2oat androidprop_file:file { getattr open read map };
+# NOTE: no self:process execmem -- domain.te forbids it for every domain here.
+# AOSP's dex2oat domain has it; OH does not allow that shape, and verify-only
+# compilation does not need executable anonymous memory.
+allow dex2oat self:fifo_file { read write getattr };
+
+# 2026-09-10: the first real install-time run (toutiao, 180 MB) produced this
+# set of denials.  Added as measured, not guessed -- see the note above.
+#   properties_serial            Bionic's property system reads the serial word
+#                                on every __system_property_get
+#   proc_cpuinfo_file            dex2oat probes CPU features
+#   sysfs_devices_system_cpu     .../cpu/possible decides the worker count
+#   dev_unix_socket (dir search) reaching the property / log sockets
+#   data_app_file   (dir search) walking down /data/app to the bundle dir
+# Read/search only: no write, no execute, and nothing here widens what any
+# native domain may do -- dex2oat is a domain this project introduces.
+# dac_override is deliberately NOT granted: it is the one candidate that would
+# actually loosen DAC, and it is more likely a knock-on effect of the oat dir
+# having the wrong owner/label (fixed separately in installd_operator.cpp).
+# If it still shows up after that fix, it gets its own analysis.
+allow dex2oat properties_serial:file { getattr open read map };
+allow dex2oat proc_cpuinfo_file:file { getattr open read };
+allow dex2oat sysfs_devices_system_cpu:file { getattr open read };
+allow dex2oat dev_unix_socket:dir { search };
+allow dex2oat data_app_file:dir { search };
+
+# 2026-09-10 第二轮实测（首次成功编出 base.odex/base.vdex 之后）：AOSP 组件启动时
+# 读 log.tag.* / persist.log.tag 决定日志级别，这些属性落在 OH 的 default_prop
+# 属性文件里（/dev/__properties__/u:object_r:default_prop:s0, -r--r--r-- root root）。
+# dex2oat 以 installs 身份运行（产物属主 installs:installs 为证），SELinux 拒读之后
+# 内核在权限判定路径上顺带做一次 CAP_DAC_OVERRIDE 检查、同样被拒 —— 审计序列
+# 4074..4078 显示 dac_override 正夹在这组 read 中间，是本条的副产品而非独立需求。
+# 所以只补 read，dac_override 依旧不给。
+# 只读，不给 write/relabelto：appspawn 域有写权是因为它要往属性区写（Bionic 属性
+# 桥），dex2oat 只是读日志级别。
+allow dex2oat default_prop:file { getattr open read map };
+
+# Only the installer and the compiler may write the dexopt output; the app side
+# gets read+execute below.  Keeps our own type as tight as OH keeps arkcache.
+neverallow { domain -installs -dex2oat } data_app_el1_androidoat:file { write };
+
+# The app process must be able to load what was compiled for it.
+allow hap_domain data_app_el1_androidoat:file { map execute read open getattr };
+allow hap_domain data_app_el1_androidoat:dir { search getattr open read };
+
+# installd creates the directory and relabels it to the type above.
+allow installs data_app_el1_androidoat:dir { add_name create getattr open read remove_name rmdir search setattr write rename relabelto };
+allow installs data_app_el1_androidoat:file { create getattr ioctl map open read setattr unlink rename relabelto write };
+
+# ---------------------------------------------------------------------------
+# ART profiles (dexopt design 6.3, 2026-09-18): /data/misc/profiles/...
+#   cur/<n>/<pkg>/primary.prof  written by the app (ProfileSaver, androidx)
+#   ref/<pkg>/primary.prof      written by profman / dex2oat (dex2oat domain)
+# All three writers reach it through /data/misc (data_misc, 01771 system:misc):
+# search only, never listing -- same as AOSP appdomain on /data/misc.
+# ---------------------------------------------------------------------------
+
+# installd creates every level, owns the traversal levels, chowns the package
+# levels to the app uid and labels each one (a child of data_misc inherits
+# data_misc, so the relabel is what makes the rules below apply).
+allow installs data_misc:dir { search getattr open read write add_name remove_name create setattr relabelfrom };
+allow installs data_misc_androidprof:dir { add_name create getattr open read remove_name rmdir search setattr write rename relabelto relabelfrom };
+allow installs data_misc_androidprof:file { create getattr open read write setattr unlink rename relabelto relabelfrom };
+
+# The app: traverse /data/misc, read/write its own cur/<n>/<pkg> (0700 uid:uid
+# keeps apps apart, exactly as on AOSP).  lock: ART's LockedFile::Open flocks
+# the profile before every save.  create: androidx.profileinstaller writes
+# cur/0/<pkg>/primary.prof itself.
+allow hap_domain data_misc:dir { search };
+allow hap_domain data_misc_androidprof:dir { search getattr open read write add_name remove_name };
+allow hap_domain data_misc_androidprof:file { create open read write getattr setattr unlink lock map };
+
+# The compiler side (P2 -- rules land now so policy.31 ships once): profman
+# reads every cur/*/<pkg> profile, merges into ref/<pkg>/primary.prof (written
+# through a temp file + rename), dex2oat reads ref.
+allow dex2oat data_misc:dir { search };
+allow dex2oat data_misc_androidprof:dir { search getattr open read write add_name remove_name };
+allow dex2oat data_misc_androidprof:file { create getattr open read write unlink rename setattr lock map };
+
+# Only the three writers above.
+neverallow { domain -installs -dex2oat -hap_domain } data_misc_androidprof:file { write };

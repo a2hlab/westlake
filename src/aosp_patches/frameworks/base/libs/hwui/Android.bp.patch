@@ -1,0 +1,15 @@
+--- a/frameworks/base/libs/hwui/Android.bp
++++ b/frameworks/base/libs/hwui/Android.bp
+@@ -684,6 +684,12 @@
+                 "renderthread/VulkanManager.cpp",
+                 "renderthread/VulkanSurface.cpp",
+                 "renderthread/RenderThread.cpp",
++                // oh-adapter: the four ADisplay_* entry points, for a process
++                // with no SurfaceFlinger.  Compiled into libhwui so its
++                // definitions win over libnativedisplay's for libhwui's own
++                // references -- the same placement direction 1 used.  Source of
++                // truth: framework/app-bridge/hwui-adisplay/oh_hwui_adisplay.cpp
++                "oh_hwui_adisplay.cpp",
+                 "renderthread/HintSessionWrapper.cpp",
+                 "service/GraphicsStatsService.cpp",
+                 "utils/GLUtils.cpp",

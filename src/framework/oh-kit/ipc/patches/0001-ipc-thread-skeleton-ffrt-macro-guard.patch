@@ -1,0 +1,28 @@
+# oh-shim/ipc patch 0001 — ffrt include macro guard for a no-ffrt Bionic process.
+#
+# ipc_thread_skeleton.cpp carries the ONLY unguarded ffrt reference
+# chain in the ipc_single source set (every other ffrt use is behind the
+# official FFRT_IPC_ENABLE gate). In the shim build FFRT_IPC_ENABLE is not
+# defined and no ffrt exists in the process by construction; the inline
+# fallback returns 0, which is the documented return value of
+# ffrt_this_task_get_id() outside any ffrt task — i.e. exactly what the
+# original code observes on a non-ffrt thread. OH's own build defines
+# FFRT_IPC_ENABLE unconditionally, so the guarded form is behavior-identical
+# for the OH tree as well.
+--- a/foundation/communication/ipc/ipc/native/src/core/framework/source/ipc_thread_skeleton.cpp
++++ b/foundation/communication/ipc/ipc/native/src/core/framework/source/ipc_thread_skeleton.cpp
+@@ -21,7 +21,14 @@
+ #include <sys/syscall.h>
+
+ #include "binder_invoker.h"
++#ifdef FFRT_IPC_ENABLE
+ #include "ffrt.h"
++#else
++/* oh-shim: no ffrt in a pure-Bionic app process; 0 is the documented
++ * return of ffrt_this_task_get_id() outside ffrt tasks - exactly what
++ * the original code observes on a non-ffrt thread. */
++static inline uint64_t ffrt_this_task_get_id(void) { return 0; }
++#endif
+ #include "hilog/log_c.h"
+ #include "hilog/log_cpp.h"
+ #include "invoker_factory.h"

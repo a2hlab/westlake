@@ -1,0 +1,27 @@
+# origin.txt — pristine file provenance + md5 baseline for oh-shim/appsec
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-08-06.
+# Contents: OH hap-domain SELinux transition (HapContext::HapDomainSetcontext)
+#           + access_token self-token ioctl (SetSelfTokenID) — zygote-x G3 child specialization.
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+2204d6fc25ed4c3fe195862b8fd9a556 *base/security/access_token/interfaces/innerkits/token_setproc/include/perm_setproc.h
+7774d60f4141be5f3afdadf5de370de2 *base/security/access_token/interfaces/innerkits/token_setproc/include/setproc_common.h
+d806ec7eabc2935a11428b3ccc9f25bc *base/security/access_token/interfaces/innerkits/token_setproc/include/token_setproc.h
+140d2726903adda5687a53198bbaf024 *base/security/access_token/interfaces/innerkits/token_setproc/src/token_setproc.c
+cbe38442e0e502c0a96379bcc9355598 *base/security/selinux_adapter/framework/policycoreutils/include/restore_task.h
+22ec9e0c2565ac2b47b31928e46cfa65 *base/security/selinux_adapter/framework/policycoreutils/include/seharmony_cjson.h
+686e4a31d2e0119a42a9bb6203d9106f *base/security/selinux_adapter/framework/policycoreutils/src/hap_restorecon.cpp
+f005d7ea6e78dc1a5ddbcce9c511fd31 *base/security/selinux_adapter/framework/policycoreutils/src/restore_task.cpp
+cf7037a6ec9819b97c8fdc838f8fd441 *base/security/selinux_adapter/framework/policycoreutils/src/sehap_contexts_trie.cpp
+b9ffcdf17c07acdccdcbccc8cb14405d *base/security/selinux_adapter/framework/policycoreutils/src/seharmony_cjson.cpp
+7027c6d1aa33fc81602175eb3c32846e *base/security/selinux_adapter/framework/policycoreutils/src/seharmony_hisysevent_adapter.cpp
+4afc957f0b1f3cc3313e0f5c287d5727 *base/security/selinux_adapter/framework/policycoreutils/src/selinux_error.cpp
+29a8ab7a06710464fef85de3f9842b10 *base/security/selinux_adapter/framework/policycoreutils/src/selinux_log.c
+bf419bc7be3cb76b6a52c7f112fdde72 *base/security/selinux_adapter/interfaces/policycoreutils/include/hap_restorecon.h
+106f564e595088a1b5050a7174f94d0a *base/security/selinux_adapter/interfaces/policycoreutils/include/sehap_contexts_trie.h
+b262458a555c955d2c4ee2b562789a43 *base/security/selinux_adapter/interfaces/policycoreutils/include/seharmony_hisysevent_adapter.h
+fb7ff8a0c6aa0a1a6a8c9d1cd161771d *base/security/selinux_adapter/interfaces/policycoreutils/include/selinux_error.h
+e381b719ab7af363799af58e7860c862 *base/security/selinux_adapter/interfaces/policycoreutils/include/selinux_klog.h
+c6888e99550a14fb8ce9b5b1725be7f9 *base/security/selinux_adapter/interfaces/policycoreutils/include/selinux_log.h
+25d030af46afde718ef8b961a0e6cfc7 *third_party/cJSON/cJSON.c
+8a34ff93cf64864c57e119edf7700b91 *third_party/cJSON/cJSON.h

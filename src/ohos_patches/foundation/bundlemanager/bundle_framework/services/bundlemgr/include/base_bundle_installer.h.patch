@@ -1,0 +1,20 @@
+diff --git a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/base_bundle_installer.h b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/base_bundle_installer.h
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/base_bundle_installer.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/base_bundle_installer.h
+@@ -16,6 +16,7 @@
+ #ifndef FOUNDATION_APPEXECFWK_SERVICES_BUNDLEMGR_INCLUDE_BASE_BUNDLE_INSTALLER_H
+ #define FOUNDATION_APPEXECFWK_SERVICES_BUNDLEMGR_INCLUDE_BASE_BUNDLE_INSTALLER_H
+ 
++#include <utility>
+ #include <map>
+ #include <unordered_map>
+ #include <unordered_set>
+@@ -1102,6 +1103,8 @@
+     // value is the signature file path
+     std::map<std::string, std::string> signatureFileMap_;
+     std::vector<std::string> bundlePaths_;
++    // Original and staged paths of successful non-clone HAP renames.
++    std::vector<std::pair<std::string, std::string>> renamedHaps_;
+     std::unordered_map<std::string, std::string> signatureFileTmpMap_;
+     // utilize for install entry firstly from multi-installation
+     std::map<std::string, std::string> pgoParams_;

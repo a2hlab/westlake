@@ -1,0 +1,38 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
+@@ -778,6 +778,18 @@
+ bool BundleMgrHostImpl::GetBundlesForUid(const int uid, std::vector<std::string> &bundleNames)
+ {
+     APP_LOGD("start GetBundlesForUid, uid : %{public}d", uid);
++#ifdef OH_ADAPTER_ANDROID
++    // This view exposes only the two committed shared members to callers
++    // within the same OH account. The stock endpoint retains its permissions.
++    const int32_t callingUid = IPCSkeleton::GetCallingUid();
++    if (uid >= 0 && callingUid >= 0 &&
++        callingUid / Constants::BASE_USER_RANGE == uid / Constants::BASE_USER_RANGE) {
++        const auto dataMgr = GetDataMgrFromService();
++        if (dataMgr != nullptr && dataMgr->GetGmsUidMembers(uid, bundleNames)) {
++            return true;
++        }
++    }
++#endif
+     if (!BundlePermissionMgr::IsSystemApp()) {
+         APP_LOGE("non-system app calling system api");
+         return false;
+@@ -4166,6 +4178,16 @@
+ int32_t BundleMgrHostImpl::GetUidByBundleName(const std::string &bundleName, const int32_t userId, int32_t appIndex)
+ {
+     APP_LOGD("bundleName : %{public}s, userId : %{public}d", bundleName.c_str(), userId);
++#ifdef OH_ADAPTER_ANDROID
++    if (bundleName == "@android:com.google.uid.shared") {
++        const int32_t callingUid = IPCSkeleton::GetCallingUid();
++        if (appIndex != 0 || callingUid < 0 || userId != callingUid / Constants::BASE_USER_RANGE) {
++            return Constants::INVALID_UID;
++        }
++        const auto dataMgr = GetDataMgrFromService();
++        return dataMgr == nullptr ? Constants::INVALID_UID : dataMgr->GetGmsSharedUid(userId);
++    }
++#endif
+     if (!BundlePermissionMgr::VerifyCallingPermissionForAll(Constants::PERMISSION_GET_BUNDLE_INFO_PRIVILEGED) &&
+         !BundlePermissionMgr::IsBundleSelfCalling(bundleName)) {
+         APP_LOGE("verify token type failed");

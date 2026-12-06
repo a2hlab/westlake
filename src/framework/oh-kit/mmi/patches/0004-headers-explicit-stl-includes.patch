@@ -1,0 +1,70 @@
+# oh-shim patch - headers must include the STL they use.
+#
+# Two MMI headers declare standard containers while including neither the
+# container headers nor anything that pulls them in:
+#   anr_handler.h  - std::vector<int32_t> (:49), std::mutex (:51),
+#                    std::unordered_map<int32_t,int32_t> (:54), only <atomic>
+#                    is included.
+#   aggregator.h   - std::vector<RecordInfo> (:42), only "mmi_log.h".
+#
+# OH's build gets them transitively through its own libc++; the shim toolchain
+# uses AOSP external/libcxx, whose headers are leaner and do not, so the first
+# compile of any TU reaching these headers fails with "implicit instantiation
+# of undefined template 'std::vector<...>'".
+#
+# Not a regression from patch 0003: anr_handler.h is included at
+# anr_handler.cpp:16, before the ffrt/eventhandler include at :18, so the
+# transitive supply never came from there. These TUs simply had never been
+# compiled until the client half joined the source set at 6.6.
+#
+# Same root cause as patch 0001 (AOSP external/libcxx vs OH libc++); include
+# what you use, no behaviour change.
+#
+# Design: core-service/Input_Adapter_design_v2.html 6.5 (P1)
+--- a/foundation/multimodalinput/input/frameworks/proxy/event_handler/include/anr_handler.h
++++ b/foundation/multimodalinput/input/frameworks/proxy/event_handler/include/anr_handler.h
+@@ -16,6 +16,9 @@
+ #ifndef ANR_HANDLER_H
+ #define ANR_HANDLER_H
+ #include <atomic>
++#include <mutex>
++#include <unordered_map>
++#include <vector>
+ 
+ #include "singleton.h"
+ 
+@@ -57,4 +60,4 @@
+ #define ANRHDL ::OHOS::DelayedSingleton<ANRHandler>::GetInstance()
+ } // namespace MMI
+ } // namespace OHOS
+-#endif // ANR_HANDLER_H
+\ No newline at end of file
++#endif // ANR_HANDLER_H
+--- a/foundation/multimodalinput/input/util/common/include/aggregator.h
++++ b/foundation/multimodalinput/input/util/common/include/aggregator.h
+@@ -17,6 +17,7 @@
+ #define INPUT_AGGREGATOR_H
+ 
+ #include "mmi_log.h"
++#include <vector>
+ 
+ namespace OHOS {
+ namespace MMI {
+--- a/foundation/multimodalinput/input/util/network/include/stream_buffer.h
++++ b/foundation/multimodalinput/input/util/network/include/stream_buffer.h
+@@ -17,6 +17,8 @@
+ #define STREAM_BUFFER_H
+ 
+ #include "nocopyable.h"
++#include <string>
++#include <vector>
+ #include "securec.h"
+ 
+ #include "config_multimodal.h"
+@@ -178,4 +180,4 @@
+ }
+ } // namespace MMI
+ } // namespace OHOS
+-#endif // STREAM_BUFFER_H
+\ No newline at end of file
++#endif // STREAM_BUFFER_H

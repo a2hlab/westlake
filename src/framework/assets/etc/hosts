@@ -1,0 +1,7 @@
+# Bionic-world hosts file (deployed to /system/etc/hosts).
+# libc resolver literal _PATH_HOSTS = /system/etc/hosts (bionic netdb.h:71);
+# OH's own hosts is /system/etc/initHosts and is NOT read by Bionic.
+# Additive adapter file — does not touch any OH-native file (precedent:
+# fonts.xml).  Design: bionic_customize_impl_design_v2.html section 9.2.
+127.0.0.1       localhost
+::1             localhost ip6-localhost ip6-loopback

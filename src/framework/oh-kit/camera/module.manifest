@@ -1,0 +1,162 @@
+# ============================================================================
+# oh-kit module manifest — OH camera_service (SA 3008) client face
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: doc/design/core-service/camera_adapter_design.html §7 (this module),
+#         §1.2 (the IDL interface family), §5 (what the Java bridge calls)
+#
+# TYPE 1, NOT TYPE 2 — same distinction as the rs module.  This module carries
+# the camera SA's *IPC proxies and wire format* plus the metadata library that
+# marshals CameraMetadata; it does NOT port OH's camera client framework
+# (CameraManager / CaptureSession / PreviewOutput / PhotoOutput).  Two reasons,
+# both measured:
+#   1. There is nothing to link against on the device: /system/lib has
+#      libcamera_service.z.so and libcamera_utils.z.so but no
+#      libcamera_framework.z.so — the client framework is statically linked
+#      into the napi module and the service (device-measured 2026-09-23).
+#   2. We would have to bypass it anyway.  Android's camera2 speaks
+#      per-request metadata plus explicit stream objects, which maps onto the
+#      OH *stream operators* (IStreamRepeat / IStreamCapture) and
+#      ICameraDeviceService::UpdateSetting — not onto CaptureSession's scene
+#      modes / profile matching / sketch / moving-photo policy layer.
+#
+# The proxies here are OH's OWN GENERATED code, mirrored from
+# out/rk3568/gen (see origin.txt), not hand-written from the .idl files.  That
+# is deliberate: parameter order, parcelable writes and transaction codes come
+# from idl_tool instead of from our reading of the IDL.  Transaction codes are
+# the literal [ipccode N] values (idl_tool emits `COMMAND_X = N`), and the
+# interface descriptors were cross-checked against the strings inside the
+# device's own libcamera_service.z.so.
+#
+# Consumer: src/framework/app-bridge/camera/jni/* in liboh_adapter_bridge.so.
+# ============================================================================
+
+SHIM_NAME=camera
+SHIM_SA_ID=3008
+SHIM_TOKEN=OHOS.CameraStandard.ICameraService
+
+# Stage C-1 outbound face (design §9.1): enumeration + ability only.  The
+# device / session / stream proxies are mirrored in pristine but not compiled
+# yet — they land with C-2 (preview) and C-3 (capture), together with the
+# reverse callback stubs.
+SHIM_OUTBOUND=(
+    GetCameraIds GetCameraAbility GetCameras
+)
+SHIM_REVERSE=()
+SHIM_VALUES=(
+    "CameraMetadata (Parcelable; Marshalling/Unmarshalling + MetadataUtils)"
+    "camera_types.cpp (CameraTypes.idl value types)"
+)
+
+SHIM_TRIMS=(
+    "C1-T1 (updated for C-2a) mech / movie-file / switch-session / deferred /
+     metadata / depth-data / photo (IStreamCapture) proxies: mirrored into
+     pristine (icamera_service.h includes their headers, so they must be present
+     to compile) but NOT in the source set.  C-2a compiles only what preview
+     reaches: device, session, repeat stream + IStreamCommon, and the three
+     reverse callback stubs.  IStreamCapture enters with C-3 (still capture);
+     the rest have no Android counterpart at all (design 3.7)."
+
+    "C1-T2 camera_vendor_tag_proxy.cpp: camera_metadata_operator.cpp includes
+     metadata/v1_0/icamera_vendor_tag.h and reaches the vendor-tag interface
+     through dlopen, so the HEADER is required but the proxy TU may not be.
+     Left out until the link says otherwise (the Android side keeps vendor tags
+     unserved anyway — design §2.5 shows AOSP treats that as 'this build has no
+     vendor tags', not as an error)."
+)
+
+# utils(cutils): refbase / parcel / string_ex / securec
+# hilog: metadata_log.h + our own logging
+# ipc:   MessageParcel, iremote_proxy.h, hitrace_meter.h (the generated proxies
+#        open a HITRACE_METER_NAME scope per call; symbols come from the ipc kit)
+# surface: ibuffer_producer.h, referenced by icamera_service.h for the stream
+#        creation calls.  NOT re-mirrored here on purpose -- a second copy of a
+#        same-named OH header is exactly the include-order trap documented in
+#        shim_manifest.sh.
+# NOTE the two namespaces: SHIM_DEPS names the produced libraries (the cutils
+# module ships liboh_kit_utils.so, hence "utils"), while the "<mod>:" prefixes
+# in SHIM_INC_DIRS name module DIRECTORIES under src/framework/oh-kit (hence
+# "cutils:").  Same split as display_mapper / imf.
+SHIM_DEPS=(utils hilog ipc samgr surface)
+
+META=drivers/interface/camera/metadata
+CAMERA_FWK=foundation/multimedia/camera_framework
+IDL=gen/$CAMERA_FWK/services/camera_service/idls
+DPSIDL=gen/$CAMERA_FWK/services/deferred_processing_service/idls
+
+SHIM_SRC_FILES=(
+    # HDI camera metadata: the buffer format both sides speak, and its
+    # Parcel marshalling (MetadataUtils::EncodeCameraMetadata).
+    "$META/src/camera_metadata_operator.cpp"
+    "$META/src/camera_metadata_info.cpp"
+    "$META/src/metadata_utils.cpp"
+    # Value types from CameraTypes.idl (used by every proxy signature).
+    "$IDL/camera_types.cpp"
+    # The one proxy stage C-1 needs: GetCameraIds / GetCameraAbility /
+    # GetCameras live on ICameraService.
+    "$IDL/camera_service_proxy.cpp"
+    # C-2a (preview): the device, the session and the repeat stream, plus the
+    # three reverse callback stubs our JNI subclasses.  IStreamRepeat derives
+    # from IStreamCommon, so that proxy comes along.
+    "$IDL/camera_device_service_proxy.cpp"
+    "$IDL/capture_session_proxy.cpp"
+    "$IDL/stream_repeat_proxy.cpp"
+    "$IDL/stream_common_proxy.cpp"
+    "$IDL/camera_device_service_callback_stub.cpp"
+    "$IDL/stream_repeat_callback_stub.cpp"
+    "$IDL/capture_session_callback_stub.cpp"
+)
+SHIM_SRC_GLOBS=()
+SHIM_SRC_EXCLUDE=()
+
+SHIM_INC_TREES=()
+
+# Module-own header trees first (engine rule), then the sibling kits.
+SHIM_INC_DIRS=(
+    "$META/include"                      # camera_metadata_info.h, _operator.h, metadata_utils.h
+    # The HDI vendor-tag headers are reached with TWO different prefixes:
+    # "metadata/v1_0/icamera_vendor_tag.h" (root .../camera) and
+    # "camera/metadata/v1_0/vendor_tag_type.h" (root .../interface).
+    "gen/drivers/interface/camera"
+    "gen/drivers/interface"
+    "$IDL"                               # icamera_service.h + the generated proxies/stubs
+    "$DPSIDL"                            # ideferred_*_processing_session*.h, reached from icamera_service.h
+    "$CAMERA_FWK/services/camera_service/binder/base/include"   # icamera_broker.h
+    # Header closure of the generated interfaces (resolved by scanning every
+    # quoted #include in the staged tree, not one compile error at a time):
+    # inner_api (camera_photo_proxy.h, utils/dps_metadata_info.h, output/*),
+    # common/utils (picture_interface.h, camera_metadata.h,
+    # media_capability_proxy.h) and the NDK kit headers (camera_input.h,
+    # metadata_output.h).  Both the tree root and its output/ subdir are needed:
+    # one include is written "output/metadata_output.h", another bare.
+    "$CAMERA_FWK/interfaces/inner_api/native/camera/include"
+    "$CAMERA_FWK/interfaces/inner_api/native/camera/include/utils"
+    "$CAMERA_FWK/interfaces/inner_api/native/camera/include/output"
+    "$CAMERA_FWK/interfaces/inner_api/native/camera/include/input"
+    "$CAMERA_FWK/interfaces/inner_api/native/camera/include/session"
+    "$CAMERA_FWK/interfaces/inner_api/native/camera/include/deferred_proc_session"
+    "$CAMERA_FWK/common/utils"
+    "$CAMERA_FWK/interfaces/kits/native/include/camera"
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"       # securec.h
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    "ipc:foundation/communication/ipc/utils/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace_meter"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/surface"    # ibuffer_producer.h
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/common"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/buffer_handle"
+    # HDF core headers, reached from the generated icamera_vendor_tag.h
+    # (hdf_base.h) the metadata TUs include.  Same four trees display_mapper
+    # borrows from the surface kit.
+    "surface:drivers/hdf_core/interfaces/inner_api/utils"        # hdf_base.h, hdf_log.h
+    "surface:drivers/hdf_core/interfaces/inner_api/osal/uhdf"    # hdf_types.h
+    "surface:drivers/hdf_core/interfaces/inner_api/hdi"          # hdi_base.h
+    "surface:drivers/hdf_core/interfaces/inner_api/hdi/base"     # native_buffer.h
+)
+
+# OH builds camera_framework with -DBINDER_IPC_32BIT on arm, but nothing in the
+# mirrored source set references it (checked) and none of the other kits define
+# it either, so it is deliberately not set here: the flag face stays identical
+# to the kits this module links against.
+SHIM_DEFINES=(-D__OHOS__)

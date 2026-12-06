@@ -1,0 +1,425 @@
+--- a/frameworks/base/core/java/android/app/ContextImpl.java
++++ b/frameworks/base/core/java/android/app/ContextImpl.java
+@@ -645,30 +645,304 @@
+                 mSharedPrefsPaths = new ArrayMap<>();
+             }
+             file = mSharedPrefsPaths.get(name);
+-            if (file == null) {
+-                file = getSharedPreferencesPath(name);
+-                mSharedPrefsPaths.put(name, file);
++        }
++        if (file == null) {
++            final boolean deviceProtected = d2StorageEnabled() && isDeviceProtectedStorage();
++            if (deviceProtected) checkD2StorageOwner();
++            final File resolved;
++            try {
++                if (deviceProtected) registerD2NamedPreference(name);
++                resolved = getSharedPreferencesPath(name);
++            } catch (RuntimeException failure) {
++                if (deviceProtected) guardUnresolvedD2Preference(name + ".xml");
++                throw failure;
+             }
++            synchronized (ContextImpl.class) {
++                file = mSharedPrefsPaths.get(name);
++                if (file == null) {
++                    file = resolved;
++                    mSharedPrefsPaths.put(name, file);
++                }
++            }
+         }
+         return getSharedPreferences(file, mode);
++    }
++
++    // These bindings preserve the path validation and cache behavior for a DE
++    // lookup, including when the files do not exist yet. Recovery authorization
++    // is checked separately using the identity of each file.
++    private static final ArrayMap<File, Runnable> sD2PreferenceChecks = new ArrayMap<>();
++    private static final ArrayMap<File, File> sD2PreferenceAliases = new ArrayMap<>();
++
++    private static final class D2FileKey {
++        private final long device;
++        private final long inode;
++
++        D2FileKey(long device, long inode) {
++            this.device = device;
++            this.inode = inode;
++        }
++
++        @Override
++        public boolean equals(Object other) {
++            return other instanceof D2FileKey key && device == key.device && inode == key.inode;
++        }
++
++        @Override
++        public int hashCode() {
++            return 31 * Long.hashCode(device) + Long.hashCode(inode);
++        }
++    }
++
++    // Workers consult this map under the per-instance I/O lock. They must not
++    // take the ContextImpl.class monitor, which protects the preferences cache.
++    private static final java.util.concurrent.ConcurrentHashMap<D2FileKey, File>
++            sD2PreferenceOwners = new java.util.concurrent.ConcurrentHashMap<>();
++
++    private static D2FileKey d2FileKey(File file) {
++        final StructStat stat;
++        try {
++            stat = Os.lstat(file.getPath());
++        } catch (ErrnoException e) {
++            if (e.errno == OsConstants.ENOENT) return null;
++            throw new SecurityException("Cannot establish preferences file identity: " + file, e);
++        }
++        if (stat == null || stat.st_ino == 0) {
++            throw new SecurityException("Missing preferences file identity: " + file);
++        }
++        return new D2FileKey(stat.st_dev, stat.st_ino);
++    }
++
++    private void registerD2NamedPreference(String name) {
++        // The declared directory can still identify the files when ordinary
++        // storage resolution fails. This probe only registers a guard.
++        final File declaredRoot = mPackageInfo.getDeviceProtectedDataDirFile();
++        if (declaredRoot == null) return;
++        final File dir = new File(declaredRoot, "shared_prefs");
++        final File file = d2PreferenceKey(makeFilename(dir, name + ".xml"));
++        if (file.toPath().startsWith(canonicalStoragePath(declaredRoot).toPath())) {
++            registerD2PreferenceFiles(file);
++        }
++    }
++
++    private static void registerD2PreferenceFiles(File file) {
++        registerD2PreferenceFile(file, file);
++        registerD2PreferenceFile(SharedPreferencesImpl.makeBackupFile(file), file);
++    }
++
++    private static void registerD2PreferenceFile(File file, File owner) {
++        final D2FileKey identity = d2FileKey(file);
++        if (identity != null) sD2PreferenceOwners.putIfAbsent(identity, owner);
++    }
++
++    private static void rejectD2PreferenceAlias(D2FileKey identity, File primary) {
++        if (identity == null) return;
++        final File owner = sD2PreferenceOwners.get(identity);
++        if (owner != null && !owner.equals(primary)) {
++            throw new SecurityException("Cannot restore through an alias of guarded preferences");
++        }
++    }
++
++    static void checkD2PreferencesBackupIdentity(File primary, File backup) {
++        rejectD2PreferenceAlias(d2FileKey(backup), primary);
++        rejectD2PreferenceAlias(d2FileKey(primary), primary);
++    }
++
++    private boolean hasD2PreferencesRecoveryRoot(File file) {
++        if (mPackageInfo == null) return false;
++        checkD2StorageOwner();
++        final File declared = mPackageInfo.getDeviceProtectedDataDirFile();
++        if (declared == null) return false;
++        final File de = canonicalStoragePath(declared);
++        if (!de.equals(declared.getAbsoluteFile()) || !de.isDirectory()) return false;
++        if (".device_protected".equals(de.getName())) {
++            final File ce = mPackageInfo.getCredentialProtectedDataDirFile();
++            if (ce == null || !de.equals(new File(canonicalStoragePath(ce), ".device_protected"))) {
++                return false;
++            }
++        }
++        final File ownDeclared = d2PreferencesDataDir().getAbsoluteFile();
++        final File ownRoot = canonicalStoragePath(ownDeclared);
++        if (!ownRoot.equals(ownDeclared) || !ownRoot.isDirectory()
++                || (isDeviceProtectedStorage() && !ownRoot.equals(de))) {
++            return false;
++        }
++        if (!isDeviceProtectedStorage()) {
++            final File ceDeclared = mPackageInfo.getCredentialProtectedDataDirFile();
++            if (ceDeclared == null || !ownDeclared.equals(ceDeclared.getAbsoluteFile())) return false;
++            // A distinct DE root is never a CE recovery context, including a
++            // DE child nested under the ordinary app data directory.
++            if (!ownRoot.equals(de) && (canonicalStoragePath(file).toPath().startsWith(de.toPath())
++                    || canonicalStoragePath(SharedPreferencesImpl.makeBackupFile(file))
++                            .toPath().startsWith(de.toPath()))) return false;
++        }
++        checkD2PreferencesFile(ownRoot, file);
++        checkD2PreferencesFile(ownRoot, SharedPreferencesImpl.makeBackupFile(file));
++        // A CE lookup cannot recover through a pathname in a distinct DE root.
++        return ownRoot.isDirectory();
++    }
++
++    // When no DE directory can be resolved, the package and leaf are the
++    // only available identity. Retain the guard for later File and name lookups.
++    private static final ArrayMap<String, ArrayMap<String, ContextImpl>>
++            sUnresolvedD2Preferences = new ArrayMap<>();
++
++    private void guardUnresolvedD2Preference(String leaf) {
++        synchronized (ContextImpl.class) {
++            final String packageName = getPackageName();
++            ArrayMap<String, ContextImpl> pending = sUnresolvedD2Preferences.get(packageName);
++            if (pending == null) {
++                pending = new ArrayMap<>();
++                sUnresolvedD2Preferences.put(packageName, pending);
++            }
++            pending.put(leaf, this);
++            final ArrayMap<File, SharedPreferencesImpl> cache = getSharedPreferencesCacheLocked();
++            for (int i = 0; i < cache.size(); i++) {
++                final File key = cache.keyAt(i);
++                final SharedPreferencesImpl instance = cache.valueAt(i);
++                if (key.getName().equals(leaf) && !instance.hasStorageCheck()) {
++                    instance.installStorageCheck(d2SharedPreferencesCheck(key));
++                }
++            }
++        }
++    }
++
++    private Runnable findD2PreferenceCheckLocked(File key) {
++        final Runnable exact = sD2PreferenceChecks.get(key);
++        if (exact != null) return exact;
++        final ArrayMap<String, ContextImpl> pending = sUnresolvedD2Preferences.get(getPackageName());
++        final ContextImpl source = pending != null ? pending.get(key.getName()) : null;
++        return source != null ? source.d2SharedPreferencesCheck(key) : null;
++    }
++
++    private static File d2PreferenceKey(File file) {
++        final File absolute = file.getAbsoluteFile();
++        final File parent = absolute.getParentFile();
++        final String leaf = absolute.getName();
++        // Resolve the directory only. The primary and backup leaves must
++        // remain visible to the symlink checks in d2SharedPreferencesCheck.
++        if (parent == null || leaf.equals(".") || leaf.equals("..")) {
++            throw new IllegalStateException("Cannot resolve private preferences file");
++        }
++        // A nonexistent prefix followed by ".." is not a filesystem alias.
++        // getCanonicalFile() can collapse it even though the literal path
++        // cannot be traversed. Resolve such parents through the filesystem.
++        for (java.nio.file.Path segment : parent.toPath()) {
++            if (segment.toString().equals("..")) {
++                try {
++                    return parent.toPath().toRealPath().resolve(leaf).toFile();
++                } catch (IOException unavailable) {
++                    throw new IllegalStateException("Cannot resolve private preferences parent", unavailable);
++                }
++            }
++        }
++        return new File(canonicalStoragePath(parent), leaf);
+     }
+
++    private static File d2PreferenceSpelling(File path) {
++        // Compare alternate spellings of an already guarded request. This
++        // lexical key is never used for cache lookup or filesystem access.
++        return path.getAbsoluteFile().toPath().normalize().toFile();
++    }
++
++    private static void checkD2PreferenceAliasLocked(File spelling, File key) {
++        final File bound = sD2PreferenceAliases.get(spelling);
++        if (bound != null && !bound.equals(key)) {
++            throw new SecurityException("Preferences directory alias changed");
++        }
++    }
++
+     @Override
+     @RavenwoodKeep
+     public SharedPreferences getSharedPreferences(File file, int mode) {
+-        checkD2StoragePath(file);
+         SharedPreferencesImpl sp;
++        final boolean d2 = d2StorageEnabled();
++        final boolean deviceProtected = d2 && isDeviceProtectedStorage() && mPackageInfo != null;
++        if (d2) checkD2StorageOwner();
++        final File absolutePath = d2 ? file.getAbsoluteFile() : file;
++        final File storageKey = d2 ? d2PreferenceKey(absolutePath) : file;
++        final File spelling = d2 ? d2PreferenceSpelling(absolutePath) : file;
++        RuntimeException rootFailure = null;
++        if (deviceProtected) {
++            boolean unrelated = false;
++            try {
++                final File dataDir = d2PreferencesDataDir();
++                final File root = canonicalStoragePath(dataDir);
++                final boolean namedInDe = absolutePath.toPath().startsWith(dataDir.getAbsoluteFile().toPath())
++                        || absolutePath.toPath().startsWith(root.toPath());
++                final boolean resolvedInDe = storageKey.toPath().startsWith(root.toPath());
++                unrelated = !resolvedInDe && (namedInDe
++                        || (!java.nio.file.Files.isSymbolicLink(file.toPath())
++                                && !java.nio.file.Files.isSymbolicLink(
++                                        SharedPreferencesImpl.makeBackupFile(file).toPath())));
++            } catch (IllegalStateException | SecurityException failure) {
++                rootFailure = failure;
++            }
++            if (unrelated) {
++                // A proven unrelated file was never admitted to DE storage.
++                // Reject this DE lookup without attaching a DE guard to its CE cache entry.
++                throw new SecurityException("Preferences escaped device-protected storage");
++            }
++        }
++        final Runnable storageCheck;
+         synchronized (ContextImpl.class) {
+-            final ArrayMap<File, SharedPreferencesImpl> cache = getSharedPreferencesCacheLocked();
+-            sp = cache.get(file);
++            sp = getSharedPreferencesCacheLocked().get(storageKey);
++            if (d2) checkD2PreferenceAliasLocked(spelling, storageKey);
++            Runnable check = d2 ? findD2PreferenceCheckLocked(storageKey) : null;
++            if (deviceProtected && check == null) {
++                // Keep the guard after a failed root lookup and for DE paths,
++                // including when the current backup fails validation.
++                check = d2SharedPreferencesCheck(storageKey);
++                sD2PreferenceChecks.put(storageKey, check);
++            }
++            if (check != null) sD2PreferenceAliases.put(spelling, storageKey);
++            if (sp != null && check != null && !sp.hasStorageCheck()) {
++                sp.installStorageCheck(check);
++            }
++            storageCheck = check;
++        }
++        if (deviceProtected) {
++            try {
++                registerD2PreferenceFiles(storageKey);
++                if (rootFailure != null) throw rootFailure;
++                storageCheck.run();
++                // Reject an untrusted spelling as well as its fixed cache path.
++                if (!file.equals(storageKey)) d2SharedPreferencesCheck(file).run();
++            } catch (IllegalStateException unresolvedRoot) {
++                synchronized (ContextImpl.class) {
++                    final ArrayMap<File, SharedPreferencesImpl> cache = getSharedPreferencesCacheLocked();
++                    if (cache.get(storageKey) == sp) cache.remove(storageKey);
++                }
++                throw unresolvedRoot;
++            }
++        }
++        if (sp != null) return finishSharedPreferencesLookup(sp, mode);
++
++        checkMode(mode);
++        credentialProtectedStorageCheck();
++        synchronized (ContextImpl.class) {
++            final ArrayMap<File, SharedPreferencesImpl> cache = getSharedPreferencesCacheLocked();
++            sp = cache.get(storageKey);
++            if (d2) checkD2PreferenceAliasLocked(spelling, storageKey);
+             if (sp == null) {
+-                checkMode(mode);
+-                credentialProtectedStorageCheck();
+-                sp = new SharedPreferencesImpl(file, mode);
+-                cache.put(file, sp);
++                if (d2) {
++                    // The check may have been installed while credential state was queried.
++                    final Runnable check = findD2PreferenceCheckLocked(storageKey);
++                    if (check != null) sD2PreferenceAliases.put(spelling, storageKey);
++                    sp = new SharedPreferencesImpl(storageKey, mode, check,
++                            () -> hasD2PreferencesRecoveryRoot(storageKey));
++                } else {
++                    sp = new SharedPreferencesImpl(file, mode);
++                }
++                cache.put(storageKey, sp);
+                 return sp;
+             }
+         }
++        return finishSharedPreferencesLookup(sp, mode);
++    }
++
++    @RavenwoodKeep
++    private SharedPreferences finishSharedPreferencesLookup(SharedPreferencesImpl sp, int mode) {
+         if ((mode & Context.MODE_MULTI_PROCESS) != 0 ||
+             getApplicationInfo().targetSdkVersion < android.os.Build.VERSION_CODES.HONEYCOMB) {
+             // If somebody else (some other process) changed the prefs
+@@ -679,6 +953,36 @@
+         return sp;
+     }
+
++    private File d2PreferencesDataDir() {
++        try {
++            return getDataDir();
++        } catch (IllegalStateException | SecurityException denied) {
++            throw denied;
++        } catch (RuntimeException unavailable) {
++            // ContextImpl.getDataDir throws RuntimeException for missing package data.
++            throw new IllegalStateException("Cannot resolve device-protected preferences", unavailable);
++        }
++    }
++
++    private Runnable d2SharedPreferencesCheck(File file) {
++        final File backup = SharedPreferencesImpl.makeBackupFile(file);
++        return () -> {
++            final File root = canonicalStoragePath(d2PreferencesDataDir());
++            checkD2PreferencesFile(root, file);
++            checkD2PreferencesFile(root, backup);
++            registerD2PreferenceFiles(d2PreferenceKey(file));
++        };
++    }
++
++    private static void checkD2PreferencesFile(File root, File file) {
++        // A dangling symlink can survive canonicalization and later be restored
++        // as the primary file. Preferences and their backup must be regular paths.
++        if (java.nio.file.Files.isSymbolicLink(file.toPath())
++                || !canonicalStoragePath(file).toPath().startsWith(root.toPath())) {
++            throw new SecurityException("Preferences escaped device-protected storage");
++        }
++    }
++
+     @RavenwoodIgnore(blockedBy = UserManager.class)
+     private void credentialProtectedStorageCheck() {
+         if (getApplicationInfo().targetSdkVersion >= android.os.Build.VERSION_CODES.O) {
+@@ -772,19 +1076,25 @@
+
+     @Override
+     public boolean moveSharedPreferencesFrom(Context sourceContext, String name) {
++        final File source = sourceContext.getSharedPreferencesPath(name);
++        final File target = getSharedPreferencesPath(name);
++        final boolean d2 = d2StorageEnabled();
++        final File sourceKey = d2 ? d2PreferenceKey(source) : source;
++        final File targetKey = d2 ? d2PreferenceKey(target) : target;
+         synchronized (ContextImpl.class) {
+-            final File source = sourceContext.getSharedPreferencesPath(name);
+-            final File target = getSharedPreferencesPath(name);
+-
+-            final int res = moveFiles(source.getParentFile(), target.getParentFile(),
+-                    source.getName());
++            if (d2) {
++                checkD2PreferenceAliasLocked(d2PreferenceSpelling(source), sourceKey);
++                checkD2PreferenceAliasLocked(d2PreferenceSpelling(target), targetKey);
++            }
++            final int res = moveFiles(sourceKey.getParentFile(), targetKey.getParentFile(),
++                    sourceKey.getName());
+             if (res > 0) {
+                 // We moved at least one file, so evict any in-memory caches for
+                 // either location
+                 final ArrayMap<File, SharedPreferencesImpl> cache =
+                         getSharedPreferencesCacheLocked();
+-                cache.remove(source);
+-                cache.remove(target);
++                cache.remove(sourceKey);
++                cache.remove(targetKey);
+             }
+             return res != -1;
+         }
+@@ -792,19 +1102,22 @@
+
+     @Override
+     public boolean deleteSharedPreferences(String name) {
++        final File prefs = getSharedPreferencesPath(name);
++        final boolean d2 = d2StorageEnabled();
++        final File key = d2 ? d2PreferenceKey(prefs) : prefs;
+         synchronized (ContextImpl.class) {
+-            final File prefs = getSharedPreferencesPath(name);
+-            final File prefsBackup = SharedPreferencesImpl.makeBackupFile(prefs);
++            if (d2) checkD2PreferenceAliasLocked(d2PreferenceSpelling(prefs), key);
++            final File prefsBackup = SharedPreferencesImpl.makeBackupFile(key);
+
+             // Evict any in-memory caches
+             final ArrayMap<File, SharedPreferencesImpl> cache = getSharedPreferencesCacheLocked();
+-            cache.remove(prefs);
++            cache.remove(key);
+
+-            prefs.delete();
++            key.delete();
+             prefsBackup.delete();
+
+             // We failed if files are still lingering
+-            return !(prefs.exists() || prefsBackup.exists());
++            return !(key.exists() || prefsBackup.exists());
+         }
+     }
+
+@@ -3550,7 +3863,8 @@
+         return mResources.getDisplayAdjustments();
+     }
+
+-    private static boolean d2StorageEnabled() {
++    @RavenwoodKeep
++    static boolean d2StorageEnabled() {
+         return false;
+     }
+

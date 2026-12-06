@@ -1,0 +1,59 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/installd/installd_operator.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/installd/installd_operator.h
+@@ -106,6 +106,48 @@
+     static bool IsNativeSo(const std::string &entryName, const std::string &cpuAbi);
+ 
+     static bool ExtractFiles(const ExtractParam &extractParam);
++
++    // adapter project: APK_RESOURCES_HAP
++    // Synthesize OH resources HAP from APK launcher icon + baked-in template.
++    // Runs in installs domain — has write perm on data_app_el*_file and
++    // can dlopen libapk_installer.so which contains the synthesis logic.
++    static bool BuildApkResourcesHap(const std::string &apkPath, const std::string &outHapPath);
++
++    // adapter project: APK_DEXOPT
++    // Install-time dexopt on the deployed base.apk (the copy ART loads),
++    // writing oatDir/base.{odex,vdex}.  Same domain and dlopen route as
++    // BuildApkResourcesHap above; failure never fails the install.
++    static bool DexOptApk(const std::string &apkPath, const std::string &oatDir,
++        const std::string &isa, int32_t uid, const std::string &bundleName,
++        const std::string &reason);
++
++    // adapter project: ART profile directories for an Android bundle
++    // (dexopt design 6.3.1).  Mirrors AOSP installd's prepare_app_profile:
++    //   /data/misc/profiles/cur/<n>/<bundleName>/   0700 uid:uid
++    //   /data/misc/profiles/cur/<n>/<bundleName>/primary.prof  0600 uid:uid
++    //   /data/misc/profiles/ref/<bundleName>/       0770 installs:installs
++    // for n in {0, uid/100000}: 0 is what androidx.profileinstaller hard-codes,
++    // uid/100000 is UserHandle.myUserId() as ART's ProfileSaver sees it.  The
++    // empty primary.prof is not optional: ART opens the profile O_RDWR without
++    // O_CREAT (profile_compilation_info.cc), exactly as AOSP's
++    // fs_prepare_file_strict pre-creates it.  Existing files are kept (an
++    // update keeps its profile; profman drops stale dex checksums later).
++    // Every level is labelled data_misc_androidprof by hand: a directory
++    // created under /data/misc inherits data_misc, and only a relabel applies
++    // the file_contexts rule.
++    static bool PrepareAndroidProfileDirs(const std::string &bundleName, int32_t uid);
++
++    // adapter project: APK_NATIVE_LIBS
++    // Extract lib/<abi>/*.so out of the APK into libDir.  Restored 2026-09-10:
++    // the 2026-09-02 libinstalls.z.so (md5 b7c1b3f1) carries this symbol, but the
++    // implementation only ever lived in the ECS OH source tree -- it was never
++    // sedimented into this patch, so the 2026-09-08 patch rewrite (which restores
++    // the target from the pristine .bak before replaying every patch) silently
++    // removed it.  Every libinstalls built since lacks it, and an APK whose 153
++    // native libs are all DEFLATE-compressed (toutiao) then dies in
++    // System.loadLibrary during Application.attachBaseContext.
++    static bool ExtractApkNativeLibs(const std::string &apkPath,
++        const std::string &libDir, const std::string &abi);
+     static bool ExtractFiles(const std::map<std::string, std::string> &hnpPackageMap,
+         const ExtractParam &extractParam);
+     static bool ExtractTargetFile(
+@@ -283,6 +325,7 @@
+     static bool CopyFile(const std::string &sourceFile, const std::string &destinationFile);
+ 
+     static bool CopyFileFast(const std::string &sourcePath, const std::string &destPath);
++    static bool CopyApkFile(const std::string &sourcePath, const std::string &destPath);
+ 
+     static bool ChangeDirOwnerRecursively(const std::string &path, const int uid, const int gid);
+ 

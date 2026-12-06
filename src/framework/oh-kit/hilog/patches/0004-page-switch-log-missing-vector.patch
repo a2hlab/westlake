@@ -1,0 +1,14 @@
+# oh-shim/hilog patch 0004 - add the missing <vector> include to page_switch_log_cpp.h.
+# 7.0.0.39 sandbox_log header uses std::vector (:68-69) but includes only <stddef.h>
+# and <string>; OH's libc++ hands <vector> over transitively, the clang-r584948b
+# libc++ AOSP 17 links does not. Pure include hygiene. Added 2026-11-04.
+--- a/base/hiviewdfx/hilog/interfaces/sandbox_log/include/page_switch_log_cpp.h
++++ b/base/hiviewdfx/hilog/interfaces/sandbox_log/include/page_switch_log_cpp.h
+@@ -20,6 +20,7 @@
+ 
+ #include <stddef.h>
+ #include <string>
++#include <vector>
+ 
+ namespace OHOS {
+ namespace HiviewDFX {

@@ -1,0 +1,157 @@
+diff --git a/base/account/os_account/services/accountmgr/include/osaccount/account_delete_coordinator.h b/base/account/os_account/services/accountmgr/include/osaccount/account_delete_coordinator.h
+new file mode 100644
+index 0000000..b1b9db1
+--- /dev/null
++++ b/base/account/os_account/services/accountmgr/include/osaccount/account_delete_coordinator.h
+@@ -0,0 +1,151 @@
++/*
++ * Copyright (c) 2026 Huawei Device Co., Ltd.
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#ifndef ACCOUNT_DELETE_COORDINATOR_H
++#define ACCOUNT_DELETE_COORDINATOR_H
++
++#include <chrono>
++#include <cstdint>
++#include <functional>
++#include <string>
++#include <vector>
++
++namespace OHOS::AccountSA::AccountDelete {
++
++enum class Presence { Unknown, Absent, Present };
++enum class Result { Pending, NoTransaction, Refused, Complete, AlreadyComplete, Cancelled };
++enum class Phase { Waiting, Admitted, Started, CancelPending, Cancelled, Refused, Complete };
++enum class BmsState { Unknown, NotAdmitted, Admitted, Refused, Cancelled, Complete };
++enum class Proof { Unknown, NotDone, Done };
++
++enum class Step : uint8_t {
++    RepairReplica,
++    RecoverDomain,
++    StorageCreateComplete,
++    MarkRemoving,
++    Tee,
++    Idm,
++    DomainUnbind,
++    ClearDomainMarker,
++    Stop,
++    BmsRemove,
++    StorageRemove,
++    RemoveDirectory,
++    RemoveReplica,
++    RemoveWatcher,
++    RemoveListEntry,
++    RemoveConstraints,
++    ReleaseLocalId,
++    Count,
++};
++
++constexpr uint64_t Bit(Step step)
++{
++    return uint64_t{1} << static_cast<uint8_t>(step);
++}
++
++struct Identity {
++    int32_t user = -1;
++    int64_t serial = 0;
++    int64_t created = 0;
++
++    bool operator==(const Identity &other) const;
++};
++
++struct Target {
++    Identity identity;
++    uint64_t steps = 0;
++    // Scope binds domain identity and applicable feature plan. It contains no account name.
++    std::string scope;
++};
++
++struct Observation {
++    Presence presence = Presence::Unknown;
++    Target target;
++};
++
++struct Transaction {
++    Target target;
++    std::string id;
++    uint64_t bmsGeneration = 0;
++};
++
++struct BmsReply {
++    Transaction transaction;
++    BmsState state = BmsState::Unknown;
++};
++
++// Internal Account-side contract. Commands can return ambiguously. Query must
++// verify caller/service identity and return a durable reply scoped to this exact
++// transaction. Admitted proves execution has not begun and is not in flight.
++// Execute and Cancel conditionally transition the same ID on the BMS side.
++// Implementations must enforce bounded call deadlines. No IPC numbers or legacy RemoveUser fallback are defined here.
++class BmsPort {
++public:
++    virtual ~BmsPort() = default;
++    // False means this binary has no authenticated coordination endpoint.
++    virtual bool SupportsCoordination() const { return false; }
++    virtual BmsReply Query(const Transaction &) { return {}; }
++    virtual void Admit(const Transaction &) {}
++    virtual void Cancel(const Transaction &) {}
++    virtual void Execute(const Transaction &) {}
++};
++
++// Each Inspect call independently reads the authority for the step. NotDone
++// proves that an action has not executed and that none is in flight. Done proves
++// the required terminal state. An unavailable authority must return Unknown.
++class AccountPort {
++public:
++    virtual ~AccountPort() = default;
++    virtual Observation Observe(int32_t user) = 0;
++    virtual bool Revalidate(const Transaction &tx, Step step, bool intended) = 0;
++    virtual Proof Inspect(const Transaction &tx, Step step) = 0;
++    virtual void Apply(const Transaction &tx, Step step) = 0;
++    virtual void Unbind(const Transaction &, std::function<void(bool)>) {}
++    // Recover callback receipt only from an independently durable, same-ID authority.
++    virtual bool UnbindReceipt(const Transaction &) { return false; }
++    // Publish from the durable terminal record; the recipient must deduplicate by ID.
++    virtual void Publish(const Transaction &) {}
++};
++
++class Coordinator {
++public:
++    Coordinator(std::string accountRoot, BmsPort &bms, AccountPort &account,
++        std::chrono::milliseconds callbackTimeout = std::chrono::seconds(5));
++
++    Result Remove(const Target &target);
++    Result Cancel(const Transaction &tx);
++    Result Reconcile(int32_t user);
++    std::vector<int32_t> RecordedUsers() const;
++    bool AllowsMutation(int32_t user) const;
++
++private:
++    Result Drive(int32_t user, const Target *target);
++    std::string accountRoot_;
++    BmsPort &bms_;
++    AccountPort &account_;
++    std::chrono::milliseconds callbackTimeout_;
++};
++
++// Legacy opportunistic repairs and the deletion driver share this lease.
++bool RunUnfencedAccountWrite(const std::string &root, int32_t user, const std::function<void()> &write);
++
++// Strict anchored reads for Account evidence. ENOENT is the only absence.
++Presence ReadAccountFile(const std::string &root, int32_t user, const char *name, std::string &data,
++    bool durable = false);
++Presence ReadAccountDirectory(const std::string &root, int32_t user, bool durable = false);
++
++} // namespace OHOS::AccountSA::AccountDelete
++#endif // ACCOUNT_DELETE_COORDINATOR_H

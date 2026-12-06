@@ -1,0 +1,11 @@
+diff -ru a/base/inputmethod/imf/services/json/include/serializable.h b/base/inputmethod/imf/services/json/include/serializable.h
+--- a/base/inputmethod/imf/services/json/include/serializable.h	2026-09-22 09:33:59.450949800 +0800
++++ b/base/inputmethod/imf/services/json/include/serializable.h	2026-09-22 09:33:59.499586900 +0800
+@@ -17,6 +17,7 @@
+ #define INPUT_METHOD_SERIALIZABLE_H
+ #include <string>
+ #include <unordered_set>
++#include <vector>   // oh-kit: AOSP libc++ does not pull <vector> transitively (musl libc++ does); same class as ability 0002
+ 
+ #include "cJSON.h"
+ #include "global.h"

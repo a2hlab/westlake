@@ -1,0 +1,49 @@
+# oh-shim/ipc patch 0003 - replace the libc++ internal "__mutex_base" include.
+# Four TUs include the libc++ INTERNAL header __mutex_base, which LLVM 22 libc++
+# (clang-r584948b prebuilt, what AOSP 17 links) split into <mutex> and friends.
+# They use std::mutex / lock_guard / unique_lock only (no condition_variable),
+# so the public <mutex> is the exact replacement. Zero semantic change. Added 2026-11-04.
+--- a/foundation/communication/ipc/ipc/native/src/core/framework/source/ipc_object_proxy.cpp
++++ b/foundation/communication/ipc/ipc/native/src/core/framework/source/ipc_object_proxy.cpp
+@@ -18,7 +18,7 @@
+ #include <cstdint>
+ #include <thread>
+ 
+-#include "__mutex_base"
++#include <mutex>
+ #include "algorithm"
+ #include "backtrace_local.h"
+ #include "errors.h"
+--- a/foundation/communication/ipc/ipc/native/src/core/framework/source/iremote_broker.cpp
++++ b/foundation/communication/ipc/ipc/native/src/core/framework/source/iremote_broker.cpp
+@@ -19,7 +19,7 @@
+ #include <set>
+ #include <utility>
+ 
+-#include "__mutex_base"
++#include <mutex>
+ #include "functional"
+ #include "hilog/log_c.h"
+ #include "hilog/log_cpp.h"
+--- a/foundation/communication/ipc/ipc/native/src/core/invoker/source/binder_connector.cpp
++++ b/foundation/communication/ipc/ipc/native/src/core/invoker/source/binder_connector.cpp
+@@ -23,7 +23,7 @@
+ #include <sys/mman.h>
+ #include <cstdio>
+ 
+-#include "__mutex_base"
++#include <mutex>
+ #include "cerrno"
+ #include "hilog/log_c.h"
+ #include "hilog/log_cpp.h"
+--- a/foundation/communication/ipc/ipc/native/src/core/invoker/source/invoker_factory.cpp
++++ b/foundation/communication/ipc/ipc/native/src/core/invoker/source/invoker_factory.cpp
+@@ -18,7 +18,7 @@
+ #include <memory>
+ #include <utility>
+ 
+-#include "__mutex_base"
++#include <mutex>
+ #include "functional"
+ #include "iremote_invoker.h"
+ #include "unordered_map"

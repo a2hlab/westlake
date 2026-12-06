@@ -1,0 +1,9 @@
+# oh_adapter override (R-039): OH provides no such service and this product
+# ships no matching module jar on its boot classpath.  With the flag false,
+# frameworks/base/core/java/Android.bp compiles the upstream no-op
+# AnomalyDetectorFrameworkInitializer (android/os/profiling/anomaly/mock, anomaly_detector_framework_mock_init)
+# into framework.jar, so SystemServiceRegistry's unconditional call links.
+name: "RELEASE_ANOMALY_DETECTOR"
+value {
+  bool_value: false
+}

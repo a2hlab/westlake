@@ -1,0 +1,22 @@
+--- a/foundation/multimedia/audio_framework/services/audio_service/client/src/renderer_in_client.cpp
++++ b/foundation/multimedia/audio_framework/services/audio_service/client/src/renderer_in_client.cpp
+@@ -30,7 +30,7 @@
+ #include "iservice_registry.h"
+ #include "system_ability_definition.h"
+ #include "securec.h"
+-#include "hisysevent.h"
++// oh-kit(audio_renderer): hisysevent.h dropped (no call site in this TU)
+ 
+ #include "audio_errors.h"
+ #include "audio_policy_manager.h"
+--- a/foundation/multimedia/audio_framework/services/audio_service/client/src/renderer_in_client_public.cpp
++++ b/foundation/multimedia/audio_framework/services/audio_service/client/src/renderer_in_client_public.cpp
+@@ -25,7 +25,7 @@
+ #include <sstream>
+ 
+ #include "securec.h"
+-#include "hisysevent.h"
++// oh-kit(audio_renderer): hisysevent.h dropped (no call site in this TU)
+ 
+ #include "audio_errors.h"
+ #include "audio_policy_manager.h"

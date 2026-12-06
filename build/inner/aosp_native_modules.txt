@@ -1,0 +1,390 @@
+# aosp_native_modules.txt — BCP 模块登记表（单一事实源）
+# ============================================================================
+# 本文件回答一个问题：某个 mainline 模块，当前是【真实 AOSP 实现】还是【桩】。
+#
+# 位置：build/inner/ —— 它是被 inner/aosp_fwk/compile_apex_module.sh 消费的支持数据，
+# 与消费它的脚本同级。（CLAUDE.md build/ 准入清单：只放活跃脚本 + 被脚本引用
+# 的支持数据 + README.txt。）
+#
+# 背景：项目铁律是 Java 层零 stub（CLAUDE.md No-Stub Discipline、memory
+# feedback_java_full_cpp_stub_only）。framework/mainline-stubs/ 那棵桩树是待
+# 清除的历史违规，按模块逐个迁移到真实 AOSP 源码。迁移完成的模块登记为
+# real，其 stub .java 必须从桩树删除 —— 一个类只能是 real 或 stub，不能两者
+# 都是（native XOR stub）。
+#
+# 为什么需要这张表：此前 real 清单硬编码在 compile_apex_module.sh 的
+# APEX_MODULES 数组里，而 compile_apex_stubs.sh / build_aosp_fwk.sh 的注释却
+# 声称清单在 aosp_native_modules.txt —— 该文件当时并不存在，是悬空引用，
+# 且形成双事实源。2026-07-31 建立本表接管，数组改为读取本文件。
+#
+# ⚠ 本表表达【意图】，不表达【事实】。真正的 XOR 违规由
+# build/inner/aosp_fwk/check_bcp_stub_xor.sh 在构建期比对 jar 实际类名集合判定 ——
+# 手工清单必然漂移，产物内容不会。两者配合：本表说"计划迁哪些"，检查说
+# "谁真的重复了"。
+#
+# 语法（与原 APEX_MODULES 数组完全一致，无损接管）：
+#   <module>              -> Soong impl target 默认为 <module>.impl
+#   <module>:<impl>       -> 显式指定 impl target
+# 空行与 # 开头的行忽略；行尾 # 注释同样忽略。
+# ============================================================================
+
+# ---- status: real（已迁移到真实 AOSP 实现，其 stub 必须已从桩树删除）----
+
+framework-mediaprovider   # java_sdk_library — android.provider.MediaStore（gallery 等）
+
+conscrypt:conscrypt       # plain java_library — JCA providers；缺它则
+                          # java.security.Security 注册不到任何 provider，
+                          # SecureRandom 抛 "No SecureRandom implementation!"
+                          # （security.properties 把 conscrypt 列为 provider.1/4）。
+                          # 与 cross_compile_crypto_stack.sh 产出的
+                          # libjavacrypto.so 配套。
+
+framework-connectivity-t  # java_sdk_library — 同一 com.android.tethering APEX 的
+                          # Android-T 半边。它拥有 NetworkStateSnapshot，而
+                          # IConnectivityManager.getAllNetworkStateSnapshots()
+                          # 引用该类，故 ConnectivityManagerAdapter 没有它就无法
+                          # 实现该接口、接口运行期也无法通过验证。AOSP 本身也是
+                          # 两个 jar 都上 BCP。
+
+framework-connectivity    # java_sdk_library — android.net.ConnectivityManager。
+                          # 迁移动因即本表存在的理由：桩只定义了外层类、没有嵌套的
+                          # NetworkCallback，任何 App 继承它都解析失败
+                          # （今日头条 TTNet FlowMonitorUtil.<clinit> ->
+                          # NoClassDefFoundError -> FATAL）。mainline 模块禁止
+                          # Java 层桩，故迁真实源码。
+
+framework-graphics         # android.graphics.ColorMatrix —— 真源在 frameworks/base/libs/
+                          # hwui/apex/java/android/graphics/ColorMatrix.java，模块定义在
+                          # libs/hwui/Android.bp:185。该模块【只含这一个类】
+                          # （permitted_packages: ["android.graphics"] 声明的是允许包名，
+                          # 不是内容），framework.jar 只【引用】不定义它，故引入零重复。
+                          # 桩版仅有无参构造器，App 调 ColorMatrix.set(float[]) 即
+                          # NoSuchMethodError（实测今日头条 LayoutInflater 解析开屏页
+                          # 布局时崩，2026-08-11）。
+                          # 【无需 patch】：上游自带 unsafe_ignore_missing_latest_api，
+                          # 且未声明 apex_available（Soong 默认即 platform）——实测
+                          # m framework-graphics.impl 直接构建通过。
+
+framework-sdkextensions   # android.os.ext.SdkExtensions（com.android.sdkext APEX，
+                          # packages/modules/SdkExtensions/java/android/os/ext/
+                          # Android.bp:32）。此前【完全缺失】——不是被桩遮蔽，是
+                          # 从未构建过。androidx.core.os.BuildCompat.<clinit> 直接
+                          # 读它，于是【任何使用 androidx 的 App】都会在
+                          # Activity.onCreate 阶段崩：
+                          #   NoClassDefFoundError: Failed resolution of:
+                          #     Landroid/os/ext/SdkExtensions;
+                          #     at androidx.core.os.BuildCompat.<clinit>
+                          #     at androidx.activity.ComponentActivity.onCreate
+                          # 2026-08-11 实测于今日头条 ArticleMainActivity.onCreate。
+                          # BCP 位置取 framework-mediaprovider 之后、framework 之前
+                          # ——与 AOSP 自身 BOOTCLASSPATH 排序一致。
+
+framework-bluetooth       # java_sdk_library — android.bluetooth.*（com.android.btservices
+                          # APEX，packages/modules/Bluetooth/framework/Android.bp:55）。
+                          # 引入动因：BluetoothAdapter 在任何 BCP jar 中均无定义，
+                          # 头条 bdlocation 冷启动上报 getbluetoothSwitch 引用它 →
+                          # 后台线程未捕获 NoClassDefFoundError → 启动 40-60s 必崩
+                          # （2026-08-18 两次实录）。jar 走 Route B 尾部进 BCP 第 15 位
+                          # （AddExtraBootDexFiles，boot image 14 段前缀零重烘）。
+                          # 终态（2026-08-18 当天从"桩留 + 豁免"升级）：stub 已从桩树
+                          # 删除（keep-stub 豁免被实测击穿——真源
+                          # createAdapter 调桩没有的 getBluetoothServiceManager()
+                          # → NoSuchMethodError，见 [keep-stub] 组 4 记事）。真
+                          # initializer 接管：ActivityThread:8208 注入 manager →
+                          # createAdapter 走 service-null 分支②返回 null adapter
+                          # （BluetoothAdapter.java:1040-1056，AOSP 公开契约）。
+                          # 设计：doc/design/sub-service/bluetooth_adapter_design_v3.html
+
+# ---- AOSP 17 新移出 framework.jar 的模块（R-039，2026-11-04 用户批准）----
+# 依据：ECS 只读核对（~/tmp/bcp_gap_20261104.txt）——16 段 BCP 引用了 63 个任何 jar
+# 都不定义的类。保留 release 开关，收取 APEX 变体的 encoded jar；没有 APEX 变体的两个
+# 平台模块收普通 dex（同 framework-graphics）。全部走 Route B 尾部，不进 boot image。
+framework-location        # 平台 boot jar（default_art_config.mk PRODUCT_BOOT_JARS，无开关）：
+                          # android.location.LocationManager / ILocationManager，framework 与
+                          # connectivity(-t) 均引用。无 encoded 变体，收普通 dex
+framework-ondeviceintelligence-platform
+                          # RELEASE_ONDEVICE_INTELLIGENCE_MODULE 为 false 时的平台 boot jar：
+                          # SystemServiceRegistry.<clinit> 无条件调
+                          # OnDeviceIntelligenceFrameworkInitializer。无 encoded 变体
+framework-configinfrastructure
+                          # com.android.configinfrastructure：android.os.flagging.AconfigPackage
+                          # （framework / conscrypt / bluetooth / connectivity 均引用，aconfig
+                          # 新存储读取）与 ConfigInfrastructureFrameworkInitializer
+framework-conscrypt-nsc   # com.android.conscrypt（RELEASE_CONSCRYPT_NSC=true）：
+                          # ActivityThread.handleBindApplication 无条件调
+                          # NetworkSecurityConfigProvider.install；NetworkSecurityPolicy
+framework-nfc             # com.android.nfcservices：SystemServiceRegistry.<clinit> 无条件调
+                          # NfcFrameworkInitializer；android.nfc.NdefMessage / NdefRecord
+framework-profiling       # com.android.profiling：SystemServiceRegistry.<clinit> 无条件调
+                          # ProfilingFrameworkInitializer（无上游 mock）
+framework-telecom         # com.android.telephonycore（RELEASE_TELECOM_MAINLINE_MODULE=true）：
+                          # android.telecom.*（TelecomManager、PhoneAccountHandle 等，adapter
+                          # 亦引用，R-033 的 BCP 缺口）
+framework-telephony       # com.android.telephonycore（RELEASE_TELEPHONY_MODULE=true）：
+                          # TelephonyServicesInitializer
+framework-connectivity-b  # com.android.tethering：SystemServiceRegistry.<clinit> 无条件调
+                          # ConnectivityFrameworkInitializerBaklava；VcnTransportInfo
+framework-tethering       # com.android.tethering：android.net.TetheringManager 及回调
+                          # （framework-connectivity / framework-bluetooth 引用）
+framework-webapp          # com.android.webapp：aconfig enable_web_app_service_v2 在 cp2a 为
+                          # READ_ONLY ENABLED，SystemServiceRegistry.<clinit> 必调
+                          # WebAppFrameworkInitializer。不能关 RELEASE_WEBAPP_MODULE：
+                          # prebuilts/module_sdk/WebApp 依赖被该开关禁用的 framework-webapp.impl，
+                          # Soong 分析阶段即报错（R-039 实测）
+framework-permission-s    # com.android.permission：aconfig enhanced_confirmation_mode_apis_enabled
+                          # 在本 release 为 READ_ONLY ENABLED，SystemServiceRegistry.<clinit>
+                          # 调 android.app.ecm.EnhancedConfirmationFrameworkInitializer。缺它时
+                          # <clinit> 失败 → ActivityManagerAdapter 构造失败 → 每个 App 在
+                          # ActivityThread.attach NPE（2026-11-10 ART probe [ART_NCDFE] 实测）。
+                          # 11-04 审计已列出此类，R-039 漏收。Route B 尾部，不进 boot image。
+framework-sdksandbox      # com.android.adservices（BCP 片段 framework-adservices + framework-sdksandbox）：
+                          # ActivityThread.performLaunchActivity 无条件调
+                          # SdkSandboxActivityAuthority.isSdkSandboxActivityIntent。缺它时每个 App
+                          # 在启动首个 Activity 时 NoClassDefFoundError（2026-11-10 ART probe
+                          # [ART_NCDFE] 实测）。OH 无 SDK Sandbox：PackageManagerAdapter.
+                          # getSdkSandboxPackageName 返回 null = 无 sandbox，普通 intent 判 false。
+                          # framework-adservices 暂不收，出现实际引用再加。Route B 尾部，不进 boot image。
+framework-wifi            # 2026-11-18（fix/wifi-a1，R-ADP-074 A-1，Copilot 决定方案 A）：com.android.wifi APEX 的
+                          # encoded jar（com.android.wifi-bootclasspath-fragment，android_common_com.android.wifi）。
+                          # 此前 android.net.wifi 只有 8 个 stand-in 空类、WifiFrameworkInitializer 为空操作：
+                          # getSystemService(WIFI_SERVICE) 为 null、WifiManager 调方法即 NoSuchMethodError、
+                          # WifiManager$WifiLock 缺类（12 款应用，doc/design/sub-service/wifi_adapter_design_v3.html 第 2 章）。
+                          # 桩已从桩树删除（下方 [stand-in] 段同时删 8 行）。离线 BCP 扫描：引用类型 / 方法 / 字段缺失 0，
+                          # 遮蔽 0（evidence/adapter-service-gaps/wifi-a1-bcp-scan）。Route B 尾部，不进 boot image；
+                          # 但桩 jar 在 image 前缀，image 须整组重做（同 ext）。BCP 位置见 zygote-x kBootClasspath。
+ext:ext                   # 2026-11-17（fix/stubs-ext，R-ADP-043）：AOSP 平台 boot jar "ext"（frameworks/base/
+                          # Android.bp，static_libs = libphonenumber-platform + tagsoup + rappor，
+                          # --core-library）。普通 java_library，没有 .impl，也没有 APEX 变体，收普通 dex。
+                          # 此前这三个库只有 mainline-stubs 里的空类顶替：Html.fromHtml →
+                          # tagsoup Parser.setProperty NoSuchMethodError（Patreon 实测），
+                          # PhoneNumberUtils → libphonenumber 同类问题。顶替类已从桩树删除（14 个类）。
+                          # Route B 尾部，不进 boot image；但 stubs jar 在 image 前缀，image 须整组重做。
+                          # 已知 hiddenAPI 偏差（PR #31 复核 F1）：收的是 dex/ 阶段产物，无 HiddenapiClassData；
+                          # AOSP 平台那份编码版在 android_common/hiddenapi/ext.jar。与 framework.jar 同类，
+                          # 见 aosp_framework_adapter_design_v3 已知偏离表。
+
+# ---- status: stub（尚未迁移，仍由 adapter-mainline-stubs.jar 提供）----
+#
+# 未迁移模块【不在本表列出】—— 它们的事实来源是桩树本身
+# （src/framework/mainline-stubs/java/**）。在此处再列一遍会立刻形成第二个
+# 事实源，正是本表要消灭的东西。判定某类是否仍为桩：它出现在
+# adapter-mainline-stubs.jar 里，且不出现在任何 real jar 里。
+
+
+# ============================================================================
+# [keep-stub] 有效 stub —— 明知与 framework.jar 重复，仍必须保留
+# ============================================================================
+# 本段是 build/inner/aosp_fwk/check_bcp_stub_xor.sh 的豁免清单【唯一事实源】，脚本直接
+# 解析这里，不再另存一份（两处维护必然漂移）。格式：
+#     <shadowing_jar> <shadowed_jar> <fully.qualified.ClassName>
+#
+# 为什么这些是【有效 stub】而不是漏删：
+#
+# 这 6 个 *FrameworkInitializer 在 AOSP 里住在 mainline APEX 模块中。OH 一个
+# 都不带。若这些类在 BCP 上完全缺失，SystemServiceRegistry.<clinit> 与
+# ActivityThread.initializeMainlineModules() 的调用点会直接
+# NoClassDefFoundError —— 【每个 App 都起不来】。这些 no-op 桩正是让那些调用点
+# 能链接、系统能启动的东西，是承重件，不是装饰。
+#
+# 后来我们的 framework.jar 长出了同名类的真实现（本项目是整体式非 APEX 的
+# AOSP 构建），于是形成重复：桩在 BCP 第 8 位、framework.jar 在第 12 位，
+# 【桩胜出，真实现被丢弃】。2026-07-31 实测方法数对比（桩 / 真）：
+#     TelephonyFrameworkInitializer        3 / 12
+#     NfcFrameworkInitializer              3 / 5
+#     MediaFrameworkPlatformInitializer    3 / 5
+#     DeviceConfigInitializer              2 / 4
+#     BlobStoreManagerFrameworkInitializer 3 / 3
+#     RollbackManagerFrameworkInitializer  3 / 3
+#
+# 2026-07-31 曾决策【保留桩】，理由是"真实现的 registerServiceWrappers() 会去取
+# TelephonyServiceManager 等 OH 侧根本不存在的系统服务，放开可能把功能缺失变成
+# 启动崩溃"。该理由于 2026-08-11 按上面的复查条件 (a) 逐类读源码核实，
+# 【全部不成立】，6 个桩已随之退役：
+#   - registerServiceWrappers() 全部走 SystemServiceRegistry.registerContextAware-
+#     Service(name, class, lambda)，只登记一个 CachedServiceFetcher；真正的
+#     ServiceManager.getServiceOrThrow() 在 createService 里【惰性】执行
+#     （SystemServiceRegistry.java:1857-1873）。注册本身不碰任何服务。
+#   - 其底层 registerService() 就是三个 Map.put，【无重复检查、不抛异常】
+#     （SystemServiceRegistry.java:1684-1689）。
+#   - 6 个类均【无静态块】、【不直接取服务】；getXxxServiceManager() 是纯字段
+#     读取（例：TelephonyFrameworkInitializer.java:110-112 `return sTelephony-
+#     ServiceManager;`）；仅有的 throw 是 setter 的误用防护（"called twice!" /
+#     "must not be null"），正常注册路径不触发。
+#   - OH 若确实没有对应服务，后果是 App 调 getSystemService() 时
+#     ServiceNotFoundException 被捕获、返回 null——与 AOSP 设备本就缺该服务时
+#     行为一致。而保留 no-op 桩反而更差：它让这些服务【永久不可用】。
+#
+# 触发退役的现象：今日头条在 listener_thread 抛
+#   java.lang.NoSuchMethodError: No static method getTelephonyServiceManager()
+#     Landroid/os/TelephonyServiceManager;
+# → 未捕获 → 进程死亡。该方法只存在于真实现（桩 3 方法 / 真 12 方法，见上表）。
+#
+# 教训：本段与组 2 是同一个错误的两次发作——"真实现可能不能用"的担心没有经过
+# 源码核实就写成了保留决策，而两次的真因都是别的（组 2 是缺一个从未构建的 .so，
+# 本组是根本不存在的风险）。保留桩不是中立选择：它把 AOSP 真能力永久关掉。
+
+# --- 组 2：与 framework-connectivity-t.jar 重复（桩在第 8 位、真实现在第 10 位 → 桩胜出）---
+#
+# 现状：本组只剩 2 条豁免，都是 *FrameworkInitializer。8 个数据类的桩已于
+# 2026-08-11 退役（源文件一并删除），真实现生效。
+#
+# 数据类为何能退役：它们的真实现在 <clinit> 里
+# System.loadLibrary("framework-connectivity-tiramisu-jni")，而该库此前从未被
+# 构建过——同族的 libframework-connectivity-jni 早在 GROUP_NDK 里，唯独 -t 那
+# 半边漏了。桩排在 BCP 第 8 位遮住这些类，于是"库缺失"这件事从来没有机会暴露。
+# 2026-08-11 补入 build/build_aosp_lib.sh 的 GROUP_NDK 并部署，实证：
+#   - libframework-connectivity-tiramisu-jni.so 5,544 B，ELF32/ARM，三方 md5 一致
+#   - 导出 JNI_OnLoad 与 android::register_android_net_TrafficStats
+#   - 全部 UND 由设备现有库满足（android_tag_socket_with_uid@@LIBANDROID /
+#     android_untag_socket@@LIBANDROID 由 libandroid.so 提供，
+#     AFileDescriptor_getFd 由 libnativehelper.so 提供；两库设备与 ECS md5 相同）
+# 触发退役的现象：今日头条在 TeaThread 上抛
+#   java.lang.NoSuchMethodError: No static method getThreadStatsTag()I
+#     in class Landroid/net/TrafficStats;
+# → 未捕获 → Process.killProcess。getThreadStatsTag 只存在于真实现，桩没有它。
+#
+# 2026-07-31 曾删过这 18 个桩并失败（TrafficStats <clinit> UnsatisfiedLinkError
+# → System.exit(1)）。那次发生在方向一/musl 期，且真因就是上面这个缺失的 .so，
+# 不是"真实现不能用"。教训仍然成立并已升级为通用规则：
+#   桩排在真实现之前时，删除即行为变更；删除前必须实测真实现的 native/服务依赖
+#   在设备上是否满足——"签名级覆盖"只证明静态可链接，不证明类能初始化。
+#
+# 两个 *FrameworkInitializer 也一并退役（2026-08-11）。曾以"真实现会去取 OH 未必
+# 提供的系统服务，放开可能把功能缺失变成启动崩溃"为由保留，该理由经源码核实
+# 【不成立】：
+#   - ConnectivityFrameworkInitializerTiramisu.registerServiceWrappers() 全部走
+#     SystemServiceRegistry.registerContextAwareService(name, class, lambda)
+#     （framework-t/src/android/net/ConnectivityFrameworkInitializerTiramisu.java）；
+#   - registerContextAwareService 只登记一个 CachedServiceFetcher，真正的
+#     ServiceManager.getServiceOrThrow(serviceName) 在 createService 里【惰性】执行
+#     （SystemServiceRegistry.java:1857-1873）；
+#   - 其底层 registerService() 就是三个 Map.put，【无重复检查、不抛异常】
+#     （SystemServiceRegistry.java:1684-1689）。
+# 所以"注册服务包装器"本身不碰任何服务，不构成启动风险。OH 若确实没有该服务，
+# 后果是 App 调 getSystemService() 时 ServiceNotFoundException 被捕获、返回 null
+# ——与 AOSP 设备本就缺该服务时的行为一致。而保留 no-op 桩反而更差：它让这些
+# 服务【永久不可用】，哪怕 OH 其实提供得了。
+#
+# 组 1（framework.jar 侧那 6 个 *FrameworkInitializer）当时按"方法体尚未逐个读过"
+# 暂缓套用本结论；2026-08-11 已逐个读完并同样退役，见上方 [keep-stub] 段首。
+
+# --- 组 3：与 conscrypt.jar 重复（conscrypt 在第 7 位、桩在第 8 位 → conscrypt 胜出）---
+#
+# 这 9 个的位次关系与组 2 相反：真实现排在桩之前，所以桩本就不生效，理论上删除
+# 无行为变更。但组 2 的教训正是"我按 BCP 位次做的推断被实测推翻"，因此不再用同
+# 一套推断给它们定性 —— 按有效 stub 登记，保留现状。
+# 若日后要清理，必须先实测（删除后跑 HelloWorld + 目标 App 验证），不能只靠位次
+# 推理。
+keep-stub conscrypt.jar adapter-mainline-stubs.jar com.android.org.conscrypt.CertPinManager
+keep-stub conscrypt.jar adapter-mainline-stubs.jar com.android.org.conscrypt.ClientSessionContext
+keep-stub conscrypt.jar adapter-mainline-stubs.jar com.android.org.conscrypt.ConscryptCertStore
+keep-stub conscrypt.jar adapter-mainline-stubs.jar com.android.org.conscrypt.FileClientSessionCache
+keep-stub conscrypt.jar adapter-mainline-stubs.jar com.android.org.conscrypt.OpenSSLSocketImpl
+keep-stub conscrypt.jar adapter-mainline-stubs.jar com.android.org.conscrypt.SSLClientSessionCache
+keep-stub conscrypt.jar adapter-mainline-stubs.jar com.android.org.conscrypt.TrustedCertificateIndex
+keep-stub conscrypt.jar adapter-mainline-stubs.jar com.android.org.conscrypt.TrustedCertificateStore
+keep-stub conscrypt.jar adapter-mainline-stubs.jar com.android.org.conscrypt.TrustManagerImpl
+
+# --- 组 4：（已清空 2026-08-18）framework-bluetooth 的桩已删除 ---
+#
+# 第一版（桩留 + 豁免）当天即被实测击穿：真源 BluetoothAdapter.createAdapter
+# (BluetoothAdapter.java:1042) 调 BluetoothFrameworkInitializer.
+# getBluetoothServiceManager()，桩（BCP #8 胜出）只有 3 个 setter/register、
+# 没有该 getter → NoSuchMethodError → 头条 bdlocation 线程未捕获死亡——
+# 组 1/组 2 的教训（遮蔽桩引发 NoSuchMethodError）第三次发作，且这次是
+# 【设计阶段已预告的风险】（bluetooth_adapter_design_v3.html）。
+# 终态：桩树 java/android/bluetooth/ 整目录删除（5 类 + le/ 3 类），真源
+# framework-bluetooth.jar（BCP #15 尾部）全面接管，真 initializer 无静态块、
+# 不碰服务（同组 1 的安全判据）；stub jar 变更随批重烘 boot image。
+
+# ============================================================================
+# [stand-in] 顶替类 —— 桩树里有、整个 BCP 没有任何真实定义的类（2026-11-17，fix/stubs-ext）
+# ============================================================================
+# 每行 `stand-in <类>` 是一条【已复核的已知缺口】：应用调到这些类时拿到的是
+# scan_bcp_class_gap.py 生成的空类（只有空构造函数），调方法即
+# NoSuchMethodError。ext 三件（tagsoup / libphonenumber / rappor）就是这样
+# 无声地顶替了真实库，直到 Patreon 的 Html.fromHtml 崩溃才暴露。
+# check_bcp_stub_xor.sh 每次构建都列出全部顶替类，且：
+#   - 桩树新增一个未在此登记的顶替类 → FAIL（不再允许无声顶替）；
+#   - 登记了但已不再是顶替类（真实库已上 BCP 或桩已删）→ WARN，删掉该行。
+# 迁移方式同上：真实模块进 BCP、删桩、删本段对应行。本段不是"桩树有哪些类"
+# 的事实源（那是桩树本身），只记"这些顶替已知、已复核、待后续轮次处理"。
+# 初始 84 条来自 main 14789a54 的 out/ 产物按 kBootClasspath 顺序的 dexdump
+# 扫描（BCP stub scan），
+# ext 的 14 条已随 fix/stubs-ext 删除。
+stand-in android.adservices.AdServicesFrameworkInitializer
+stand-in android.app.appsearch.AppSearchManagerFrameworkInitializer
+stand-in android.app.appsearch.AppSearchSchema
+stand-in android.app.appsearch.AppSearchSchema$BooleanPropertyConfig
+stand-in android.app.appsearch.AppSearchSchema$BooleanPropertyConfig$Builder
+stand-in android.app.appsearch.AppSearchSchema$Builder
+stand-in android.app.appsearch.AppSearchSchema$BytesPropertyConfig
+stand-in android.app.appsearch.AppSearchSchema$BytesPropertyConfig$Builder
+stand-in android.app.appsearch.AppSearchSchema$DocumentPropertyConfig
+stand-in android.app.appsearch.AppSearchSchema$DocumentPropertyConfig$Builder
+stand-in android.app.appsearch.AppSearchSchema$LongPropertyConfig
+stand-in android.app.appsearch.AppSearchSchema$LongPropertyConfig$Builder
+stand-in android.app.appsearch.AppSearchSchema$PropertyConfig
+stand-in android.app.appsearch.AppSearchSchema$StringPropertyConfig
+stand-in android.app.appsearch.AppSearchSchema$StringPropertyConfig$Builder
+stand-in android.app.appsearch.GenericDocument
+stand-in android.app.appsearch.GenericDocument$Builder
+stand-in android.devicelock.DeviceLockFrameworkInitializer
+stand-in android.health.connect.HealthConnectManager
+stand-in android.health.connect.HealthServicesInitializer
+stand-in android.media.ApplicationMediaCapabilities
+stand-in android.media.ApplicationMediaCapabilities$Builder
+stand-in android.media.MediaCommunicationManager
+stand-in android.media.MediaFrameworkInitializer
+stand-in android.media.Session2Token
+stand-in android.net.eap.EapSessionConfig
+stand-in android.net.eap.EapSessionConfig$Builder
+stand-in android.net.eap.EapSessionConfig$EapAkaConfig
+stand-in android.net.eap.EapSessionConfig$EapAkaPrimeConfig
+stand-in android.net.eap.EapSessionConfig$EapMethodConfig
+stand-in android.net.eap.EapSessionConfig$EapMsChapV2Config
+stand-in android.net.eap.EapSessionConfig$EapSimConfig
+stand-in android.net.eap.EapSessionConfig$EapTtlsConfig
+stand-in android.net.eap.EapSessionConfig$EapUiccConfig
+stand-in android.net.ipsec.ike.ChildSaProposal
+stand-in android.net.ipsec.ike.ChildSaProposal$Builder
+stand-in android.net.ipsec.ike.IkeDerAsn1DnIdentification
+stand-in android.net.ipsec.ike.IkeFqdnIdentification
+stand-in android.net.ipsec.ike.IkeIdentification
+stand-in android.net.ipsec.ike.IkeIpv4AddrIdentification
+stand-in android.net.ipsec.ike.IkeIpv6AddrIdentification
+stand-in android.net.ipsec.ike.IkeKeyIdIdentification
+stand-in android.net.ipsec.ike.IkeRfc822AddrIdentification
+stand-in android.net.ipsec.ike.IkeSaProposal
+stand-in android.net.ipsec.ike.IkeSaProposal$Builder
+stand-in android.net.ipsec.ike.IkeSessionParams
+stand-in android.net.ipsec.ike.IkeSessionParams$Builder
+stand-in android.net.ipsec.ike.IkeSessionParams$ConfigRequestIpv4PcscfServer
+stand-in android.net.ipsec.ike.IkeSessionParams$ConfigRequestIpv6PcscfServer
+stand-in android.net.ipsec.ike.IkeSessionParams$IkeAuthConfig
+stand-in android.net.ipsec.ike.IkeSessionParams$IkeAuthDigitalSignLocalConfig
+stand-in android.net.ipsec.ike.IkeSessionParams$IkeAuthDigitalSignRemoteConfig
+stand-in android.net.ipsec.ike.IkeSessionParams$IkeAuthEapConfig
+stand-in android.net.ipsec.ike.IkeSessionParams$IkeAuthPskConfig
+stand-in android.net.ipsec.ike.IkeSessionParams$IkeConfigRequest
+stand-in android.net.ipsec.ike.IkeTrafficSelector
+stand-in android.net.ipsec.ike.IkeTunnelConnectionParams
+stand-in android.net.ipsec.ike.SaProposal
+stand-in android.net.ipsec.ike.TunnelModeChildSessionParams
+stand-in android.net.ipsec.ike.TunnelModeChildSessionParams$Builder
+stand-in android.net.ipsec.ike.TunnelModeChildSessionParams$ConfigRequestIpv4Address
+stand-in android.net.ipsec.ike.TunnelModeChildSessionParams$ConfigRequestIpv4DhcpServer
+stand-in android.net.ipsec.ike.TunnelModeChildSessionParams$ConfigRequestIpv4DnsServer
+stand-in android.net.ipsec.ike.TunnelModeChildSessionParams$ConfigRequestIpv4Netmask
+stand-in android.net.ipsec.ike.TunnelModeChildSessionParams$ConfigRequestIpv6Address
+stand-in android.net.ipsec.ike.TunnelModeChildSessionParams$ConfigRequestIpv6DnsServer
+stand-in android.net.ipsec.ike.TunnelModeChildSessionParams$TunnelModeChildConfigRequest
+stand-in android.net.ipsec.ike.ike3gpp.Ike3gppExtension
+stand-in android.ondevicepersonalization.OnDevicePersonalizationFrameworkInitializer
+stand-in android.os.StatsFrameworkInitializer
+stand-in android.scheduling.SchedulingFrameworkInitializer
+stand-in android.system.virtualmachine.VirtualizationFrameworkInitializer
+stand-in android.util.StatsEvent
+stand-in android.util.StatsEvent$Builder
+stand-in android.util.StatsLog
+stand-in android.uwb.UwbFrameworkInitializer

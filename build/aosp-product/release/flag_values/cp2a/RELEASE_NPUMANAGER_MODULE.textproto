@@ -1,0 +1,9 @@
+# oh_adapter override (R-039): OH provides no such service and this product
+# ships no matching module jar on its boot classpath.  With the flag false,
+# frameworks/base/core/java/Android.bp compiles the upstream no-op
+# NpuManagerFrameworkInitializer (android/npumanager/mock, npumanager_framework_mock_init)
+# into framework.jar, so SystemServiceRegistry's unconditional call links.
+name: "RELEASE_NPUMANAGER_MODULE"
+value {
+  bool_value: false
+}

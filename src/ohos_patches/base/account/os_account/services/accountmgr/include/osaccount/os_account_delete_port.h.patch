@@ -1,0 +1,74 @@
+--- /dev/null
++++ b/base/account/os_account/services/accountmgr/include/osaccount/os_account_delete_port.h
+@@ -0,0 +1,71 @@
++/*
++ * Copyright (c) 2026 Huawei Device Co., Ltd.
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#ifndef OS_ACCOUNT_DELETE_PORT_H
++#define OS_ACCOUNT_DELETE_PORT_H
++
++#include "account_delete_coordinator.h"
++#include "os_account_control_file_manager.h"
++
++namespace OHOS::AccountSA::AccountDelete {
++struct AccountData {
++    OsAccountInfo info;
++    DomainAccountInfo domain;
++    bool repair = false;
++    bool pendingDomain = false;
++};
++
++// Authorities absent from the stock APIs stay Unknown. In particular, a
++// domain-plugin callback or an accepted Storage/AMS call is not a readback.
++class ServiceProofs {
++public:
++    virtual ~ServiceProofs() = default;
++    virtual Proof Inspect(const Transaction &, Step) { return Proof::Unknown; }
++    virtual bool UnbindReceipt(const Transaction &) { return false; }
++    virtual void Publish(const Transaction &) {}
++};
++
++class OsAccountDeletePort final : public AccountPort {
++public:
++    using ApplyService = std::function<void(const Transaction &, Step, OsAccountInfo &)>;
++    OsAccountDeletePort(OsAccountControlFileManager &files, ServiceProofs &services,
++        ApplyService applyService, std::string root = Constants::USER_INFO_BASE);
++    Observation Observe(int32_t user) override;
++    bool Revalidate(const Transaction &tx, Step step, bool intended) override;
++    Proof Inspect(const Transaction &tx, Step step) override;
++    void Apply(const Transaction &tx, Step step) override;
++    void Unbind(const Transaction &tx, std::function<void(bool)> callback) override;
++    bool UnbindReceipt(const Transaction &tx) override;
++    void Publish(const Transaction &tx) override;
++
++    Presence Read(int32_t user, AccountData &data);
++    bool ReadInventory(std::vector<int32_t> &users, int64_t &nextSerial);
++    ErrCode FindDomain(const DomainAccountInfo &domain, int32_t &user);
++
++private:
++    Presence ReadRecord(int32_t user, AccountData &data);
++    Proof InspectReplica(const Transaction &tx, const AccountData &data);
++    Proof InspectList(const Transaction &tx);
++    Proof InspectWatcher(const Transaction &tx);
++    OsAccountControlFileManager &files_;
++    ServiceProofs &services_;
++    ApplyService applyService_;
++    std::string root_;
++};
++
++BmsPort &GetBmsPort();
++ServiceProofs &GetServiceProofs();
++} // namespace OHOS::AccountSA::AccountDelete
++#endif // OS_ACCOUNT_DELETE_PORT_H

@@ -1,0 +1,84 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_mgr.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_mgr.h
+@@ -89,6 +89,11 @@
+     USER_CHANGE,
+ };
+ 
++#ifdef OH_ADAPTER_ANDROID
++inline constexpr char ADAPTER_GMS_GROUP[] = "com.google.uid.shared";
++inline constexpr char ADAPTER_GMS_METADATA[] = "__nanhaiplus_gms_uid_v2";
++#endif
++
+ class BundleDataMgr {
+ public:
+     using Want = OHOS::AAFwk::Want;
+@@ -158,6 +163,25 @@
+      * @return Returns true if this function is successfully called; returns false otherwise.
+      */
+     ErrCode GenerateUidAndGid(InnerBundleUserInfo &innerBundleUserInfo);
++#ifdef OH_ADAPTER_ANDROID
++    static bool IsGmsPackage(const std::string &name);
++    static bool GmsSharedUidEnabled();
++    InstallIdentityStatus ReadInstallIdentity(const std::string &name, InnerBundleInfo &info);
++    bool IsGmsUidMember(const std::string &name) const;
++    bool HasGmsUidMembers() const;
++    bool IsBundleIdAllocationAllowed() const;
++    static bool RemoveAndroidProfiles(const std::string &name, int32_t uid);
++    ErrCode ReserveGmsUid(InnerBundleUserInfo &userInfo, bool isUpdate);
++    void FinishGmsUidReservation(const std::string &name, bool committed);
++    bool CommitAdapterBundle(const InnerBundleInfo &info, bool isUpdate);
++    bool CommitGmsBundle(InnerBundleInfo &info, bool isUpdate);
++    bool GetGmsUidMembers(int32_t uid, std::vector<std::string> &names) const;
++    int32_t GetGmsSharedUid(int32_t user) const;
++    bool BeginGmsTransaction(const std::string &name, int32_t uid, const std::string &operation,
++        const std::string &generation, const std::string &previous);
++    bool RecoverPendingGmsUninstall(const std::string &name, int32_t expectedUser);
++    bool RecoverGmsTransaction(const std::string &name, int32_t expectedUser = -1);
++#endif
+     /**
+      * @brief Recycle uid and gid .
+      * @param info Indicates the InnerBundleInfo object.
+@@ -309,6 +333,10 @@
+      * @param userId Indicates the user ID.
+      * @return Returns true if the BundleInfos is successfully obtained; returns false otherwise.
+      */
++#ifdef OH_ADAPTER_ANDROID
++    ErrCode GetAccountUninstallBundleInfos(int32_t userId, std::vector<BundleInfo> &bundleInfos,
++        const AccountBundleInventory *admitted = nullptr) const;
++#endif
+     bool GetBundleInfos(int32_t flags,
+         std::vector<BundleInfo> &bundleInfos, int32_t userId = Constants::UNSPECIFIED_USERID) const;
+     /**
+@@ -1411,7 +1439,7 @@
+      * @param state Indicates the InstallState object.
+      * @return Returns true if install state is UPDATING_START or UNINSTALL_START; returns false otherwise.
+      */
+-    void DeleteBundleInfo(const std::string &bundleName, const InstallState state, const bool isKeepData = false);
++    bool DeleteBundleInfo(const std::string &bundleName, const InstallState state, const bool isKeepData = false);
+     /**
+      * @brief Implicit query abilityInfos by the given Want.
+      * @param want Indicates the information of the ability.
+@@ -1438,6 +1466,23 @@
+     ErrCode ExplicitQueryAbilityInfoV9(const Want &want, int32_t flags, int32_t userId, AbilityInfo &abilityInfo,
+         int32_t appIndex = 0) const;
+     ErrCode GenerateBundleId(const std::string &bundleName, int32_t &bundleId);
++#ifdef OH_ADAPTER_ANDROID
++    ErrCode GenerateBundleIdLocked(const std::string &bundleName, int32_t &bundleId, bool installFsConfig = true);
++    void RestoreGmsTransactions();
++    void RecoverGmsTransactionsOnStartup(std::unique_lock<std::shared_mutex> &lock);
++    bool FinalizeGmsUninstall(const std::string &name, int32_t user);
++    void SetGmsCanonicalLocked(int32_t id);
++    void RemoveGmsUidMemberLocked(const std::string &name);
++    void RestoreGmsUidMemberLocked(const InnerBundleInfo &info, const InnerBundleUserInfo &user, int32_t bundleId);
++#endif
++    struct GmsUidMember {
++        int32_t uid;
++        bool committed;
++    };
++    // Includes in-flight reservations so uninstall cannot recycle an ID in use.
++    std::map<std::string, GmsUidMember> gmsUidMembers_;
++    bool gmsUidRecordsValid_ = true;
++    bool gmsJournalReadable_ = true;
+     int32_t GetUserIdByUid(int32_t uid) const;
+     bool GetAllBundleInfos(int32_t flags, std::vector<BundleInfo> &bundleInfos) const;
+     ErrCode GetAllBundleInfosV9(int32_t flags, std::vector<BundleInfo> &bundleInfos) const;

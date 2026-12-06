@@ -1,0 +1,15 @@
+--- a/system/core/libcutils/Android.bp
++++ b/system/core/libcutils/Android.bp
+@@ -195,6 +195,12 @@
+                 "partition_utils.cpp",
+                 "qtaguid.cpp",
+                 "trace-dev.cpp",
++                // OH-Adapter direction 2: OpenHarmony parameter gate for atrace.
++                // trace-dev.inc takes its sequence number and tag mask from
++                // this file (hitrace parameter debug.hitrace.tags.enableflags),
++                // see debug_bridge_design_v2.html section 4.2.  COPY'd here by
++                // apply_bionic_runtime_patches together with oh_sys_param.h.
++                "oh_atrace_param_gate.cpp",
+                 "uevent.cpp",
+             ],
+         },

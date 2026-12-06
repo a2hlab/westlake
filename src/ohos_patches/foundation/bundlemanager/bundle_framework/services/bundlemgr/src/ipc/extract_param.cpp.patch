@@ -1,0 +1,33 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/ipc/extract_param.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/ipc/extract_param.cpp
+@@ -62,6 +62,9 @@
+     needRemoveOld = parcel.ReadBool();
+     needFakeDecompression = parcel.ReadBool();
+     isSystemApp = parcel.ReadBool();
++    // adapter project: APK_DEXOPT fields (see extract_param.h)
++    uid = parcel.ReadInt32();
++    reason = Str16ToStr8(parcel.ReadString16());
+     return true;
+ }
+ 
+@@ -75,6 +78,9 @@
+     WRITE_PARCEL_AND_RETURN_FALSE_IF_FAIL(Bool, parcel, needRemoveOld);
+     WRITE_PARCEL_AND_RETURN_FALSE_IF_FAIL(Bool, parcel, needFakeDecompression);
+     WRITE_PARCEL_AND_RETURN_FALSE_IF_FAIL(Bool, parcel, isSystemApp);
++    // adapter project: APK_DEXOPT fields (see extract_param.h)
++    WRITE_PARCEL_AND_RETURN_FALSE_IF_FAIL(Int32, parcel, uid);
++    WRITE_PARCEL_AND_RETURN_FALSE_IF_FAIL(String16, parcel, Str8ToStr16(reason));
+     return true;
+ }
+ 
+@@ -98,7 +104,9 @@
+             + ", extractFileType = " + GetExtractFileTypeStrVal(extractFileType)
+             + ", needRemoveOld = " + (needRemoveOld ? "true" : "false")
+             + ", needFakeDecompression = " + (needFakeDecompression ? "true" : "false")
+-            + ", isSystemApp = " + (isSystemApp ? "true" : "false") + "]";
++            + ", isSystemApp = " + (isSystemApp ? "true" : "false")
++            + ", uid = " + std::to_string(uid)
++            + ", reason = " + reason + "]";
+ }
+ }  // namespace AppExecFwk
+ }  // namespace OHOS

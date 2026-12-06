@@ -1,0 +1,397 @@
+diff --git a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_operator.cpp b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_operator.cpp
+index 5dc3b6a..fb4b54a 100644
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_operator.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_operator.cpp
+@@ -717,6 +717,34 @@ bool InstalldOperator::ExtractFiles(const std::string &sourcePath, const std::st
+ bool InstalldOperator::ExtractFiles(const ExtractParam &extractParam)
+ {
+     LOG_D(BMS_TAG_INSTALLD, "InstalldOperator::ExtractFiles start");
++
++    // adapter project: APK_RESOURCES_HAP
++    if (extractParam.extractFileType == ExtractFileType::APK_RESOURCES_HAP) {
++        return BuildApkResourcesHap(extractParam.srcPath, extractParam.targetPath);
++    }
++
++    // adapter project: APK_DEXOPT -- dexopt of the deployed base.apk (install,
++    // bg-dexopt, bm compile).  srcPath is that apk, targetPath its sibling
++    // oat/<isa>, cpuAbi carries the ISA name.  The result is reported as is:
++    // the install-time caller (base_bundle_installer.cpp) treats a failure as
++    // LOG_W + continue, the scheduler (AndroidDexoptScheduler) needs the truth
++    // to answer bm compile honestly.
++    if (extractParam.extractFileType == ExtractFileType::APK_DEXOPT) {
++        return DexOptApk(extractParam.srcPath, extractParam.targetPath, extractParam.cpuAbi,
++            extractParam.uid, extractParam.bundleName, extractParam.reason);
++    }
++
++    // adapter project: APK_NATIVE_LIBS -- extract lib/<abi>/*.so out of the APK
++    // into targetPath (<bundle>/android/lib/<abi>).  srcPath is the staging apk,
++    // cpuAbi the abi directory name inside it.  Mandatory, not best-effort: an
++    // APK that ships DEFLATE-compressed libs (the common case) cannot load them
++    // from inside the archive, so a miss here kills the app at its first
++    // System.loadLibrary.
++    if (extractParam.extractFileType == ExtractFileType::APK_NATIVE_LIBS) {
++        return ExtractApkNativeLibs(extractParam.srcPath, extractParam.targetPath,
++            extractParam.cpuAbi);
++    }
++
+     BundleExtractor extractor(extractParam.srcPath);
+     if (!extractor.Init()) {
+         LOG_E(BMS_TAG_INSTALLD, "extractor init failed");
+@@ -2175,6 +2203,17 @@ bool InstalldOperator::CopyFile(
+     return true;
+ }
+ 
++bool InstalldOperator::CopyApkFile(const std::string &sourcePath, const std::string &destPath)
++{
++    const int fd = open(sourcePath.c_str(), O_CLOEXEC | O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
++    if (fd < 0) {
++        return false;
++    }
++    const bool copied = BundleUtil::CopyApkFile(fd, destPath);
++    close(fd);
++    return copied;
++}
++
+ bool InstalldOperator::CopyFileFast(const std::string &sourcePath, const std::string &destPath)
+ {
+     LOG_D(BMS_TAG_INSTALLD, "begin");
+@@ -5185,6 +5224,14 @@ bool InstalldOperator::IsValidSourcePathByCopyFileScene(const std::string &sourc
+                    EndsWith(sourcePath, ServiceConstants::QUICK_FIX_FILE_SUFFIX);
+         case BundleDirScene::COPY_ABC_FILE:
+             return IsValidSourcePathByCopyVerifyFile(sourcePath);
++        // adapter project (2026-11-05): an Android .apk staged by `bm install`
++        // (BundleStreamInstallerHostImpl -> HAP_COPY_PATH/stream_install/...).
++        case BundleDirScene::ADAPTER_COPY_PAGE_APK_TO_INSTALL_PATH:
++        case BundleDirScene::ADAPTER_COPY_APK_TO_INSTALL_PATH:
++            return StartsWith(sourcePath, std::string(ServiceConstants::HAP_COPY_PATH) +
++                       ServiceConstants::PATH_SEPARATOR + ServiceConstants::STREAM_INSTALL_PATH +
++                       ServiceConstants::PATH_SEPARATOR) &&
++                   EndsWith(sourcePath, ".apk");
+         default:
+             return false;
+     }
+@@ -5197,6 +5244,15 @@ bool InstalldOperator::IsValidTargetPathByCopyFileScene(const std::string &targe
+         return false;
+     }
+     switch (scene) {
++        // adapter project (2026-11-05): the deployed Android base.apk, which lives
++        // in the bundle's android/ subdir under the code dir.
++        case BundleDirScene::ADAPTER_COPY_PAGE_APK_TO_INSTALL_PATH:
++            return targetPath == std::string(Constants::BUNDLE_CODE_DIR) +
++                "/com.google.android.googlequicksearchbox/android/base.apk";
++        case BundleDirScene::ADAPTER_COPY_APK_TO_INSTALL_PATH:
++            return StartsWith(targetPath, Constants::BUNDLE_CODE_DIR) &&
++                   IsContainsPathPart(targetPath, "/android/") &&
++                   EndsWith(targetPath, ".apk");
+         case BundleDirScene::COPY_PGO_FILE:
+             return StartsWith(targetPath, APP_EL1_PATH) && IsContainsPathPart(targetPath, ARK_PROFILE_PATH) &&
+                    EndsWith(targetPath, ServiceConstants::PGO_FILE_SUFFIX);
+@@ -5418,6 +5474,11 @@ bool InstalldOperator::IsValidPathByRemoveDirScene(
+         case BundleDirScene::REMOVE_SANDBOX_DATA_DIR:
+         case BundleDirScene::REMOVE_SANDBOX_DIR:
+             return IsValidPathByRemoveDirSceneNoBundleName(dir, scene);
++        // adapter project (2026-11-05): Android ART profile dirs removed on
++        // uninstall (dexopt design 6.3.1); only paths under /data/misc/profiles/
++        // that name this bundle.
++        case BundleDirScene::ADAPTER_REMOVE_ART_PROFILE_DIR:
++            return StartsWith(dir, "/data/misc/profiles/") && IsContainsBundleName(dir, bundleName);
+         default:
+             return false;
+     }
+@@ -5748,5 +5809,296 @@ bool InstalldOperator::IsValidPathByDeleteUninstallTmpDirs(const std::string &di
+         return false;
+     }
+ }
++// adapter project: APK_RESOURCES_HAP
++bool InstalldOperator::BuildApkResourcesHap(const std::string &apkPath,
++    const std::string &outHapPath)
++{
++    LOG_I(BMS_TAG_INSTALLD, "BuildApkResourcesHap: apk=%{public}s out=%{public}s",
++        apkPath.c_str(), outHapPath.c_str());
++    if (apkPath.empty() || outHapPath.empty()) {
++        LOG_E(BMS_TAG_INSTALLD, "BuildApkResourcesHap: empty path");
++        return false;
++    }
++    // Cache handle across calls; installd is long-lived so no dlclose.
++    static void *cached = nullptr;
++    static bool tried = false;
++    if (!tried) {
++        tried = true;
++        cached = dlopen("libapk_installer.so", RTLD_NOW | RTLD_GLOBAL);
++        if (cached == nullptr) {
++            LOG_E(BMS_TAG_INSTALLD, "BuildApkResourcesHap: dlopen libapk_installer.so failed: %{public}s",
++                dlerror());
++        }
++    }
++    if (cached == nullptr) {
++        return false;
++    }
++    using BuildFn = int (*)(const char*, const char*);
++    auto fn = reinterpret_cast<BuildFn>(dlsym(cached, "oh_adapter_build_resources_hap"));
++    if (fn == nullptr) {
++        LOG_E(BMS_TAG_INSTALLD, "BuildApkResourcesHap: symbol oh_adapter_build_resources_hap missing");
++        return false;
++    }
++    int rc = fn(apkPath.c_str(), outHapPath.c_str());
++    if (rc != 0) {
++        LOG_E(BMS_TAG_INSTALLD, "BuildApkResourcesHap: synth returned %{public}d", rc);
++        return false;
++    }
++    LOG_I(BMS_TAG_INSTALLD, "BuildApkResourcesHap: OK");
++    return true;
++}
++
++// adapter project: APK_DEXOPT
++bool InstalldOperator::DexOptApk(const std::string &apkPath,
++    const std::string &oatDir, const std::string &isa, int32_t uid,
++    const std::string &bundleName, const std::string &reason)
++{
++    LOG_I(BMS_TAG_INSTALLD, "DexOptApk: apk=%{public}s oat=%{public}s isa=%{public}s uid=%{public}d "
++        "bundle=%{public}s reason=%{public}s", apkPath.c_str(), oatDir.c_str(), isa.c_str(), uid,
++        bundleName.c_str(), reason.c_str());
++    if (apkPath.empty() || oatDir.empty() || isa.empty()) {
++        LOG_E(BMS_TAG_INSTALLD, "DexOptApk: empty arg");
++        return false;
++    }
++    // Profile directories come first and independently of the compiler: a
++    // debuggable app is not compiled (engine-side gate) but still runs the
++    // ProfileSaver, and a compiler failure must not cost the app its profile.
++    if (uid >= 0 && !bundleName.empty()) {
++        if (!PrepareAndroidProfileDirs(bundleName, uid)) {
++            LOG_E(BMS_TAG_INSTALLD, "DexOptApk: profile dirs for %{public}s not prepared", bundleName.c_str());
++        }
++    } else {
++        LOG_W(BMS_TAG_INSTALLD, "DexOptApk: no uid/bundleName -- profile dirs skipped");
++    }
++    static void *cachedDex = nullptr;
++    static bool triedDex = false;
++    if (!triedDex) {
++        triedDex = true;
++        cachedDex = dlopen("libapk_installer.so", RTLD_NOW | RTLD_GLOBAL);
++        if (cachedDex == nullptr) {
++            LOG_E(BMS_TAG_INSTALLD, "DexOptApk: dlopen libapk_installer.so failed: %{public}s",
++                dlerror());
++        }
++    }
++    if (cachedDex == nullptr) {
++        return false;
++    }
++    using DexOptFn = int (*)(const char*, const char*, const char*, int, const char*);
++    auto fn = reinterpret_cast<DexOptFn>(dlsym(cachedDex, "oh_adapter_dexopt_apk"));
++    if (fn == nullptr) {
++        LOG_E(BMS_TAG_INSTALLD, "DexOptApk: symbol oh_adapter_dexopt_apk missing");
++        return false;
++    }
++    // The oat dir must carry data_app_el1_androidoat before the compiler writes
++    // into it: a freshly created dir inherits data_app_el1_file, which OH
++    // reserves for the installer and the dex2oat domain may not write.
++    // file_contexts maps this path, but only a relabel applies it -- creation
++    // does not.  Done here rather than inside libapk_installer.so because
++    // installd already links libselinux and that library does not (the device
++    // ships no libselinux.z.so, so adding the dependency there kills the
++    // process on the first selinux call).
++    // setfilecon, not Restorecon: the device's restorecon leaves this path
++    // untouched (measured), because file_contexts carries a broader
++    // /data/app/el1/bundle/public(/.*)? rule from another component and the
++    // last match wins.  The file_contexts entry is still shipped so a later
++    // relabel keeps the right type; this call is what makes it true now.
++    // The directory must exist BEFORE the relabel: setfilecon on a missing path
++    // fails with ENOENT, and the directory libapk_installer.so then creates
++    // inherits data_app_el1_file, which the dex2oat domain may only read
++    // (2026-09-10 device measurement: 0-byte dex2oat.log plus
++    //  avc denied { write } ... tcontext=u:object_r:data_app_el1_file:s0).
++    // MkRecursiveDir is the same helper ExtractFiles uses for its own targetPath.
++    if (!IsExistDir(oatDir) && !MkRecursiveDir(oatDir, true)) {
++        LOG_E(BMS_TAG_INSTALLD, "DexOptApk: cannot create %{public}s", oatDir.c_str());
++        return false;
++    }
++#ifdef WITH_SELINUX
++    // Hard failure, not a warning: without this label the compiler cannot write
++    // a single byte, so running it would only burn CPU and leave an empty oat
++    // dir behind. The BMS caller treats ExtractFiles(APK_DEXOPT) failure as
++    // non-fatal (LOG_W + continue), so the install itself is unaffected.
++    // restorecon semantics: a no-op when the label already matches.  Without
++    // this check every dexopt after the first (bg-dexopt, bm compile) failed
++    // here with EACCES (2026-09-20 measured): setfilecon on a directory that is
++    // already data_app_el1_androidoat needs relabelfrom on that very type, and
++    // dex2oat.te grants installs only relabelto for it (relabelfrom only from
++    // data_app_el1_file, the fresh-directory case the install path exercises).
++    {
++        static const char* const kOatContext = "u:object_r:data_app_el1_androidoat:s0";
++        char* current = nullptr;
++        bool already = false;
++        if (getfilecon(oatDir.c_str(), &current) >= 0 && current != nullptr) {
++            already = (strcmp(current, kOatContext) == 0);
++            freecon(current);
++        }
++        if (!already && setfilecon(oatDir.c_str(), kOatContext) != 0) {
++            LOG_E(BMS_TAG_INSTALLD, "DexOptApk: setfilecon(%{public}s) failed: %{public}s",
++                oatDir.c_str(), strerror(errno));
++            return false;
++        }
++    }
++#endif
++
++    int rc = fn(apkPath.c_str(), oatDir.c_str(), isa.c_str(), uid, reason.c_str());
++    if (rc != 0) {
++        LOG_W(BMS_TAG_INSTALLD, "DexOptApk: returned %{public}d -- app will run without the "
++            "verification cache", rc);
++        return false;
++    }
++    LOG_I(BMS_TAG_INSTALLD, "DexOptApk: OK");
++    return true;
++}
++
++// adapter project: ART profile directories (see the header comment).
++namespace {
++constexpr const char* ANDROID_PROFILE_ROOT = "/data/misc/profiles";
++constexpr const char* ANDROID_PROFILE_CONTEXT = "u:object_r:data_misc_androidprof:s0";
++constexpr const char* ANDROID_PRIMARY_PROF = "primary.prof";
++constexpr int32_t ANDROID_PER_USER_RANGE = 100000;  // UserHandle.PER_USER_RANGE
++
++// mkdir-if-missing + chmod + chown + relabel for ONE path level.  Like AOSP's
++// fs_prepare_dir: an existing directory is re-owned/re-moded, never removed.
++bool PrepareProfileLevel(const std::string &path, mode_t mode, uid_t uid, gid_t gid)
++{
++    if (mkdir(path.c_str(), mode) != 0 && errno != EEXIST) {
++        LOG_E(BMS_TAG_INSTALLD, "profile dir mkdir %{public}s: %{public}s", path.c_str(), strerror(errno));
++        return false;
++    }
++    if (chmod(path.c_str(), mode) != 0 || chown(path.c_str(), uid, gid) != 0) {
++        LOG_E(BMS_TAG_INSTALLD, "profile dir chmod/chown %{public}s: %{public}s", path.c_str(), strerror(errno));
++        return false;
++    }
++#ifdef WITH_SELINUX
++    if (setfilecon(path.c_str(), ANDROID_PROFILE_CONTEXT) != 0) {
++        LOG_E(BMS_TAG_INSTALLD, "profile dir setfilecon %{public}s: %{public}s", path.c_str(), strerror(errno));
++        return false;
++    }
++#endif
++    return true;
++}
++
++// Empty profile file, kept if it already exists (fs_prepare_file_strict).
++bool PrepareProfileFile(const std::string &path, uid_t uid)
++{
++    int fd = open(path.c_str(), O_RDWR | O_CREAT | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR);
++    if (fd < 0) {
++        LOG_E(BMS_TAG_INSTALLD, "profile file open %{public}s: %{public}s", path.c_str(), strerror(errno));
++        return false;
++    }
++    bool ok = (fchmod(fd, S_IRUSR | S_IWUSR) == 0) && (fchown(fd, uid, uid) == 0);
++    if (!ok) {
++        LOG_E(BMS_TAG_INSTALLD, "profile file chmod/chown %{public}s: %{public}s", path.c_str(), strerror(errno));
++    }
++    close(fd);
++#ifdef WITH_SELINUX
++    if (ok && setfilecon(path.c_str(), ANDROID_PROFILE_CONTEXT) != 0) {
++        LOG_E(BMS_TAG_INSTALLD, "profile file setfilecon %{public}s: %{public}s", path.c_str(), strerror(errno));
++        ok = false;
++    }
++#endif
++    return ok;
++}
++}  // namespace
++
++bool InstalldOperator::PrepareAndroidProfileDirs(const std::string &bundleName, int32_t uid)
++{
++    if (bundleName.empty() || bundleName.find('/') != std::string::npos || uid < 0) {
++        LOG_E(BMS_TAG_INSTALLD, "PrepareAndroidProfileDirs: bad arg bundle=%{public}s uid=%{public}d",
++            bundleName.c_str(), uid);
++        return false;
++    }
++    const std::string root = ANDROID_PROFILE_ROOT;
++    const std::string cur = root + "/cur";
++    const std::string ref = root + "/ref";
++    // Traversal levels: 0711 root:root (AOSP user_profile_root_file semantics --
++    // anyone may pass through, nobody but root may list).
++    if (!PrepareProfileLevel(root, S_IRWXU | S_IXGRP | S_IXOTH, 0, 0) ||
++        !PrepareProfileLevel(cur, S_IRWXU | S_IXGRP | S_IXOTH, 0, 0) ||
++        !PrepareProfileLevel(ref, S_IRWXU | S_IXGRP | S_IXOTH, 0, 0)) {
++        return false;
++    }
++    // cur/<n>/<bundle>/primary.prof for n in {0, uid/100000}.  Both exist on
++    // purpose: androidx.profileinstaller writes user 0, ART's ProfileSaver
++    // writes UserHandle.myUserId() = uid / PER_USER_RANGE (200 for an OH uid
++    // of the 200xxxxx form).  profman (P2) merges every cur/*/<bundle>.
++    const int32_t androidUserIds[] = { 0, uid / ANDROID_PER_USER_RANGE };
++    for (int32_t n : androidUserIds) {
++        const std::string userDir = cur + "/" + std::to_string(n);
++        const std::string pkgDir = userDir + "/" + bundleName;
++        if (!PrepareProfileLevel(userDir, S_IRWXU | S_IXGRP | S_IXOTH, 0, 0) ||
++            !PrepareProfileLevel(pkgDir, S_IRWXU, static_cast<uid_t>(uid), static_cast<gid_t>(uid)) ||
++            !PrepareProfileFile(pkgDir + "/" + ANDROID_PRIMARY_PROF, static_cast<uid_t>(uid))) {
++            return false;
++        }
++        if (uid / ANDROID_PER_USER_RANGE == 0) {
++            break;  // both ids are 0: same directory, do it once
++        }
++    }
++    // ref/<bundle>: written by profman/dex2oat, which run as this process's
++    // own uid inside the dex2oat domain (measured: base.odex is installs:installs).
++    if (!PrepareProfileLevel(ref + "/" + bundleName, S_IRWXU | S_IRWXG, getuid(), getgid())) {
++        return false;
++    }
++    LOG_I(BMS_TAG_INSTALLD, "PrepareAndroidProfileDirs: %{public}s uid=%{public}d ok", bundleName.c_str(), uid);
++    return true;
++}
++
++// adapter project: APK_NATIVE_LIBS
++//
++// RESTORED 2026-09-10.  This function existed in the 2026-09-02 libinstalls.z.so
++// (md5 b7c1b3f1 -- its .dynstr still carries the mangled name and all six log
++// strings below), but the implementation only ever lived in the ECS OH source
++// tree: no version of this patch ever contained it.  The 2026-09-08 dexopt work
++// rewrote this patch, which made apply_ohos_patches restore the target from the
++// pristine .bak and replay every patch -- and the orphan implementation was gone.
++// Nothing failed loudly: BMS logs ExtractFiles(APK_NATIVE_LIBS) failure as a
++// warning and finishes the install, so the APK lands with no lib/ directory at
++// all.  toutiao (153 DEFLATE-compressed .so, none STORED) then dies inside
++// Application.attachBaseContext with
++//   UnsatisfiedLinkError: dlopen failed: library "libsafe-mode-native-lib.so" not found
++// Log strings are kept byte-identical to the 2026-09-02 build so old and new
++// forensics line up.
++bool InstalldOperator::ExtractApkNativeLibs(const std::string &apkPath,
++    const std::string &libDir, const std::string &abi)
++{
++    LOG_I(BMS_TAG_INSTALLD, "ExtractApkNativeLibs: apk=%{public}s lib=%{public}s abi=%{public}s",
++        apkPath.c_str(), libDir.c_str(), abi.c_str());
++    if (apkPath.empty() || libDir.empty() || abi.empty()) {
++        LOG_E(BMS_TAG_INSTALLD, "ExtractApkNativeLibs: empty arg");
++        return false;
++    }
++    static void *cachedLibs = nullptr;
++    static bool triedLibs = false;
++    if (!triedLibs) {
++        triedLibs = true;
++        cachedLibs = dlopen("libapk_installer.so", RTLD_NOW | RTLD_GLOBAL);
++        if (cachedLibs == nullptr) {
++            LOG_E(BMS_TAG_INSTALLD, "ExtractApkNativeLibs: dlopen failed: %{public}s", dlerror());
++        }
++    }
++    if (cachedLibs == nullptr) {
++        return false;
++    }
++    using ExtractLibsFn = int (*)(const char*, const char*, const char*);
++    auto fn = reinterpret_cast<ExtractLibsFn>(dlsym(cachedLibs, "oh_adapter_extract_native_libs"));
++    if (fn == nullptr) {
++        LOG_E(BMS_TAG_INSTALLD, "ExtractApkNativeLibs: symbol missing");
++        return false;
++    }
++    // Create the directory here, before the C entry runs: it writes files and
++    // does not mkdir.  Same ordering lesson as DexOptApk above (2026-09-10:
++    // setfilecon/write into a directory nobody created).
++    if (!IsExistDir(libDir) && !MkRecursiveDir(libDir, true)) {
++        LOG_E(BMS_TAG_INSTALLD, "ExtractApkNativeLibs: cannot create %{public}s", libDir.c_str());
++        return false;
++    }
++    int rc = fn(apkPath.c_str(), libDir.c_str(), abi.c_str());
++    if (rc != 0) {
++        LOG_E(BMS_TAG_INSTALLD, "ExtractApkNativeLibs: returned %{public}d", rc);
++        return false;
++    }
++    LOG_I(BMS_TAG_INSTALLD, "ExtractApkNativeLibs: OK");
++    return true;
++}
+ }  // namespace AppExecFwk
+ }  // namespace OHOS

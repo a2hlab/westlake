@@ -1,0 +1,19 @@
+--- a/bionic/libc/system_properties/system_properties.cpp
++++ b/bionic/libc/system_properties/system_properties.cpp
+@@ -87,7 +87,15 @@
+ 
+ bool SystemProperties::InitContexts(bool load_default_path) {
+   if (is_dir(properties_filename_.c_str())) {
+-    if (access(PROP_TREE_FILE, R_OK) == 0) {
++    // OH-Adapter direction 2 [C4]: probe the property_info of the area actually
++    // in use instead of the fixed PROP_TREE_FILE (/dev/__properties__/property_info).
++    // The adapter moves the area (see __system_property_set_filename in
++    // system_property_api.cpp); with the fixed path, any exec'd Bionic process
++    // probes a file that does not exist on OH, picks ContextsSplit and silently
++    // reads no properties.  Identical behaviour on stock Android, where the
++    // directory IS /dev/__properties__.
++    PropertiesFilename tree_filename(properties_filename_.c_str(), "property_info");
++    if (access(tree_filename.c_str(), R_OK) == 0) {
+       auto serial_contexts = new (contexts_data_) ContextsSerialized();
+       contexts_ = serial_contexts;
+       if (!serial_contexts->Initialize(false, properties_filename_.c_str(), nullptr,

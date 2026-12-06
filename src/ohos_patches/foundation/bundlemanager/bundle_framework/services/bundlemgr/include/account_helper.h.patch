@@ -1,0 +1,23 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/account_helper.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/account_helper.h
+@@ -22,6 +22,10 @@
+ 
+ namespace OHOS {
+ namespace AppExecFwk {
++#ifdef OH_ADAPTER_ANDROID
++enum class StartupAccountState { Unknown, Absent, Incomplete, Present };
++#endif
++
+ class AccountHelper {
+ public:
+     static int32_t IsOsAccountExists(const int32_t id, bool &isOsAccountExists);
+@@ -38,6 +42,9 @@
+ 
+     static int32_t GetUserIdByDisplayIdWithRetry(const uint64_t displayId);
+ 
++#ifdef OH_ADAPTER_ANDROID
++    static StartupAccountState ReadStartupAccountState(int32_t userId);
++#endif
+     static void QueryAllCreatedOsAccounts(std::set<int32_t> &userIds);
+ 
+     static bool CheckOsAccountConstraintEnabled(const int32_t userId, const std::string &constraint);

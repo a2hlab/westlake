@@ -1,0 +1,38 @@
+# oh-shim/wm patch 0011 - SessionProxy::Connect: consume and discard the
+# RSSurfaceNode in the reply instead of RSSurfaceNode::Unmarshalling (B1).
+# The SCB main-window Connect reply carries the SCB-created surface node.
+# Unmarshalling would construct a client RSSurfaceNode and register it in the
+# app-side RSNodeMap (RSUIDirector world, not ported - design decision "do not
+# port RSUIDirector"). The adapter instead attaches its own SELF_DRAWING child
+# node (SceneBoard_Window_Bridge_design 11.1 / 11.3). The three fields are read
+# in the same order RSSurfaceNode::Unmarshalling reads them (7.0.0.39
+# rs_surface_node.cpp :580), so every later reply field stays aligned; a short
+# read is still an IPC failure. Added 2026-11-05.
+--- a/foundation/window/window_manager/window_scene/session/host/src/zidl/session_proxy.cpp
++++ b/foundation/window/window_manager/window_scene/session/host/src/zidl/session_proxy.cpp
+@@ -362,10 +362,21 @@
+         systemConfig = *config;
+     }
+     renderSession = reply.ReadRemoteObject();
+-    surfaceNode = RSSurfaceNode::Unmarshalling(reply, false);
+-    if (!surfaceNode) {
+-        TLOGE(WmsLogTag::WMS_LIFE, "Read surfaceNode failed");
+-        return WSError::WS_ERROR_IPC_FAILED;
++    // oh-shim B1 (patch 0011, SceneBoard_Window_Bridge_design 11.3): consume the
++    // RSSurfaceNode wire form exactly as RSSurfaceNode::Unmarshalling does
++    // ({uint64 id, string name, bool isRenderServiceNode}) and discard it. The app
++    // process has no RSUIDirector / RSNodeMap; the adapter attaches its own
++    // SELF_DRAWING child to the SCB-created node instead, so surfaceNode stays
++    // empty and is not treated as an IPC failure.
++    {
++        uint64_t rsNodeId = UINT64_MAX;
++        std::string rsNodeName;
++        bool rsIsRenderServiceNode = false;
++        if (!(reply.ReadUint64(rsNodeId) && reply.ReadString(rsNodeName) && reply.ReadBool(rsIsRenderServiceNode))) {
++            TLOGE(WmsLogTag::WMS_LIFE, "Read surfaceNode failed");
++            return WSError::WS_ERROR_IPC_FAILED;
++        }
++        surfaceNode = nullptr;
+     }
+     if (property) {
+         property->SetPersistentId(reply.ReadInt32());

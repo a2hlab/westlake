@@ -1,0 +1,12 @@
+# Copyright (c) 2026 adapter project
+#
+# The zygote launcher (B′, zygote-x): OH init starts /system/bin/zygote in this domain; it builds AOSP
+# init's environment for the zygote and execs the real zygote binary, /system/bin/app_process64
+# (appspawn_exec), which auto-transitions into appspawn (system/zygote_launcher.te).  A domain of its
+# own so that exec is a security transition: the kernel sets AT_SECURE=1 on it, as on AOSP's
+# init -> zygote exec, and the full environment still lands on the zygote's initial exec stack (a
+# same-domain re-exec would clear AT_SECURE).  Declared like OH's own appspawn
+# (ohos_policy/startup/appspawn/public/appspawn.te).
+type zygote_launcher, native_system_domain, domain;
+type zygote_launcher_exec, system_file_attr, exec_attr, file_attr;
+type nh_page_apk_lease, file_attr, data_file_attr;

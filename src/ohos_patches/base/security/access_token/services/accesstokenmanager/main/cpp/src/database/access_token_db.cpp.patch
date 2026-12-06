@@ -1,0 +1,27 @@
+--- a/base/security/access_token/services/accesstokenmanager/main/cpp/src/database/access_token_db.cpp
++++ b/base/security/access_token/services/accesstokenmanager/main/cpp/src/database/access_token_db.cpp
+@@ -239,7 +239,13 @@
+             return res;
+         }
+ 
+-        while (queryResultSet->GoToNextRow() == NativeRdb::E_OK) {
++        int32_t expected = 0;
++        if (queryResultSet->GetRowCount(expected) != NativeRdb::E_OK || expected < 0) {
++            return AccessTokenError::ERR_DATABASE_OPERATE_FAILED;
++        }
++
++        int32_t step;
++        while ((step = queryResultSet->GoToNextRow()) == NativeRdb::E_OK) {
+             GenericValues value;
+             AccessTokenDbUtil::ResultToGenericValues(queryResultSet, value);
+             if (value.GetAllKeys().empty()) {
+@@ -248,6 +254,9 @@
+ 
+             results.emplace_back(value);
+             count++;
++        }
++        if (step != NativeRdb::E_ROW_OUT_RANGE || count != expected) {
++            return AccessTokenError::ERR_DATABASE_OPERATE_FAILED;
+         }
+     }
+ 

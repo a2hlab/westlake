@@ -1,0 +1,291 @@
+# Copyright (c) 2021-2024 Huawei Device Co., Ltd.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import("//build/ohos.gni")
+import("//foundation/graphic/graphic_2d/graphic_config.gni")
+import(
+    "//foundation/graphic/graphic_2d/rosen/modules/render_service_base/config.gni")
+
+group("ohos") {
+  public_deps = [ ":rosen_ohos_sources" ]
+}
+
+config("export_config") {
+  include_dirs = [
+    "$graphic_2d_root/rosen/include",
+    "$graphic_2d_root/rosen/modules/composer/vsync/include",
+  ]
+  defines = rs_common_define
+}
+
+ohos_source_set("rosen_ohos_sources") {
+  branch_protector_ret = "pac_ret"
+  sanitize = {
+    cfi = false
+    cfi_cross_dso = false
+    debug = false
+  }
+  public_configs = [ ":export_config" ]
+
+  defines = [ "ROSEN_OHOS" ]
+  defines += gpu_defines
+
+  sources = [
+    #backend
+    "rs_ashmem_helper.cpp",
+
+    #overdraw
+    "overdraw/rs_cpu_overdraw_canvas_listener.cpp",
+    "overdraw/rs_gpu_overdraw_canvas_listener.cpp",
+    "overdraw/rs_listened_canvas.cpp",
+    "overdraw/rs_overdraw_controller.cpp",
+    "rs_event_detector.cpp",
+    "rs_event_manager.cpp",
+    "rs_hisysevent.cpp",
+    "rs_innovation.cpp",
+    "rs_jank_report_thread.cpp",
+    "rs_jank_stats.cpp",
+    "rs_jank_stats_helper.cpp",
+    "rs_log.cpp",
+    "rs_marshalling_helper.cpp",
+    "rs_node_stats.cpp",
+    "rs_render_pipeline_client.cpp",
+    "rs_render_service_client.cpp",
+    "rs_render_service_connect_hub.cpp",
+    "rs_render_service_proxy.cpp",
+    "rs_surface_ohos_converter.cpp",
+    "rs_system_properties.cpp",
+    "rs_vsync_client_ohos.cpp",
+    "transaction/zidl/rs_client_to_render_connection_proxy.cpp",
+    "transaction/zidl/rs_client_to_service_connection_proxy.cpp",
+    "transaction/zidl/rs_connect_to_render_process_proxy.cpp",
+  ]
+
+  if (accessibility_enable) {
+    sources += [ "rs_accessibility.cpp" ]
+  }
+
+  sources += [
+    "backend/rs_surface_frame_ohos_raster.cpp",
+    "backend/rs_surface_ohos_raster.cpp",
+    "rs_surface_frame_ohos.cpp",
+    "rs_surface_ohos.cpp",
+  ]
+
+  if (rs_enable_gpu) {
+    if (graphic_2d_feature_enable_vulkan) {
+      sources += [
+        "backend/native_buffer_utils.cpp",
+        "backend/rs_surface_frame_ohos_vulkan.cpp",
+        "backend/rs_surface_ohos_vulkan.cpp",
+        "backend/rs_vulkan_context.cpp",
+        "backend/surface_buffer_utils.cpp",
+        "$graphic_2d_root/rosen/modules/2d_graphics/src/render_context/new_render_context/render_context_vk.cpp",
+      ]
+    }
+    if (graphic_2d_feature_enable_opengl && rs_enable_gpu) {
+      sources += [
+        "backend/rs_surface_frame_ohos_gl.cpp",
+        "backend/rs_surface_ohos_gl.cpp",
+        "$graphic_2d_root/rosen/modules/2d_graphics/src/render_context/new_render_context/render_context_gl.cpp",
+      ]
+    }
+
+    sources += [
+      "$graphic_2d_root/rosen/modules/2d_graphics/src/render_context/cache_data.cpp",
+      "$graphic_2d_root/rosen/modules/2d_graphics/src/render_context/memory_handler.cpp",
+      "$graphic_2d_root/rosen/modules/2d_graphics/src/render_context/render_context.cpp",
+      "$graphic_2d_root/rosen/modules/2d_graphics/src/render_context/shader_cache.cpp",
+    ]
+  }
+
+  if (graphic_2d_feature_product == "wearable") {
+    defines += [ "PRELOAD_SHADER_CACHE" ]
+
+    if (defined(graphic_2d_platform_configs.shader_cache_utils_ext_sources)) {
+      sources += graphic_2d_platform_configs.shader_cache_utils_ext_sources
+    } else {
+      sources += [ "$graphic_2d_root/rosen/modules/2d_graphics/src/render_context/shader_cache_utils.cpp" ]
+    }
+  } else if (graphic_2d_feature_enable_drm) {
+    defines += [ "IS_ENABLE_DRM" ]
+  }
+
+  include_dirs = [
+    "$graphic_2d_root/rosen/modules/render_service_base/include",
+    "$graphic_2d_root/rosen/modules/render_service_base/src",
+    "$graphic_2d_root/prebuilts/librarys/gpu/include",
+    "$graphic_2d_root/rosen/modules/render_service_client/core",
+    "$graphic_2d_root/utils/log",
+  ]
+
+  # profiler
+  if (rosen_is_ohos && graphic_2d_feature_rs_enable_profiler &&
+      player_framework_enable) {
+    defines += [ "RS_PROFILER_ENABLED" ]
+  }
+  include_dirs += [ "$graphic_2d_root/rosen/modules/render_service_profiler" ]
+
+  if (graphic_2d_feature_mhc_enable) {
+    include_dirs += graphic_2d_mhc_configs.librender_service_mhc_include
+  }
+
+  public_deps = [
+    "$graphic_2d_root/rosen/modules/2d_graphics:2d_graphics",
+    "$graphic_2d_root/rosen/modules/composer/vsync:libvsync",
+  ]
+
+  if (rs_enable_gpu) {
+    include_dirs += [ "$graphic_2d_root/interfaces/inner_api/common" ]
+
+    public_deps += [
+      "$graphic_2d_root/frameworks/opengl_wrapper:EGL",
+      "$graphic_2d_root/frameworks/opengl_wrapper:GLESv3",
+    ]
+  }
+
+  external_deps = [
+    "ability_runtime:application_image_observer_manager",
+    "c_utils:utils",
+    "cJSON:cjson",
+    "eventhandler:libeventhandler",
+    "graphic_surface:surface",
+    "graphic_surface:sync_fence",
+    "hilog:libhilog",
+    "hisysevent:libhisysevent",
+    "hitrace:hitrace_meter",
+    "image_framework:image_native",
+    "init:libbeget_proxy",
+    "init:libbegetutil",
+    "ipc:ipc_core",
+    "openssl:libcrypto_shared",
+    "samgr:samgr_proxy",
+    "skia:skia_canvaskit",
+    "window_manager:libwsutils",
+  ]
+
+  if (graphic_2d_feature_enable_vulkan) {
+    external_deps += [ "vulkan-loader:vulkan_loader" ]
+  }
+
+  if (rosen_is_ohos) {
+    external_deps += ["ffrt:libffrt",]
+  }
+
+  if (defined(graphic_2d_feature_hetero_hdr_enable) && graphic_2d_feature_hetero_hdr_enable
+      && defined(graphic_2d_hetero_hdr_configs)) {
+    include_dirs += graphic_2d_hetero_hdr_configs.librender_service_base_hetero_hdr_include
+    external_deps = graphic_2d_hetero_hdr_configs.librender_service_hetero_hdr_external_deps
+  }
+
+  if (defined(use_video_processing_engine) && use_video_processing_engine) {
+    defines += [ "USE_VIDEO_PROCESSING_ENGINE" ]
+    external_deps += [
+      "video_processing_engine:videoprocessingengine",
+      "media_foundation:media_foundation",
+    ]
+  }
+
+  if (!build_ohos_sdk && !is_arkui_x) {
+    external_deps += ["hiview:xperfservice_client"]
+    if (defined(defines)) {
+      defines += [ "NOT_BUILD_FOR_OHOS_SDK" ]
+    } else {
+      defines = [ "NOT_BUILD_FOR_OHOS_SDK" ]
+    }
+  }
+  if (accessibility_enable) {
+    external_deps += [ "accessibility:accessibilityconfig" ]
+    external_deps += [ "accessibility:accessibility_common" ]
+    defines += accessibility_defines
+  }
+
+  if (defined(use_rosen_drawing) && use_rosen_drawing) {
+    defines += [ "USE_ROSEN_DRAWING" ]
+  }
+
+  if (defined(ddgr_ext_configs)) {
+    libs = ddgr_ext_configs.ddgr_libs
+    defines += ddgr_ext_configs.ddgr_defines
+    include_dirs += ddgr_ext_configs.libddgr_ext_adaptor_include_dirs
+  }
+
+  if (tp_feature_enable) {
+    defines += tp_defines
+  }
+
+  if (is_ohos && is_clang && (target_cpu == "arm" || target_cpu == "arm64")) {
+    cflags = []
+    if (!use_libfuzzer) {
+      cflags += [ "-flto=thin" ]
+    }
+    if (enhanced_opt) {
+      if (!use_libfuzzer) {
+        cflags += [ "-fwhole-program-vtables" ]
+      }
+      if (graphic_2d_feature_enable_pgo &&
+          graphic_2d_feature_product != "default") {
+        if (graphic_2d_feature_enable_codemerge) {
+          defines += [ "CM_FEATURE_ENABLE" ]
+        }
+        cflags += [
+          "-fprofile-use=" + rebase_path(
+                  "${graphic_2d_feature_pgo_path}/librender_service_base.profdata",
+                  root_build_dir),
+          "-Wno-error=backend-plugin",
+          "-Wno-profile-instr-out-of-date",
+          "-Wno-profile-instr-unprofiled",
+          "-mllvm",
+          "-enable-partial-inlining",
+        ]
+        inputs = [ "${graphic_2d_feature_pgo_path}/librender_service_base.profdata" ]
+        ldflags = [
+          "-Wl,--aarch64-inline-plt",
+          "-Wl,-mllvm,-enable-partial-inlining",
+        ]
+        if (graphic_2d_feature_enable_codemerge) {
+          ldflags += [
+            "-Wl,-plugin-opt=-split-machine-functions",
+            "-Wl,-mllvm",
+            "-Wl,-fixup-unconditional-branch-unsafely",
+            "-Wl,--no-create-thunks-introduced-by-mfs",
+            "-Wl,-mllvm",
+            "-Wl,-mfs-psi-cutoff=999500",
+            "-Wl,-z",
+            "-Wl,keep-text-section-prefix",
+            "-Wl,--symbol-ordering-file=" + rebase_path(
+                    "${graphic_2d_feature_pgo_path}/librender_service_base.txt",
+                    root_build_dir),
+            "-Wl,--no-warn-symbol-ordering",
+          ]
+        }
+      }
+      if (graphic_2d_feature_product == "pc" && target_cpu == "arm64") {
+        cflags += [ "-moutline-atomics" ]
+      }
+    }
+  }
+
+  if (defined(global_parts_info) &&
+      defined(global_parts_info.resourceschedule_resource_schedule_service)) {
+    external_deps += [ "resource_schedule_service:ressched_client" ]
+    defines += [ "RES_SCHED_ENABLE" ]
+  }
+
+  if (graphic_2d_feature_enable_vulkan && graphic_2d_feature_rs_modifiers_draw_enable) {
+    defines += [ "RS_MODIFIERS_DRAW_ENABLE" ]
+  }
+
+  part_name = "graphic_2d"
+  subsystem_name = "graphic"
+}

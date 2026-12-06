@@ -1,0 +1,11 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/appexecfwk_bundlemgr.gni
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/appexecfwk_bundlemgr.gni
+@@ -210,6 +210,8 @@
+ bundle_mgr_source = [
+   "${services_path}/bundlemgr/src/account_helper.cpp",
+   "${services_path}/bundlemgr/src/aot/aot_device_idle_listener.cpp",
++  # adapter project (dexopt design 5.3/5.4): copied in by build step B10
++  "${services_path}/bundlemgr/src/aot/android_dexopt_scheduler.cpp",
+   "${services_path}/bundlemgr/src/app_clone_preference/app_clone_preference_data_mgr.cpp",
+   "${services_path}/bundlemgr/src/app_clone_preference/app_clone_preference_storage.cpp",
+   "${services_path}/bundlemgr/src/app_disable_forbidden/app_disable_forbidden_mgr.cpp",

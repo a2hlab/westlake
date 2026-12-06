@@ -1,0 +1,58 @@
+--- a/base/security/access_token/services/accesstokenmanager/main/cpp/src/service/accesstoken_manager_service.cpp
++++ b/base/security/access_token/services/accesstokenmanager/main/cpp/src/service/accesstoken_manager_service.cpp
+@@ -1415,6 +1415,16 @@
+ 
+ int AccessTokenManagerService::DeleteToken(AccessTokenID tokenID, bool isTokenReserved)
+ {
++    return DeleteHapToken(tokenID, isTokenReserved, false);
++}
++
++int AccessTokenManagerService::DeleteGmsTokenTransactional(AccessTokenID tokenID)
++{
++    return DeleteHapToken(tokenID, false, true);
++}
++
++int AccessTokenManagerService::DeleteHapToken(AccessTokenID tokenID, bool isTokenReserved, bool transactional)
++{
+     LOGI(ATM_DOMAIN, ATM_TAG, "Id %{public}d, callerPid %{public}d.", tokenID, IPCSkeleton::GetCallingPid());
+     AccessTokenID callingTokenID = IPCSkeleton::GetCallingTokenID();
+     if (!IsPrivilegedCalling() &&
+@@ -1429,7 +1439,8 @@
+ 
+     HapDfxInfo dfxInfo = {};
+     dfxInfo.tokenId = tokenID;
+-    dfxInfo.ipcCode = static_cast<int32_t>(IAccessTokenManagerIpcCode::COMMAND_DELETE_TOKEN);
++    dfxInfo.ipcCode = static_cast<int32_t>(transactional ? IAccessTokenManagerIpcCode::COMMAND_DELETE_GMS_TOKEN_TRANSACTIONAL :
++        IAccessTokenManagerIpcCode::COMMAND_DELETE_TOKEN);
+     int64_t beginTime = TimeUtil::GetCurrentTimestamp();
+     HapTokenInfo hapInfo;
+     int32_t errorCode = AccessTokenInfoManager::GetInstance().GetHapTokenInfo(tokenID, hapInfo);
+@@ -1442,7 +1453,7 @@
+     }
+ 
+     // only support hap token deletion
+-    errorCode = AccessTokenInfoManager::GetInstance().RemoveHapTokenInfo(tokenID, isTokenReserved);
++    errorCode = AccessTokenInfoManager::GetInstance().RemoveHapTokenInfo(tokenID, isTokenReserved, transactional);
+     if (errorCode == RET_SUCCESS && !isTokenReserved) {
+         int32_t ret = UserPolicyManager::GetInstance().RemoveTokenFromPolicyWhiteList(tokenID);
+         if (ret != RET_SUCCESS) {
+@@ -1480,13 +1491,13 @@
+     if (!IsNativeProcessCalling() && !IsPrivilegedCalling()) {
+         LOGE(ATM_DOMAIN, ATM_TAG, "Perm denied(tokenID %{public}d).", IPCSkeleton::GetCallingTokenID());
+ 
+-        AccessTokenIDEx tokenIdEx = {0};
+-        fullTokenId = tokenIdEx.tokenIDEx;
+-        return ERR_OK;
++        fullTokenId = 0;
++        return AccessTokenError::ERR_PERMISSION_DENIED;
+     }
+-    AccessTokenIDEx tokenIdEx = AccessTokenInfoManager::GetInstance().GetHapTokenID(userID, bundleName, instIndex);
+-    fullTokenId = tokenIdEx.tokenIDEx;
+-    return ERR_OK;
++    AccessTokenIDEx tokenIdEx = {0};
++    const int32_t ret = AccessTokenInfoManager::GetInstance().QueryHapTokenID(userID, bundleName, instIndex, tokenIdEx);
++    fullTokenId = ret == RET_SUCCESS ? tokenIdEx.tokenIDEx : 0;
++    return ret;
+ }
+ 
+ int32_t AccessTokenManagerService::AllocLocalTokenID(

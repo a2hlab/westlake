@@ -1,0 +1,10 @@
+--- a/external/apache-xml/Android.bp
++++ b/external/apache-xml/Android.bp
+@@ -64,6 +64,7 @@
+     apex_available: [
+         "com.android.art",
+         "com.android.art.debug",
++        "//apex_available:platform",
+     ],
+     srcs: ["src/main/java/**/*.java"],
+     java_resource_dirs: ["src/main/java"],

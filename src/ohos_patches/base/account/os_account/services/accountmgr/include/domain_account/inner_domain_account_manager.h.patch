@@ -1,0 +1,15 @@
+--- a/base/account/os_account/services/accountmgr/include/domain_account/inner_domain_account_manager.h
++++ b/base/account/os_account/services/accountmgr/include/domain_account/inner_domain_account_manager.h
+@@ -146,7 +146,11 @@
+         const DomainAccountInfo &newAccountInfo);
+     ErrCode RecoverBindDomainForUncomplete(const OsAccountInfo &osAccountInfo, const DomainAccountInfo &domainInfo);
+     ErrCode BindDomainAccountWork(
+-        const int32_t localId, const DomainAccountInfo &domainInfo, const OsAccountInfo &info);
++        const int32_t localId, const DomainAccountInfo &domainInfo,
++#ifdef OH_ADAPTER_ANDROID
++        const DomainAccountInfo &fullInfo,
++#endif
++        const OsAccountInfo &info);
+     ErrCode StartPluginGetAccessToken(const std::vector<uint8_t> &accountToken, const DomainAccountInfo &info,
+         const GetAccessTokenOptions &option, const sptr<IDomainAccountCallback> &callback);
+     void StartPluginIsAccountTokenValid(const DomainAccountInfo &info,

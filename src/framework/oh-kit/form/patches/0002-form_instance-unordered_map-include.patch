@@ -1,0 +1,11 @@
+# oh-kit/form patch 0002 - form_instance.h uses std::unordered_map (liveFormStatusMap) but does not include <unordered_map>; in the OH build it compiled only because the now-dropped form_db_info.h -> nlohmann/json pulled it in transitively. Additive standard include, no behavior change.
+--- a/foundation/ability/form_fwk/interfaces/inner_api/include/form_instance.h	2026-04-04 08:41:25.870589114 +0800
++++ b/foundation/ability/form_fwk/interfaces/inner_api/include/form_instance.h	2026-08-19 17:35:39.351591264 +0800
+@@ -17,6 +17,7 @@
+ #define FOUNDATION_APPEXECFWK_OHOS_FORM_INSTANCE_H
+ 
+ #include <string>
++#include <unordered_map>
+ #include <mutex>
+ #include <condition_variable>
+ #include "parcel.h"

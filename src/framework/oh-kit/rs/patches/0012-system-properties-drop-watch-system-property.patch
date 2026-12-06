@@ -1,0 +1,39 @@
+# oh-shim patch - drop the WatchSystemProperty dead export in
+# render_service_base/src/platform/ohos/rs_system_properties.cpp
+#
+# RSSystemProperties::WatchSystemProperty is the sole referencer of
+# WatchParameter (init's param watcher C API), and it has ZERO callers
+# anywhere: not in this source set, not in the wm shim tree, not in the
+# adapter's own framework/ code, and no already-linked shim calls it either.
+# Behind WatchParameter sits init's whole watcher agent stack (binder SA
+# IWatcherManager plus an IWatcher client callback stub) - porting that IPC
+# chain for a dead export is the opposite of grow-by-link-evidence. Same
+# treatment as IsSceneBoardEnabled: remove the definition; a future caller
+# resurfaces as a loud link error and then the watcher stack gets a real
+# port.
+#
+# Applies AFTER 0007 (same file; this diff is taken against the post-0007
+# state, matching the staging apply order).
+# 7.0.0.39 adds RemoveWatchSystemProperty (RemoveParameterWatcher, the same init
+# param-watcher API); it is dropped with WatchSystemProperty. Callers in the
+# 7.0.0.39 tree (rs_animation_trace_utils.cpp) are not in this source set.
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1, design SceneBoard_Window_Bridge_P1 4.3).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_system_properties.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_system_properties.cpp
+@@ -1181,16 +1181,6 @@
+         (strcmp(enabled, "1") == 0 || strcmp(enabled, "true") == 0);
+ }
+ 
+-int RSSystemProperties::WatchSystemProperty(const char* name, OnSystemPropertyChanged func, void* context)
+-{
+-    return WatchParameter(name, func, context);
+-}
+-
+-int RSSystemProperties::RemoveWatchSystemProperty(const char* name, OnSystemPropertyChanged func, void* context)
+-{
+-    return RemoveParameterWatcher(name, func, context);
+-}
+-
+ bool RSSystemProperties::IsSuperFoldDisplay()
+ {
+     static const std::string foldScreenType = system::GetParameter("const.window.foldscreen.type", "0,0,0,0");

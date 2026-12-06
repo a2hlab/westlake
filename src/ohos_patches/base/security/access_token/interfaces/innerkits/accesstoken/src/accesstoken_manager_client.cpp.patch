@@ -1,0 +1,54 @@
+--- a/base/security/access_token/interfaces/innerkits/accesstoken/src/accesstoken_manager_client.cpp
++++ b/base/security/access_token/interfaces/innerkits/accesstoken/src/accesstoken_manager_client.cpp
+@@ -751,6 +751,15 @@
+     return result;
+ }
+ 
++int AccessTokenManagerClient::DeleteGmsTokenTransactional(AccessTokenID tokenID)
++{
++    auto proxy = GetProxy();
++    if (proxy == nullptr) {
++        return AccessTokenError::ERR_SERVICE_ABNORMAL;
++    }
++    return ConvertResult(proxy->DeleteGmsTokenTransactional(tokenID));
++}
++
+ int32_t AccessTokenManagerClient::DeleteToolTokenByPid(int32_t pid)
+ {
+     auto proxy = GetProxy();
+@@ -786,20 +795,27 @@
+     int32_t userID, const std::string& bundleName, int32_t instIndex)
+ {
+     AccessTokenIDEx result = {0};
++    (void)QueryHapTokenID(userID, bundleName, instIndex, result);
++    return result;
++}
++
++int32_t AccessTokenManagerClient::QueryHapTokenID(
++    int32_t userID, const std::string& bundleName, int32_t instIndex, AccessTokenIDEx& result)
++{
++    result.tokenIDEx = 0;
+     auto proxy = GetProxy();
+     if (proxy == nullptr) {
+         LOGE(ATM_DOMAIN, ATM_TAG, "Proxy is null.");
+-        return result;
++        return AccessTokenError::ERR_SERVICE_ABNORMAL;
+     }
+-    uint64_t fullTokenId;
+-    int32_t errCode = proxy->GetHapTokenID(userID, bundleName, instIndex, fullTokenId);
+-    if (errCode != RET_SUCCESS) {
+-        errCode = ConvertResult(errCode);
+-        LOGE(ATM_DOMAIN, ATM_TAG, "Request fail, result: %{public}d", errCode);
+-        return result;
++    uint64_t fullTokenId = 0;
++    const int32_t ret = ConvertResult(proxy->GetHapTokenID(userID, bundleName, instIndex, fullTokenId));
++    if (ret != RET_SUCCESS) {
++        LOGE(ATM_DOMAIN, ATM_TAG, "Request fail, result: %{public}d", ret);
++        return ret;
+     }
+     result.tokenIDEx = fullTokenId;
+-    return result;
++    return RET_SUCCESS;
+ }
+ 
+ FullTokenID AccessTokenManagerClient::AllocLocalTokenID(

@@ -1,0 +1,28 @@
+# T104 fixture: WGame (com.wgame.codeball, original 2c3d9af0), r12-pid7251 -- lines of that pid, verbatim, cut from
+# source: r12-m09d04-product-20261125/runs/m09-d04-20261125T041205Z-v415-c755-m09-endpoint-first/apps/01-com.wgame.codeball/hilog-start.txt
+# source sha256: 647581a0283546dc3a0cd4fe26cb63c0b7ecac152fc13a57ad55876f07f2b023
+# format: <source line number><TAB><the line>
+2670	11-25 12:12:35.470  7251  7251 W C00f01/OH_ConnJni: [DNS] dropped server '*'
+3059	11-25 12:12:36.009  7251  7315 W C00f01/OH_ConnJni: [DNS] dropped server '*'
+3185	11-25 12:12:36.054  7251  7270 W C00f00/OH_ConnAdapter: parseInetAddress(*) failed: java.net.UnknownHostException: Unable to resolve host "*": No address associated with hostname
+3186	11-25 12:12:36.055  7251  7270 W C00f00/OH_ConnAdapter: parseInetAddress(*) failed: java.net.UnknownHostException: Unable to resolve host "*": No address associated with hostname
+3282	11-25 12:12:36.148  7251  7251 E C00f05/OhZygote: Caused by: android.os.NetworkOnMainThreadException
+3283	11-25 12:12:36.148  7251  7251 E C00f05/OhZygote: 	at android.os.StrictMode$AndroidBlockGuardPolicy.onNetwork(StrictMode.java:1849)
+3284	11-25 12:12:36.148  7251  7251 E C00f05/OhZygote: 	at java.net.Inet6AddressImpl.lookupHostByName(Inet6AddressImpl.java:115)
+3285	11-25 12:12:36.148  7251  7251 E C00f05/OhZygote: 	at java.net.Inet6AddressImpl.lookupAllHostAddr(Inet6AddressImpl.java:103)
+3286	11-25 12:12:36.148  7251  7251 E C00f05/OhZygote: 	at java.net.InetAddress.getByName(InetAddress.java:1106)
+3287	11-25 12:12:36.148  7251  7251 E C00f05/OhZygote: 	at adapter.connectivity.ConnectivityConverter.parseInetAddress(ConnectivityConverter.java:373)
+3288	11-25 12:12:36.148  7251  7251 E C00f05/OhZygote: 	at adapter.connectivity.ConnectivityConverter.toLinkProperties(ConnectivityConverter.java:317)
+3290	11-25 12:12:36.148  7251  7251 E C00f05/OhZygote: 	at adapter.connectivity.ConnectivityManagerAdapter.getLinkProperties(ConnectivityManagerAdapter.java:720)
+3291	11-25 12:12:36.148  7251  7251 E C00f05/OhZygote: 	at android.net.ConnectivityManager.getLinkProperties(ConnectivityManager.java:1971)
+3292	11-25 12:12:36.148  7251  7251 E C00f05/OhZygote: 	at com.yoozoo.gnms.base.Tools.getDnsFromConnectionManager(Tools.java:301)
+3328	11-25 12:12:36.149  7251  7251 E C00f04/AndroidRuntime: Caused by: android.os.NetworkOnMainThreadException
+3329	11-25 12:12:36.149  7251  7251 E C00f04/AndroidRuntime: 	at android.os.StrictMode$AndroidBlockGuardPolicy.onNetwork(StrictMode.java:1849)
+3330	11-25 12:12:36.149  7251  7251 E C00f04/AndroidRuntime: 	at java.net.Inet6AddressImpl.lookupHostByName(Inet6AddressImpl.java:115)
+3331	11-25 12:12:36.149  7251  7251 E C00f04/AndroidRuntime: 	at java.net.Inet6AddressImpl.lookupAllHostAddr(Inet6AddressImpl.java:103)
+3332	11-25 12:12:36.149  7251  7251 E C00f04/AndroidRuntime: 	at java.net.InetAddress.getByName(InetAddress.java:1106)
+3333	11-25 12:12:36.149  7251  7251 E C00f04/AndroidRuntime: 	at adapter.connectivity.ConnectivityConverter.parseInetAddress(ConnectivityConverter.java:373)
+3334	11-25 12:12:36.149  7251  7251 E C00f04/AndroidRuntime: 	at adapter.connectivity.ConnectivityConverter.toLinkProperties(ConnectivityConverter.java:317)
+3336	11-25 12:12:36.149  7251  7251 E C00f04/AndroidRuntime: 	at adapter.connectivity.ConnectivityManagerAdapter.getLinkProperties(ConnectivityManagerAdapter.java:720)
+3337	11-25 12:12:36.149  7251  7251 E C00f04/AndroidRuntime: 	at android.net.ConnectivityManager.getLinkProperties(ConnectivityManager.java:1971)
+3338	11-25 12:12:36.149  7251  7251 E C00f04/AndroidRuntime: 	at com.yoozoo.gnms.base.Tools.getDnsFromConnectionManager(Tools.java:301)

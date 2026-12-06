@@ -1,0 +1,6 @@
+# Adds the oh_adapter aconfig value set to the cp2a release.  release_config
+# appends contribution value sets after cp2a's own set
+# (release_config_lib/release_config.go), so these values are applied last;
+# the effective values are checked on ECS (R-023).
+name: "cp2a"
+aconfig_value_sets: "aconfig_value_set-oh_adapter-cp2a"

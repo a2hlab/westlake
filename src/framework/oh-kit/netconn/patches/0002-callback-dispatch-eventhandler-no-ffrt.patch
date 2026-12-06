@@ -1,0 +1,125 @@
+# oh-kit/netconn patch 0002 - NetConnClient::NetConnCallbackManager: the ffrt::queue
+# ("NetConnClient") that 7.0.0.39 uses for ALL callback delivery (NetAvailable,
+# NetCapabilitiesChange, NetConnectionPropertiesChange, NetLost, NetUnavailable,
+# NetBlockStatusChange, and the cached-state replay on registration) becomes an
+# EventHandler bound to a dedicated EventRunner "NetConnClient".  ffrt is not
+# ported into the Bionic app process; the replacement keeps the same contract:
+# asynchronous, serial, in submission order, off the IPC thread.  Same technique
+# as oh-kit/ces 0001 and oh-kit/mmi 0003.  (Supersedes the 7.0.0.18 0002
+# callback-replay-no-ffrt, which made the single replay synchronous.)
+--- a/foundation/communication/netmanager_base/interfaces/innerkits/netconnclient/include/net_conn_client.h	2026-10-28 16:47:53.000040788 +0800
++++ b/foundation/communication/netmanager_base/interfaces/innerkits/netconnclient/include/net_conn_client.h	2026-11-05 11:46:42.921967780 +0800
+@@ -38,9 +38,15 @@
+ #include "refresh_http_proxy_callback_stub.h"
+ #include "net_trace_route_info.h"
+ 
+-namespace ffrt {
+-class queue;
+-};
++// [oh-kit/netconn patch 0002] ffrt is not ported into the Bionic app process;
++// NetConnCallbackManager delivers callbacks through an EventHandler bound to
++// its own serial EventRunner instead of an ffrt::queue (same async, ordered
++// dispatch off the IPC thread).
++namespace OHOS {
++namespace AppExecFwk {
++class EventHandler;
++}
++}
+ namespace OHOS {
+ class ISystemAbilityStatusChange;
+ namespace nmd {
+@@ -595,7 +601,7 @@
+         std::shared_mutex netConnCallbackListMutex_;
+         std::list<sptr<INetConnCallback>> netConnCallbackList_;
+         bool isNetStateUpdated_ = false;
+-        std::shared_ptr<ffrt::queue> ffrtQueue_ = nullptr;
++        std::shared_ptr<AppExecFwk::EventHandler> callbackHandler_ = nullptr;
+     };
+ 
+ private:
+--- a/foundation/communication/netmanager_base/frameworks/native/netconnclient/src/net_conn_client.cpp	2026-11-05 11:46:42.885966206 +0800
++++ b/foundation/communication/netmanager_base/frameworks/native/netconnclient/src/net_conn_client.cpp	2026-11-05 11:46:42.921967780 +0800
+@@ -28,7 +28,8 @@
+ #include "net_supplier_callback_stub.h"
+ #include "system_ability_status_change_stub.h"
+ #include "netmanager_base_permission.h"
+-#include "ffrt.h"
++#include "event_handler.h"
++#include "event_runner.h"
+ 
+ static constexpr const int32_t MIN_VALID_NETID = 100;
+ static constexpr const int32_t MIN_VALID_INTERNAL_NETID = 1;
+@@ -1437,7 +1438,9 @@
+ 
+ NetConnClient::NetConnCallbackManager::NetConnCallbackManager()
+ {
+-    ffrtQueue_ = std::make_shared<ffrt::queue>("NetConnClient");
++    // [oh-kit/netconn patch 0002] serial EventRunner replaces ffrt::queue("NetConnClient")
++    callbackHandler_ = std::make_shared<AppExecFwk::EventHandler>(
++        AppExecFwk::EventRunner::Create("NetConnClient"));
+ }
+ 
+ int32_t NetConnClient::NetConnCallbackManager::NetAvailable(sptr<NetHandle> &netHandle)
+@@ -1453,7 +1456,7 @@
+     std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
+     std::list<sptr<INetConnCallback>> tmpList(netConnCallbackList_);
+     lock.unlock();
+-    ffrtQueue_->submit([tmpList, netId = netHandle->GetNetId()]() {
++    callbackHandler_->PostTask([tmpList, netId = netHandle->GetNetId()]() {
+         auto tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
+         for (auto& cb : tmpList) {
+             cb->NetAvailable(tmpNetHandler);
+@@ -1477,7 +1480,7 @@
+     if (netAllCap != nullptr) {
+         tmpNetAllCap = sptr<NetAllCapabilities>::MakeSptr(*netAllCap);
+     }
+-    ffrtQueue_->submit([tmpList, netId = netHandle->GetNetId(), tmpNetAllCap]() {
++    callbackHandler_->PostTask([tmpList, netId = netHandle->GetNetId(), tmpNetAllCap]() {
+         auto tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
+         for (auto& cb : tmpList) {
+             cb->NetCapabilitiesChange(tmpNetHandler, tmpNetAllCap);
+@@ -1501,7 +1504,7 @@
+     if (info != nullptr) {
+         tmpInfo = sptr<NetLinkInfo>::MakeSptr(*info);
+     }
+-    ffrtQueue_->submit([tmpList, netId = netHandle->GetNetId(), tmpInfo]() {
++    callbackHandler_->PostTask([tmpList, netId = netHandle->GetNetId(), tmpInfo]() {
+         auto tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
+         for (auto& cb : tmpList) {
+             cb->NetConnectionPropertiesChange(tmpNetHandler, tmpInfo);
+@@ -1523,7 +1526,7 @@
+     std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
+     std::list<sptr<INetConnCallback>> tmpList(netConnCallbackList_);
+     lock.unlock();
+-    ffrtQueue_->submit([tmpList, netId = netHandle->GetNetId()]() {
++    callbackHandler_->PostTask([tmpList, netId = netHandle->GetNetId()]() {
+         auto tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
+         for (auto& cb : tmpList) {
+             cb->NetLost(tmpNetHandler);
+@@ -1541,7 +1544,7 @@
+     std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
+     std::list<sptr<INetConnCallback>> tmpList(netConnCallbackList_);
+     lock.unlock();
+-    ffrtQueue_->submit([tmpList]() {
++    callbackHandler_->PostTask([tmpList]() {
+         for (auto& cb : tmpList) {
+             cb->NetUnavailable();
+         }
+@@ -1554,7 +1557,7 @@
+     std::shared_lock<std::shared_mutex> lock(netConnCallbackListMutex_);
+     std::list<sptr<INetConnCallback>> tmpList(netConnCallbackList_);
+     lock.unlock();
+-    ffrtQueue_->submit([tmpList, netId = netHandle->GetNetId(), blocked]() {
++    callbackHandler_->PostTask([tmpList, netId = netHandle->GetNetId(), blocked]() {
+         auto tmpNetHandler = sptr<NetHandle>::MakeSptr(netId);
+         for (auto& cb : tmpList) {
+             cb->NetBlockStatusChange(tmpNetHandler, blocked);
+@@ -1605,7 +1608,7 @@
+ // LCOV_EXCL_START
+ #ifndef NETMANAGER_TEST
+     auto wp = wptr<NetConnClient::NetConnCallbackManager>(this);
+-    ffrtQueue_->submit([wp, callback, tempNetHandler, tempNetAllCap, tempNetLinkInfo]() {
++    callbackHandler_->PostTask([wp, callback, tempNetHandler, tempNetAllCap, tempNetLinkInfo]() {
+         if (auto sharedClient = wp.promote()) {
+             sharedClient->PostTriggerNetChange(callback, tempNetHandler, tempNetAllCap, tempNetLinkInfo);
+         }

@@ -1,0 +1,149 @@
+diff --git a/base/account/os_account/services/accountmgr/src/osaccount/os_account_control_file_manager.cpp b/base/account/os_account/services/accountmgr/src/osaccount/os_account_control_file_manager.cpp
+index 6b19da0..c7fa1d4 100644
+--- a/base/account/os_account/services/accountmgr/src/osaccount/os_account_control_file_manager.cpp
++++ b/base/account/os_account/services/accountmgr/src/osaccount/os_account_control_file_manager.cpp
+@@ -13,6 +13,9 @@
+  * limitations under the License.
+  */
+ #include "os_account_control_file_manager.h"
++#ifdef OH_ADAPTER_ANDROID
++#include "account_delete_coordinator.h"
++#endif
+ #include <dirent.h>
+ #include <string>
+ #include <pthread.h>
+@@ -206,6 +209,18 @@ ErrCode OsAccountControlFileManager::GetOsAccountConfig(OsAccountConfig &config)
+ #ifdef ENABLE_FILE_WATCHER
+ bool OsAccountControlFileManager::RecoverAccountData(const std::string &fileName, const int32_t id)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    if (id > Constants::START_USER_ID) {
++        bool restored = false;
++        auto restore = [&] { restored = RestoreUnfencedAccountData(fileName, id); };
++        return AccountDelete::RunUnfencedAccountWrite(Constants::USER_INFO_BASE, id, restore) && restored;
++    }
++    return RestoreUnfencedAccountData(fileName, id);
++}
++
++bool OsAccountControlFileManager::RestoreUnfencedAccountData(const std::string &fileName, int32_t id)
++{
++#endif
+ #if defined(HAS_KV_STORE_PART) && defined(DISTRIBUTED_FEATURE_ENABLED)
+     std::string recoverDataStr;
+     if (fileName == Constants::ACCOUNT_LIST_FILE_JSON_PATH) {
+@@ -649,6 +664,78 @@ ErrCode OsAccountControlFileManager::GetOsAccountList(std::vector<OsAccountInfo>
+     return ERR_OK;
+ }
+ 
++#ifdef OH_ADAPTER_ANDROID
++ErrCode OsAccountControlFileManager::ReadAccountDeleteReplica(const std::string &key, std::string &value)
++{
++#if defined(HAS_KV_STORE_PART) && defined(DISTRIBUTED_FEATURE_ENABLED)
++    if (osAccountDataBaseOperator_) {
++        return osAccountDataBaseOperator_->ReadOpenedAccountStore(key, value);
++    }
++#endif
++    (void)key;
++    (void)value;
++    return ERR_ACCOUNT_COMMON_INTERFACE_NOT_SUPPORT_ERROR;
++}
++
++void OsAccountControlFileManager::DeleteAccountDirectoryForTransaction(int32_t user)
++{
++    std::lock_guard<std::mutex> lock(accountInfoFileLock_);
++    accountFileOperator_->DeleteDirOrFile(Constants::USER_INFO_BASE + Constants::PATH_SEPARATOR +
++        std::to_string(user));
++}
++
++void OsAccountControlFileManager::DeleteAccountReplicaForTransaction([[maybe_unused]] int32_t user)
++{
++#if defined(HAS_KV_STORE_PART) && defined(DISTRIBUTED_FEATURE_ENABLED)
++    osAccountDataBaseOperator_->DelOsAccountFromDatabase(user);
++#endif
++}
++
++void OsAccountControlFileManager::DeleteAccountWatcherForTransaction([[maybe_unused]] int32_t user)
++{
++#ifdef ENABLE_FILE_WATCHER
++    auto path = Constants::USER_INFO_BASE + Constants::PATH_SEPARATOR + std::to_string(user);
++    accountFileWatcherMgr_.DeleteAccountInfoDigest(path + Constants::PATH_SEPARATOR + Constants::USER_INFO_FILE_NAME);
++    accountFileWatcherMgr_.DeleteAccountInfoDigest(path + DISTRIBUTED_ACCOUNT_FILE_NAME);
++    accountFileWatcherMgr_.RemoveFileWatcher(user, path + Constants::PATH_SEPARATOR + Constants::USER_INFO_FILE_NAME);
++    accountFileWatcherMgr_.RemoveFileWatcher(user, path + DISTRIBUTED_ACCOUNT_FILE_NAME);
++#endif
++}
++
++bool OsAccountControlFileManager::HasAccountDeleteWatcher([[maybe_unused]] int32_t user)
++{
++#ifdef ENABLE_FILE_WATCHER
++    std::lock_guard<std::mutex> lock(accountFileWatcherMgr_.fileWatcherMgrLock_);
++    for (const auto &item : accountFileWatcherMgr_.fileNameMgrMap_) {
++        if (item.second && item.second->GetLocalId() == user) {
++            return true;
++        }
++    }
++#endif
++    return false;
++}
++
++bool OsAccountControlFileManager::VerifyAccountDeleteWatcherDigest(
++    [[maybe_unused]] const std::string &path, [[maybe_unused]] const std::string &bytes)
++{
++#if defined(ENABLE_FILE_WATCHER) && defined(HAS_HUKS_PART)
++    uint8_t expected[ALG_COMMON_SIZE] {};
++    uint8_t actual[ALG_COMMON_SIZE] {};
++    return !bytes.empty() && GenerateAccountInfoDigest(bytes, expected, ALG_COMMON_SIZE) == ERR_OK &&
++        accountFileWatcherMgr_.GetAccountInfoDigestFromFile(path, actual, ALG_COMMON_SIZE) == ERR_OK &&
++        std::equal(std::begin(expected), std::end(expected), std::begin(actual));
++#else
++    return false;
++#endif
++}
++
++void OsAccountControlFileManager::DeleteAccountListEntryForTransaction(int32_t user)
++{
++    std::lock_guard<std::mutex> lock(accountInfoFileLock_);
++    UpdateAccountList(std::to_string(user), false);
++}
++#endif
++
+ ErrCode OsAccountControlFileManager::GetOsAccountInfoById(const int id, OsAccountInfo &osAccountInfo)
+ {
+     std::string path = Constants::USER_INFO_BASE + Constants::PATH_SEPARATOR + std::to_string(id) +
+@@ -656,6 +743,23 @@ ErrCode OsAccountControlFileManager::GetOsAccountInfoById(const int id, OsAccoun
+     ErrCode err = accountFileOperator_->CheckFileExistence(path);
+     if (err != ERR_OK) {
+         ACCOUNT_LOGE("File %{public}s does not exist err, errcode=%{public}d", path.c_str(), err);
++#ifdef OH_ADAPTER_ANDROID
++        if (id > Constants::START_USER_ID) {
++            bool loaded = false;
++            auto repair = [&] {
++                loaded = GetOsAccountFromDatabase("", id, osAccountInfo) == ERR_OK;
++                if (loaded) {
++                    (void)InsertOsAccount(osAccountInfo);
++                }
++            };
++            if (!AccountDelete::RunUnfencedAccountWrite(Constants::USER_INFO_BASE, id, repair)) {
++                return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++            }
++            if (loaded) {
++                return ERR_OK;
++            }
++        } else
++#endif
+         if (GetOsAccountFromDatabase("", id, osAccountInfo) == ERR_OK) {
+             InsertOsAccount(osAccountInfo);
+             return ERR_OK;
+@@ -1194,6 +1298,12 @@ ErrCode OsAccountControlFileManager::InsertOsAccount(OsAccountInfo &osAccountInf
+ 
+ ErrCode OsAccountControlFileManager::DelOsAccount(const int id)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    if (id > Constants::START_USER_ID) {
++        // Legacy creation rollback must first prove its original creation transaction.
++        return ERR_ACCOUNT_COMMON_INTERFACE_NOT_SUPPORT_ERROR;
++    }
++#endif
+     ACCOUNT_LOGD("Enter");
+     if (id <= Constants::START_USER_ID || id > Constants::MAX_USER_ID) {
+         ACCOUNT_LOGE("Ivalid input id %{public}d to delete!", id);

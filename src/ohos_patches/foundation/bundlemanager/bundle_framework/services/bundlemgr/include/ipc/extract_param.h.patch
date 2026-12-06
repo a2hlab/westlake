@@ -1,0 +1,31 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/ipc/extract_param.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/ipc/extract_param.h
+@@ -29,7 +29,10 @@
+     RESOURCE,
+     RES_FILE,
+     HNPS_FILE,
+-    NPAPI_PLUGIN
++    NPAPI_PLUGIN,
++    APK_RESOURCES_HAP,  // adapter project: APK_RESOURCES_HAP
++    APK_NATIVE_LIBS,    // adapter: extract APK native .so into the bundle dir
++    APK_DEXOPT          // adapter: install-time dexopt on the deployed base.apk
+ };
+ 
+ struct ExtractParam : public Parcelable {
+@@ -41,6 +44,16 @@
+     bool needRemoveOld = false;
+     bool needFakeDecompression = false;
+     bool isSystemApp = false;
++    // adapter project (APK_DEXOPT only, ignored by every other type): the
++    // bundle's uid, so installd can prepare the ART profile directories
++    // (/data/misc/profiles/{cur/<n>,ref}/<bundleName>) with the right owner,
++    // and the dexopt reason ("install" / "bg-dexopt" / "cmdline") that
++    // selects the compiler filter (AOSP Dexopter semantics).  The bundle
++    // name is the upstream bundleName field above.  Both libbms and
++    // libinstalls compile this struct; they are built and deployed
++    // together, so the layout change crosses no ABI boundary.
++    int32_t uid = -1;
++    std::string reason;
+ 
+     std::string ToString() const;
+     bool ReadFromParcel(Parcel &parcel);

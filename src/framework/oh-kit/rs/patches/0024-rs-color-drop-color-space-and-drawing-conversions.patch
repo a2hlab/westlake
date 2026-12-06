@@ -1,0 +1,95 @@
+# oh-shim patch 0024 - rs_color.cpp: no wide-gamut conversion, no Drawing conversion (B1).
+# rs_color.cpp joins the rs set for RSColor's real implementation (the 7.0.0.39
+# default ctor initializes headroom_ through the non-inline Float32ToFloat16).
+#   ConvertToP3ColorSpace / ConvertToSRGBColorSpace / ConvertToBT2020ColorSpace:
+#     their #ifndef ROSEN_CROSS_PLATFORM conversion blocks (graphic_2d color_manager
+#     ColorSpaceConvertor) are removed, leaving the bodies upstream itself compiles
+#     in a ROSEN_CROSS_PLATFORM build - i.e. no conversion. They stay defined:
+#     RSColor::operator+ / operator== call them for mixed color spaces. The app
+#     process only uses sRGB ARGB colors (RSColor::FromArgbInt).
+#   ConvertToDrawingColor (2d_graphics Drawing::Color): deleted outright -
+#     non-virtual, no caller in the compiled rs / wm sets; a future caller fails
+#     loudly at link time.
+# ROSEN_CROSS_PLATFORM is NOT defined globally: it switches other rs behaviour too.
+# Added 2026-11-05 (P1.2, user approved; revised after the operator+/== callers).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/common/rs_color.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/common/rs_color.cpp
+@@ -438,72 +438,20 @@
+ 
+ void RSColor::ConvertToP3ColorSpace()
+ {
+-#ifndef ROSEN_CROSS_PLATFORM
+-    if (colorSpace_ == GraphicColorGamut::GRAPHIC_COLOR_GAMUT_DISPLAY_P3) {
+-        return;
+-    }
+-    OHOS::ColorManager::Vector3 rgbF = {GetRedF(), GetGreenF(), GetBlueF()};
+-    OHOS::ColorManager::Vector3 rgbInP3 = rgbF;
+-    if (GetColorSpace() == GraphicColorGamut::GRAPHIC_COLOR_GAMUT_BT2020) {
+-        rgbInP3 = OHOS::ColorManager::ColorSpaceConvertor::ConvertBT2020ToP3ColorSpace(rgbF);
+-        alpha_ = GetAlpha();
+-    } else {
+-        rgbInP3 = OHOS::ColorManager::ColorSpaceConvertor::ConvertSRGBToP3ColorSpace(rgbF);
+-    }
+-    red_ = static_cast<int16_t>(round(rgbInP3[COLOR_ARRAY_RED_INDEX] * RGB_MAX_VALUE));
+-    green_ = static_cast<int16_t>(round(rgbInP3[COLOR_ARRAY_GREEN_INDEX] * RGB_MAX_VALUE));
+-    blue_ = static_cast<int16_t>(round(rgbInP3[COLOR_ARRAY_BLUE_INDEX] * RGB_MAX_VALUE));
+-    colorSpace_ = GraphicColorGamut::GRAPHIC_COLOR_GAMUT_DISPLAY_P3;
+-#endif
++    // oh-shim (rs patch 0024): no conversion - the upstream ROSEN_CROSS_PLATFORM
++    // behaviour (graphic_2d color_manager not ported; app colors are sRGB ARGB).
+ }
+ 
+ void RSColor::ConvertToSRGBColorSpace()
+ {
+-#ifndef ROSEN_CROSS_PLATFORM
+-    if (colorSpace_ == GraphicColorGamut::GRAPHIC_COLOR_GAMUT_SRGB) {
+-        return;
+-    }
+-    OHOS::ColorManager::Vector3 rgbF = {GetRedF(), GetGreenF(), GetBlueF()};
+-    OHOS::ColorManager::Vector3 rgbInSRGB = rgbF;
+-    if (GetColorSpace() == GraphicColorGamut::GRAPHIC_COLOR_GAMUT_BT2020) {
+-        rgbInSRGB = OHOS::ColorManager::ColorSpaceConvertor::ConvertBT2020ToSRGBColorSpace(rgbF);
+-        alpha_ = GetAlpha();
+-    } else {
+-        rgbInSRGB = OHOS::ColorManager::ColorSpaceConvertor::ConvertP3ToSRGBColorSpace(rgbF);
+-    }
+-    red_ = static_cast<int16_t>(round(rgbInSRGB[COLOR_ARRAY_RED_INDEX] * RGB_MAX_VALUE));
+-    green_ = static_cast<int16_t>(round(rgbInSRGB[COLOR_ARRAY_GREEN_INDEX] * RGB_MAX_VALUE));
+-    blue_ = static_cast<int16_t>(round(rgbInSRGB[COLOR_ARRAY_BLUE_INDEX] * RGB_MAX_VALUE));
+-    colorSpace_ = GraphicColorGamut::GRAPHIC_COLOR_GAMUT_SRGB;
+-#endif
++    // oh-shim (rs patch 0024): no conversion - the upstream ROSEN_CROSS_PLATFORM
++    // behaviour (graphic_2d color_manager not ported; app colors are sRGB ARGB).
+ }
+ 
+ void RSColor::ConvertToBT2020ColorSpace()
+ {
+-#ifndef ROSEN_CROSS_PLATFORM
+-    if (GetColorSpace() == GraphicColorGamut::GRAPHIC_COLOR_GAMUT_BT2020) {
+-        return;
+-    }
+-    OHOS::ColorManager::Vector3 rgbF = {GetRedF(), GetGreenF(), GetBlueF()};
+-    OHOS::ColorManager::Vector3 rgbInBT2020 = rgbF;
+-    if (GetColorSpace() == GraphicColorGamut::GRAPHIC_COLOR_GAMUT_DISPLAY_P3) {
+-        rgbInBT2020 = OHOS::ColorManager::ColorSpaceConvertor::ConvertP3ToBT2020ColorSpace(rgbF);
+-    } else {
+-        rgbInBT2020 = OHOS::ColorManager::ColorSpaceConvertor::ConvertSRGBToBT2020ColorSpace(rgbF);
+-    }
+-    redF_ = Float32ToFloat16(rgbInBT2020[COLOR_ARRAY_RED_INDEX]);
+-    greenF_ = Float32ToFloat16(rgbInBT2020[COLOR_ARRAY_GREEN_INDEX]);
+-    blueF_ = Float32ToFloat16(rgbInBT2020[COLOR_ARRAY_BLUE_INDEX]);
+-    alphaF_ = Float32ToFloat16(GetAlphaF());
+-    colorSpace_ = GraphicColorGamut::GRAPHIC_COLOR_GAMUT_BT2020;
+-#endif
+-}
+-
+-Drawing::Color RSColor::ConvertToDrawingColor() const
+-{
+-    auto color = Drawing::Color(AsArgbInt());
+-    color.SetPlaceholder(GetPlaceholder());
+-    return color;
++    // oh-shim (rs patch 0024): no conversion - the upstream ROSEN_CROSS_PLATFORM
++    // behaviour (graphic_2d color_manager not ported; app colors are sRGB ARGB).
+ }
+ 
+ void RSColor::Dump(std::string& out) const

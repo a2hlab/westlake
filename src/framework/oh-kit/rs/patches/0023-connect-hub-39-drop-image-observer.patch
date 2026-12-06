@@ -1,0 +1,38 @@
+# oh-kit/rs patch 0023 (7.0.0.39) - B2 trim of a dependency the 7.0.0.39
+# connect hub added: AppExecFwk::AppImageObserverManager (ability_runtime
+# image-creation probe). needRefresh of CreateConnection /
+# CreateRenderConnection becomes false: no app-image refresh is requested.
+# (The rs_render_thread.h include it also added is dropped by patch 0008.)
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1, design SceneBoard_Window_Bridge_P1 4.3).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
+@@ -15,7 +15,6 @@
+ 
+ #include "rs_render_service_connect_hub.h"
+ 
+-#include "app_image_observer_manager.h"
+ #include <if_system_ability_manager.h>
+ #include <iremote_stub.h>
+ #include <iservice_registry.h>
+@@ -237,7 +236,9 @@
+         ROSEN_LOGE("RSRenderServiceConnectHub::%{public}s connHub is nullptr", __func__);
+         return INVALID_TOKEN_MASK_ID;
+     }
+-    bool needRefresh = AppExecFwk::AppImageObserverManager::GetInstance().IsBeforeImageCreationPoint();
++    // oh-shim B2: AppImageObserverManager (ability_runtime image-creation probe)
++    // is not ported; no app-image refresh is requested.
++    bool needRefresh = false;
+ 
+     auto oldTokenMaskId = connHub->FindTokenMaskIdByRenderRemote(connectToRenderRemote);
+     if (oldTokenMaskId != INVALID_TOKEN_MASK_ID) {
+@@ -321,7 +322,9 @@
+     if (token_ == nullptr) {
+         token_ = new IRemoteStub<RSIConnectionToken>();
+     }
+-    bool needRefresh = AppExecFwk::AppImageObserverManager::GetInstance().IsBeforeImageCreationPoint();
++    // oh-shim B2: AppImageObserverManager (ability_runtime image-creation probe)
++    // is not ported; no app-image refresh is requested.
++    bool needRefresh = false;
+     ROSEN_LOGI("RSRenderServiceConnectHub call CreateConnection, needRefresh:[%{public}d]", needRefresh);
+     auto [conn, renderConn] = renderService->CreateConnection(token_, needRefresh);
+ 

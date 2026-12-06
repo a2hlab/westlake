@@ -1,0 +1,14 @@
+frameworks/av/media/aidl/audio-permission-aidl-cpp-source
+frameworks/av/media/aidl/av-types-aidl-cpp-source
+frameworks/av/media/libaudioclient/audioclient-types-aidl-cpp-source
+frameworks/av/media/libaudioclient/audioflinger-aidl-cpp-source
+frameworks/av/media/libaudioclient/audiopolicy-aidl-cpp-source
+frameworks/av/media/libaudioclient/audiopolicy-types-aidl-cpp-source
+frameworks/av/media/libaudioclient/capture_state_listener-aidl-cpp-source
+frameworks/av/media/libaudioclient/effect-aidl-cpp-source
+frameworks/av/media/libaudioclient/spatializer-aidl-cpp-source
+frameworks/av/media/libaudioclient/volumegroupcallback-aidl-cpp-source
+frameworks/av/media/libshmem/shared-file-region-aidl-cpp-source
+frameworks/av/media/libmediametrics/mediametricsservice-aidl-V1-cpp-source
+system/hardware/interfaces/media/android.media.audio.common.types-V5-cpp-source
+frameworks/native/libs/permission/framework-permission-aidl-cpp-source

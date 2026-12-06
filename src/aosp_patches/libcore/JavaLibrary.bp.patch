@@ -1,0 +1,18 @@
+--- a/libcore/JavaLibrary.bp
++++ b/libcore/JavaLibrary.bp
+@@ -360,6 +360,7 @@
+     apex_available: [
+         "com.android.art",
+         "com.android.art.debug",
++        "//apex_available:platform",
+     ],
+     defaults: [
+         "core_r8_optimize_defaults",
+@@ -433,6 +434,7 @@
+     apex_available: [
+         "com.android.art",
+         "com.android.art.debug",
++        "//apex_available:platform",
+     ],
+     defaults: [
+         "core_r8_optimize_defaults",

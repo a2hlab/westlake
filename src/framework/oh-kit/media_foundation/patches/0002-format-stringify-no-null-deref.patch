@@ -1,0 +1,59 @@
+--- a/foundation/multimedia/media_foundation/src/meta/format.cpp
++++ b/foundation/multimedia/media_foundation/src/meta/format.cpp
+@@ -471,29 +471,49 @@
+     return formatVecMap_;
+ }
+ 
++// oh-adapter: Stringify is logging-only, yet the by-value AnyCast<T>(const Any&)
++// it used dereferences the nullptr that the pointer form returns on a type
++// mismatch.  GetValueType() answers FORMAT_TYPE_INT32 for every Any it cannot
++// classify (enum- and bool-typed values reach here through Meta::FromParcel's
++// per-key defaults), so an output format carrying such a value crashed the
++// av_codec listener thread inside CodecClient::OnOutputFormatChanged
++// (measured 2026-09-20: SIGSEGV addr 0 at Format::Stringify+260 in the
++// head-line app, HEVC 720x1280).  Cast through the pointer form and print the
++// value's type name instead of dereferencing.
++namespace {
++template <typename T>
++std::string StringifyAs(const Any &value)
++{
++    const T *p = AnyCast<T>(&value);
++    return p != nullptr ? std::to_string(*p) : std::string("<") + std::string(value.TypeName()) + ">";
++}
++}  // namespace
++
+ std::string Format::Stringify() const
+ {
+     std::stringstream dumpStream;
+     for (auto iter = meta_->begin(); iter != meta_->end(); ++iter) {
+         switch (GetValueType(iter->first)) {
+             case FORMAT_TYPE_INT32:
+-                dumpStream << iter->first << " = " << std::to_string(AnyCast<int32_t>(iter->second)) << " | ";
++                dumpStream << iter->first << " = " << StringifyAs<int32_t>(iter->second) << " | ";
+                 break;
+             case FORMAT_TYPE_UINT32:
+-                dumpStream << iter->first << " = " << std::to_string(AnyCast<uint32_t>(iter->second)) << " | ";
++                dumpStream << iter->first << " = " << StringifyAs<uint32_t>(iter->second) << " | ";
+                 break;
+             case FORMAT_TYPE_INT64:
+-                dumpStream << iter->first << " = " << std::to_string(AnyCast<int64_t>(iter->second)) << " | ";
++                dumpStream << iter->first << " = " << StringifyAs<int64_t>(iter->second) << " | ";
+                 break;
+             case FORMAT_TYPE_FLOAT:
+-                dumpStream << iter->first << " = " << std::to_string(AnyCast<float>(iter->second)) << " | ";
++                dumpStream << iter->first << " = " << StringifyAs<float>(iter->second) << " | ";
+                 break;
+             case FORMAT_TYPE_DOUBLE:
+-                dumpStream << iter->first << " = " << std::to_string(AnyCast<double>(iter->second)) << " | ";
++                dumpStream << iter->first << " = " << StringifyAs<double>(iter->second) << " | ";
+                 break;
+-            case FORMAT_TYPE_STRING:
+-                dumpStream << iter->first << " = " << AnyCast<std::string>(iter->second) << " | ";
++            case FORMAT_TYPE_STRING: {
++                const std::string *s = AnyCast<std::string>(&(iter->second));
++                dumpStream << iter->first << " = " << (s != nullptr ? *s : std::string("<not a string>")) << " | ";
+                 break;
++            }
+             case FORMAT_TYPE_ADDR: {
+                 Any *value = const_cast<Any *>(&(iter->second));
+                 if (AnyCast<std::vector<uint8_t>>(value) != nullptr) {

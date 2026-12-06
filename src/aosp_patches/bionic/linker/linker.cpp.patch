@@ -1,0 +1,117 @@
+--- a/bionic/linker/linker.cpp
++++ b/bionic/linker/linker.cpp
+@@ -97,9 +97,12 @@
+ static uint64_t g_module_load_counter = 0;
+ static uint64_t g_module_unload_counter = 0;
+ 
+-static const char* const kLdConfigArchFilePath = "/system/etc/ld.config." ABI_STRING ".txt";
++// OH-Adapter direction 2 [N3]: the Bionic-world namespace config lives under
++// /system/android/etc; /system/etc belongs to the OH (musl) rootfs.
++// Design: aosp_lib_adapter_design.html section 5.1 N3 / app_fwk_bionic_design.html 3.2.5.
++static const char* const kLdConfigArchFilePath = "/system/android/etc/ld.config." ABI_STRING ".txt";
+ 
+-static const char* const kLdConfigFilePath = "/system/etc/ld.config.txt";
++static const char* const kLdConfigFilePath = "/system/android/etc/ld.config.txt";
+ static const char* const kLdConfigVndkLiteFilePath = "/system/etc/ld.config.vndk_lite.txt";
+ 
+ static const char* const kLdGeneratedConfigFilePath = "/linkerconfig/ld.config.txt";
+@@ -122,10 +125,21 @@
+ 
+ static const char* const kAsanLibDirPrefix = "/data/asan";
+ 
++// OH-Adapter direction 2 [N3] fallback: with ld.config.txt missing or
++// unparsable, the no-config default namespace must still resolve from the
++// Bionic world only.  /system/lib and /system/lib64 hold same-named OH musl
++// libraries, and loading one into a Bionic process is fatal.
++#if defined(__LP64__)
++static const char* const kAdapterLibDir      = "/system/android/lib64";
++static const char* const kAdapterOhKitLibDir = "/system/android/lib64/oh-kit";
++#else
++static const char* const kAdapterLibDir      = "/system/android/lib";
++static const char* const kAdapterOhKitLibDir = "/system/android/lib/oh-kit";
++#endif
++
+ static const char* const kDefaultLdPaths[] = {
+-  kSystemLibDir,
+-  kOdmLibDir,
+-  kVendorLibDir,
++  kAdapterLibDir,
++  kAdapterOhKitLibDir,
+   nullptr
+ };
+ 
+@@ -1051,6 +1065,65 @@
+   return -1;
+ }
+ 
++// OH-Adapter direction 2 [N4]: absolute-path dlopen of Bionic core libraries.
++// On Android /system/lib64/{libc,libm,libdl}.so are Bionic and libOpenSLES.so is
++// the NDK library.  On OH the same paths belong to the OH (musl) rootfs:
++// /system/lib64/libc.so is the musl loader (-> ../lib/ld-musl-aarch64.so.1),
++// libOpenSLES.so is OH's own build, and libm.so / libdl.so do not exist.  Apps
++// that dlopen these by absolute path -- integrity SDKs fetching pristine libc
++// stubs, e.g. Alibaba SecurityGuard libsgmainso: dlopen("/system/lib64/libc.so",
++// RTLD_NOW) -- would map OH musl into this Bionic process and crash in its
++// constructor (__musl_socket_initialize -> __get_vdso_info).  Exactly these
++// paths are opened from the Bionic tree instead; load_library() then finds the
++// library already loaded by inode and returns it, as Android does.  The remap
++// sits in open_library's slash branch, so it covers every absolute name that
++// reaches it: dlopen, absolute DT_NEEDED entries and LD_PRELOAD paths alike.
++// Any other path is opened as given.  Each remap is logged once per process.
++// Design: compat/bionic_customize_impl_design_v3.html 4.3.
++struct OhBionicPathRemap {
++  const char* from;
++  const char* to;
++};
++
++static const OhBionicPathRemap kOhBionicPathRemaps[] = {
++#if defined(__LP64__)
++  {"/system/lib64/libc.so",                          "/system/android/lib64/libc.so"},
++  {"/system/lib64/libm.so",                          "/system/android/lib64/libm.so"},
++  {"/system/lib64/libdl.so",                         "/system/android/lib64/libdl.so"},
++  {"/system/lib64/libOpenSLES.so",                   "/system/android/lib64/libOpenSLES.so"},
++  {"/apex/com.android.runtime/lib64/bionic/libc.so", "/system/android/lib64/libc.so"},
++  {"/apex/com.android.runtime/lib64/bionic/libm.so", "/system/android/lib64/libm.so"},
++  {"/apex/com.android.runtime/lib64/bionic/libdl.so", "/system/android/lib64/libdl.so"},
++#else
++  {"/system/lib/libc.so",                            "/system/android/lib/libc.so"},
++  {"/system/lib/libm.so",                            "/system/android/lib/libm.so"},
++  {"/system/lib/libdl.so",                           "/system/android/lib/libdl.so"},
++  {"/system/lib/libOpenSLES.so",                     "/system/android/lib/libOpenSLES.so"},
++  {"/apex/com.android.runtime/lib/bionic/libc.so",   "/system/android/lib/libc.so"},
++  {"/apex/com.android.runtime/lib/bionic/libm.so",   "/system/android/lib/libm.so"},
++  {"/apex/com.android.runtime/lib/bionic/libdl.so",  "/system/android/lib/libdl.so"},
++#endif
++};
++
++static constexpr size_t kOhBionicPathRemapCount =
++    sizeof(kOhBionicPathRemaps) / sizeof(kOhBionicPathRemaps[0]);
++static bool g_oh_bionic_path_remap_logged[kOhBionicPathRemapCount];
++
++// Called with g_dl_mutex held (dlopen) or before other threads exist (startup).
++static const char* oh_remap_bionic_path(const char* name) {
++  for (size_t i = 0; i < kOhBionicPathRemapCount; ++i) {
++    if (strcmp(name, kOhBionicPathRemaps[i].from) == 0) {
++      if (!g_oh_bionic_path_remap_logged[i]) {
++        g_oh_bionic_path_remap_logged[i] = true;
++        DL_WARN("oh-adapter: \"%s\" is the OH library on this system; opening the Bionic \"%s\" instead",
++                name, kOhBionicPathRemaps[i].to);
++      }
++      return kOhBionicPathRemaps[i].to;
++    }
++  }
++  return name;
++}
++
+ static int open_library(android_namespace_t* ns,
+                         ZipArchiveCache* zip_archive_cache,
+                         const char* name, soinfo *needed_by,
+@@ -1059,7 +1132,7 @@
+ 
+   // If the name contains a slash, we should attempt to open it directly and not search the paths.
+   if (strchr(name, '/') != nullptr) {
+-    return open_library_at_path(zip_archive_cache, name, file_offset, realpath);
++    return open_library_at_path(zip_archive_cache, oh_remap_bionic_path(name), file_offset, realpath);
+   }
+ 
+   // LD_LIBRARY_PATH has the highest priority. We don't have to check accessibility when searching

@@ -1,0 +1,10 @@
+--- a/foundation/multimedia/audio_framework/frameworks/native/audioutils/include/volume_ramp.h
++++ b/foundation/multimedia/audio_framework/frameworks/native/audioutils/include/volume_ramp.h
+@@ -20,6 +20,7 @@
+ #include <map>
+ #include <mutex>
+ #include <cmath>
++#include <vector>  // oh-kit: std::vector members
+ 
+ namespace OHOS {
+ namespace AudioStandard {

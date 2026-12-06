@@ -1,0 +1,484 @@
+/*
+ * Copyright (c) 2021-2023 Huawei Device Co., Ltd.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+#ifndef ROSEN_RENDER_SERVICE_BASE_TRANSACTION_RS_RENDER_SERVICE_CLIENT_H
+#define ROSEN_RENDER_SERVICE_BASE_TRANSACTION_RS_RENDER_SERVICE_CLIENT_H
+
+#include <functional>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <shared_mutex>
+#include <refbase.h>
+#include "common/rs_common_def.h"
+#ifndef ENABLE_RS_PROXY
+#include <surface_type.h>
+#ifndef ROSEN_CROSS_PLATFORM
+#include <surface.h>
+#include <transaction/transaction.h>
+#include <utility>
+#endif
+
+#include "common/rs_event_def.h"
+#include "common/rs_self_draw_rect_change_callback_constraint.h"
+#include "ipc_callbacks/buffer_available_callback.h"
+#include "ipc_callbacks/iapplication_agent.h"
+#include "ipc_callbacks/rs_surface_buffer_callback.h"
+#include "ipc_callbacks/screen_change_callback.h"
+#include "ipc_callbacks/screen_supported_hdr_formats_callback.h"
+#include "ipc_callbacks/screen_switching_notify_callback.h"
+#include "ipc_callbacks/rs_transaction_callback.h"
+#include "ipc_callbacks/rs_transaction_data_callback.h"
+#include "ipc_callbacks/rs_delegate_composite_callback.h"
+#include "memory/rs_memory_graphic.h"
+#include "platform/drawing/rs_surface.h"
+#endif
+#include "rs_render_service_client_info.h"
+#include "screen_manager/screen_types.h"
+#ifndef ENABLE_RS_PROXY
+#include "rs_hrp_service.h"
+#include "rs_irender_client.h"
+#include "variable_frame_rate/rs_variable_frame_rate.h"
+#include "screen_manager/rs_screen_capability.h"
+#include "screen_manager/rs_screen_data.h"
+#include "screen_manager/rs_screen_hdr_capability.h"
+#include "screen_manager/rs_screen_mode_info.h"
+#include "screen_manager/rs_surface_region_config.h"
+#include "screen_manager/screen_types.h"
+#include "screen_manager/rs_virtual_screen_resolution.h"
+#include "vsync_receiver.h"
+#include "ipc_callbacks/rs_iocclusion_change_callback.h"
+#include "rs_hgm_config_data.h"
+#include "rs_occlusion_data.h"
+#include "rs_self_drawing_node_rect_data.h"
+#include "rs_uiextension_data.h"
+#include "info_collection/rs_gpu_dirty_region_collection.h"
+#include "info_collection/rs_hardware_compose_disabled_reason_collection.h"
+#include "info_collection/rs_layer_compose_collection.h"
+#include "utils/scalar.h"
+#include "rs_client_render_comm_def_info.h"
+#endif
+namespace OHOS {
+namespace Rosen {
+#ifndef ENABLE_RS_PROXY
+// normal callback functor for client users.
+using ScreenChangeCallback = std::function<void(ScreenId, ScreenEvent, ScreenChangeReason, sptr<IRemoteObject>)>;
+using BrightnessInfoChangeCallback = std::function<void(ScreenId, BrightnessInfo)>;
+using ScreenSwitchingNotifyCallback = std::function<void(bool)>;
+using ActiveScreenIdChangedCallback = std::function<void(ScreenId)>;
+using ScreenSupportedHDRFormatsCallback = std::function<void(ScreenId,
+    std::vector<ScreenHDRFormat>& specialHdrFormats)>;
+using BufferAvailableCallback = std::function<void()>;
+using BufferClearCallback = std::function<void()>;
+using OcclusionChangeCallback = std::function<void(std::shared_ptr<RSOcclusionData>)>;
+using SurfaceOcclusionChangeCallback = std::function<void(float)>;
+using HgmConfigChangeCallback = std::function<void(std::shared_ptr<RSHgmConfigData>)>;
+using HgmRefreshRateModeChangeCallback = std::function<void(int32_t)>;
+using HgmRefreshRateUpdateCallback = std::function<void(int32_t)>;
+using FrameRateLinkerExpectedFpsUpdateCallback = std::function<void(int32_t, const std::string&, int32_t)>;
+using UIExtensionCallback = std::function<void(std::shared_ptr<RSUIExtensionData>, uint64_t)>;
+using SelfDrawingNodeRectChangeCallback = std::function<void(std::shared_ptr<RSSelfDrawingNodeRectData>)>;
+using FirstFrameCommitCallback = std::function<void(uint64_t, int64_t)>;
+#endif
+class RSB_EXPORT RSRenderServiceClient
+#ifndef ENABLE_RS_PROXY
+ : public RSIRenderClient
+#endif
+{
+public:
+    RSRenderServiceClient() = default;
+    virtual ~RSRenderServiceClient() = default;
+
+    RSRenderServiceClient(const RSRenderServiceClient&) = delete;
+    void operator=(const RSRenderServiceClient&) = delete;
+
+#ifndef ENABLE_RS_PROXY
+    void CommitTransaction(std::unique_ptr<RSTransactionData>& transactionData) override;
+    void ExecuteSynchronousTask(const std::shared_ptr<RSSyncTask>& task) override;
+#else
+    static std::shared_ptr<RSRenderServiceClient> CreateRenderServiceClient();
+#endif
+#ifndef ENABLE_RS_PROXY
+    bool GetUniRenderEnabled();
+
+    sptr<IRemoteObject> GetConnectToRenderToken(ScreenId screenId);
+
+    std::shared_ptr<VSyncReceiver> CreateVSyncReceiver(
+        const std::string& name,
+        const std::shared_ptr<OHOS::AppExecFwk::EventHandler> &looper = nullptr,
+        uint64_t id = 0,
+        NodeId windowNodeId = 0,
+        bool fromXcomponent = false);
+
+    int32_t GetPixelMapByProcessId(std::vector<PixelMapInfo>& pixelMapInfoVector, pid_t pid);
+
+    std::shared_ptr<Media::PixelMap> CreatePixelMapFromSurfaceId(uint64_t surfaceid,
+        const Rect &srcRect, bool transformEnabled = false);
+
+    ScreenId GetDefaultScreenId();
+    ScreenId GetActiveScreenId();
+
+    std::vector<ScreenId> GetAllScreenIds();
+
+#ifndef ROSEN_CROSS_PLATFORM
+
+    std::shared_ptr<RSSurface> CreateRSSurface(const sptr<Surface> &surface);
+
+    ScreenId CreateVirtualScreen(const std::string& name, uint32_t width, uint32_t height, sptr<Surface> surface,
+        ScreenId associatedScreenId = 0, int32_t flags = 0, std::vector<NodeId> whiteList = {});
+
+    int32_t SetVirtualScreenSurface(ScreenId id, sptr<Surface> surface);
+
+    // Multi-surface virtual screen APIs
+    int32_t AddVirtualScreenSurface(
+        ScreenId id, const std::vector<SurfaceRegionConfig>& surfaceConfigs);
+    int32_t RemoveVirtualScreenSurface(ScreenId id, const std::vector<sptr<Surface>>& surfaces);
+
+    // blacklist
+    int32_t SetVirtualScreenBlackList(ScreenId id, const std::vector<NodeId>& blackList);
+    int32_t AddVirtualScreenBlackList(ScreenId id, const std::vector<NodeId>& blackList);
+    int32_t RemoveVirtualScreenBlackList(ScreenId id, const std::vector<NodeId>& blackList);
+
+    // whitelist
+    int32_t AddVirtualScreenWhiteList(ScreenId id, const std::vector<NodeId>& whiteList);
+    int32_t RemoveVirtualScreenWhiteList(ScreenId id, const std::vector<NodeId>& whiteList);
+
+    int32_t SetVirtualScreenTypeBlackList(ScreenId id, std::vector<NodeType>& typeBlackListVector);
+#endif
+
+    int32_t SetVirtualScreenSecurityExemptionList(ScreenId id, const std::vector<NodeId>& securityExemptionList);
+
+    int32_t SetScreenSecurityMask(ScreenId id, std::shared_ptr<Media::PixelMap> securityMask);
+
+    int32_t SetMirrorScreenVisibleRect(ScreenId id, const Rect& mainScreenRect, bool supportRotation = false);
+
+    int32_t SetCastScreenEnableSkipWindow(ScreenId id, bool enable);
+
+    bool SetWatermark(const std::string& name, std::shared_ptr<Media::PixelMap> watermark,
+        uint32_t rowCount = 0, uint32_t colCount = 0);
+
+    bool SetUifirstScale(float scaleFactor);
+
+    void RemoveVirtualScreen(ScreenId id);
+
+    int32_t SetScreenChangeCallback(const ScreenChangeCallback& callback);
+
+    int32_t SetScreenSwitchingNotifyCallback(const ScreenSwitchingNotifyCallback& callback);
+
+    int32_t SetActiveScreenIdChangedCallback(const ActiveScreenIdChangedCallback& callback);
+
+#ifndef ROSEN_ARKUI_X
+    uint32_t SetScreenActiveMode(ScreenId id, uint32_t modeId);
+#endif // !ROSEN_ARKUI_X
+    void SetScreenRefreshRate(ScreenId id, int32_t sceneId, int32_t rate);
+
+    void SetRefreshRateMode(int32_t refreshRateMode);
+
+    void SyncFrameRateRange(FrameRateLinkerId id, const FrameRateRange& range,
+        int32_t animatorExpectedFrameRate);
+
+    void UnregisterFrameRateLinker(FrameRateLinkerId id);
+
+    int32_t SetBrightnessInfoChangeCallback(const BrightnessInfoChangeCallback& callback);
+
+    uint32_t GetScreenCurrentRefreshRate(ScreenId id);
+
+    void ForceRefreshOneFrameWithNextVSync();
+
+    int32_t GetCurrentRefreshRateMode();
+
+    std::vector<int32_t> GetScreenSupportedRefreshRates(ScreenId id);
+
+    bool GetShowRefreshRateEnabled();
+
+    void SetShowRefreshRateEnabled(bool enabled, int32_t type);
+
+    uint32_t GetRealtimeRefreshRate(ScreenId screenId);
+
+    std::string GetRefreshInfo(pid_t pid);
+    std::string GetRefreshInfoToSP(NodeId id);
+    std::string GetRefreshInfoByPidAndUniqueId(pid_t pid, uint64_t uniqueId);
+
+    int32_t SetRogScreenResolution(ScreenId id, uint32_t width, uint32_t height,
+        ScreenSamplingMode samplingMode);
+    int32_t GetRogScreenResolution(ScreenId id, uint32_t& width, uint32_t& height);
+
+#ifndef ROSEN_ARKUI_X
+    int32_t SetPhysicalScreenResolution(ScreenId id, uint32_t width, uint32_t height);
+
+    int32_t SetVirtualScreenResolution(ScreenId id, uint32_t width, uint32_t height);
+
+    RSVirtualScreenResolution GetVirtualScreenResolution(ScreenId id);
+
+    void MarkPowerOffNeedProcessOneFrame();
+
+    void RepaintEverything();
+
+    void DisablePowerOffRenderControl(ScreenId id);
+
+    void SetScreenPowerStatus(ScreenId id, ScreenPowerStatus status);
+
+    int32_t SetDualScreenState(ScreenId id, DualScreenStatus status);
+
+    int32_t SetAsMainScreen(ScreenId screenId, bool isMainScreen);
+
+    ScreenId GetMainScreenId();
+
+    RSScreenModeInfo GetScreenActiveMode(ScreenId id);
+
+    std::vector<RSScreenModeInfo> GetScreenSupportedModes(ScreenId id);
+
+    RSScreenCapability GetScreenCapability(ScreenId id);
+
+    ScreenPowerStatus GetScreenPowerStatus(ScreenId id);
+
+    PanelPowerStatus GetPanelPowerStatus(ScreenId id);
+
+    RSScreenData GetScreenData(ScreenId id);
+
+    MemoryGraphic GetMemoryGraphic(int pid);
+
+    std::vector<MemoryGraphic> GetMemoryGraphics();
+#endif // !ROSEN_ARKUI_X
+    bool GetTotalAppMemSize(float& cpuMemSize, float& gpuMemSize);
+
+    int32_t GetScreenBacklight(ScreenId id);
+
+    void SetScreenBacklight(const RsScreenBrightnessData& brightnessData);
+
+    int32_t GetScreenVCPFeature(ScreenId id, uint8_t vcpCode,
+        uint16_t& currentValue, uint16_t& maximumValue, int32_t& errorCode);
+
+    int32_t SetScreenVCPFeature(ScreenId id, uint8_t vcpCode, uint16_t currentValue);
+
+    int32_t GetScreenSupportedColorGamuts(ScreenId id, std::vector<ScreenColorGamut>& mode);
+
+    int32_t GetScreenSupportedMetaDataKeys(ScreenId id, std::vector<ScreenHDRMetadataKey>& keys);
+
+    int32_t GetScreenColorGamut(ScreenId id, ScreenColorGamut& mode);
+
+    int32_t SetScreenColorGamut(ScreenId id, int32_t modeIdx);
+
+    int32_t SetScreenGamutMap(ScreenId id, ScreenGamutMap mode);
+
+    int32_t SetScreenCorrection(ScreenId id, ScreenRotation screenRotation);
+
+    bool SetVirtualMirrorScreenCanvasRotation(ScreenId id, bool canvasRotation);
+
+    int32_t SetVirtualScreenAutoRotation(ScreenId id, bool isAutoRotation);
+
+    bool SetVirtualMirrorScreenScaleMode(ScreenId id, ScreenScaleMode scaleMode);
+
+    int32_t GetScreenGamutMap(ScreenId id, ScreenGamutMap& mode);
+
+    int32_t GetScreenHDRCapability(ScreenId id, RSScreenHDRCapability& screenHdrCapability);
+
+    int32_t GetPixelFormat(ScreenId id, GraphicPixelFormat& pixelFormat);
+
+    int32_t SetPixelFormat(ScreenId id, GraphicPixelFormat pixelFormat);
+
+    int32_t GetScreenSupportedHDRFormats(ScreenId id, std::vector<ScreenHDRFormat>& hdrFormats,
+        const ScreenSupportedHDRFormatsCallback& callback = nullptr);
+
+    int32_t GetScreenHDRFormat(ScreenId id, ScreenHDRFormat& hdrFormat);
+
+    int32_t SetScreenHDRFormat(ScreenId id, int32_t modeIdx);
+
+    int32_t GetScreenSupportedColorSpaces(ScreenId id, std::vector<GraphicCM_ColorSpaceType>& colorSpaces);
+
+    int32_t GetScreenColorSpace(ScreenId id, GraphicCM_ColorSpaceType& colorSpace);
+
+    int32_t SetScreenColorSpace(ScreenId id, GraphicCM_ColorSpaceType colorSpace);
+
+    int32_t GetScreenType(ScreenId id, RSScreenType& screenType);
+
+    bool RegisterTypeface(std::shared_ptr<Drawing::Typeface>& typeface);
+    int32_t RegisterTypeface(std::shared_ptr<Drawing::Typeface>& typeface, uint32_t index);
+    bool UnRegisterTypeface(uint32_t uniqueId);
+
+    int32_t GetDisplayIdentificationData(ScreenId id, uint8_t& outPort, std::vector<uint8_t>& edidData);
+
+    int32_t SetScreenSkipFrameInterval(ScreenId id, uint32_t skipFrameInterval);
+
+    int32_t SetVirtualScreenRefreshRate(ScreenId id, uint32_t maxRefreshRate, uint32_t& actualRefreshRate);
+
+    uint32_t SetScreenActiveRect(ScreenId id, const Rect& activeRect);
+
+    void SetScreenOffset(ScreenId id, int32_t offsetX, int32_t offsetY);
+
+    void SetScreenFrameGravity(ScreenId id, int32_t gravity);
+
+    int32_t RegisterHgmConfigChangeCallback(const HgmConfigChangeCallback& callback);
+
+    int32_t RegisterHgmRefreshRateModeChangeCallback(const HgmRefreshRateModeChangeCallback& callback);
+
+    int32_t RegisterHgmRefreshRateUpdateCallback(const HgmRefreshRateUpdateCallback& callback);
+
+    int32_t RegisterFirstFrameCommitCallback(const FirstFrameCommitCallback& callback);
+
+    int32_t RegisterExposedEventCallback(const RSExposedEventType type, const RSExposedEventCallback& callback);
+
+    int32_t RegisterFrameRateLinkerExpectedFpsUpdateCallback(int32_t dstPid,
+        const FrameRateLinkerExpectedFpsUpdateCallback& callback);
+
+    void ShowWatermark(const std::shared_ptr<Media::PixelMap> &watermarkImg, bool isShow);
+
+    int32_t ResizeVirtualScreen(ScreenId id, uint32_t width, uint32_t height);
+
+    void ReportJankStats();
+
+    void NotifyLightFactorStatus(int32_t lightFactorStatus);
+
+    void NotifyPackageEvent(uint32_t listSize, const std::vector<std::string>& packageList);
+
+    void NotifyWindowModeTypeEvent(uint8_t windowModeType);
+
+    void NotifyAppStrategyConfigChangeEvent(const std::string& pkgName, uint32_t listSize,
+        const std::vector<std::pair<std::string, std::string>>& newConfig);
+
+    void NotifyRefreshRateEvent(const EventInfo& eventInfo);
+
+    bool SetHgmExclusiveScreen(std::optional<ScreenId> screenId);
+
+    void SetWindowExpectedRefreshRate(const std::unordered_map<uint64_t, EventInfo>& eventInfos);
+
+    void SetWindowExpectedRefreshRate(const std::unordered_map<std::string, EventInfo>& eventInfos);
+
+    bool NotifySoftVsyncRateDiscountEvent(uint32_t pid, const std::string &name, uint32_t rateDiscount);
+#endif
+    void NotifyTouchEvent(int32_t touchStatus, int32_t touchCnt, int32_t sourceType);
+#ifndef ENABLE_RS_PROXY
+    void NotifyDynamicModeEvent(bool enableDynamicMode);
+
+    void NotifyHgmConfigEvent(const std::string &eventName, bool state);
+
+    void NotifyXComponentExpectedFrameRate(const std::string& id, int32_t expectedFrameRate);
+
+    void ReportEventResponse(DataBaseRs info);
+
+    void ReportEventComplete(DataBaseRs info);
+
+    void ReportEventJankFrame(DataBaseRs info);
+
+    void ReportRsSceneJankStart(AppInfo info);
+
+    void ReportRsSceneJankEnd(AppInfo info);
+
+    void ReportGameStateData(GameStateData info);
+
+    void SetCacheEnabledForRotation(bool isEnabled);
+#endif
+    void SetOnRemoteDiedCallback(const OnRemoteDiedCallback& callback);
+
+#ifndef ENABLE_RS_PROXY
+    std::vector<ActiveDirtyRegionInfo> GetActiveDirtyRegionInfo();
+ 
+    GlobalDirtyRegionInfo GetGlobalDirtyRegionInfo();
+
+    LayerComposeInfo GetLayerComposeInfo();
+
+    HwcDisabledReasonInfos GetHwcDisabledReasonInfo();
+
+    int64_t GetHdrOnDuration();
+
+    void SetVmaCacheStatus(bool flag);
+
+    bool SetUIMode3D(UIMode3D mode);
+
+    int32_t RegisterUIExtensionCallback(uint64_t userId, const UIExtensionCallback& callback, bool unobscured = false);
+
+    void SetLayerTop(const std::string &nodeIdStr, bool isTop);
+
+    void SetHdrForceHwcEnabled(const std::string &nodeIdStr, bool isHdrForceHwcEnabled);
+
+    void SetForceRefresh(const std::string& nodeIdStr, bool isForceRefresh);
+
+#ifdef RS_ENABLE_OVERLAY_DISPLAY
+    int32_t SetOverlayDisplayMode(int32_t mode);
+#endif
+    int32_t SendVideoRateInfo(const std::unordered_map<std::string, std::string>& videoRateInfo);
+
+    void SetColorFollow(const std::string &nodeIdStr, bool isColorFollow);
+
+#ifdef TP_FEATURE_ENABLE
+    void SetTpFeatureConfig(int32_t feature, const char* config,
+        TpFeatureConfigType tpFeatureConfigType = TpFeatureConfigType::DEFAULT_TP_FEATURE);
+#endif
+    void SetVirtualScreenUsingStatus(bool isVirtualScreenUsingStatus);
+    void SetCurtainScreenUsingStatus(bool isCurtainScreenOn);
+    
+    bool SetVirtualScreenStatus(ScreenId id, VirtualScreenStatus screenStatus);
+
+    void NotifyScreenSwitched();
+
+    int32_t RegisterSelfDrawingNodeRectChangeCallback(
+        const RectConstraint& constraint, const SelfDrawingNodeRectChangeCallback& callback);
+
+    int32_t UnRegisterSelfDrawingNodeRectChangeCallback();
+
+    void NotifyPageName(const std::string& packageName, const std::string& pageName, bool isEnter);
+
+    bool SetBehindWindowFilterEnabled(bool enabled);
+
+    bool GetBehindWindowFilterEnabled(bool& enabled);
+
+    bool SetApsConfigParams(ApsEventType event, const std::unordered_map<std::string, std::string>& params);
+
+    int32_t GetPidGpuMemoryInMB(pid_t pid, float& gpuMemInMB);
+
+    RetCodeHrpService ProfilerServiceOpenFile(const HrpServiceDirInfo& dirInfo,
+        const std::string& fileName, int32_t flags, int& outFd);
+    RetCodeHrpService ProfilerServicePopulateFiles(const HrpServiceDirInfo& dirInfo,
+        uint32_t firstFileIndex, std::vector<HrpServiceFileInfo>& outFiles);
+    bool ProfilerIsSecureScreen();
+
+    void AvcodecVideoStart(const std::vector<uint64_t>& uniqueIdList,
+        const std::vector<std::string>& surfaceNameList, uint32_t fps, uint64_t reportTime);
+
+    void AvcodecVideoStop(const std::vector<uint64_t>& uniqueIdList,
+        const std::vector<std::string>& surfaceNameList, uint32_t fps);
+
+    bool AvcodecVideoGet(uint64_t uniqueId);
+ 
+    bool AvcodecVideoGetRecent();
+
+    void TriggerOnFinish(const FinishCallbackRet& ret) const;
+#endif
+private:
+#ifndef ENABLE_RS_PROXY
+    void TriggerOnAfterAcquireBuffer(const AfterAcquireBufferRet& ret) const;
+    void TriggerTransactionDataCallbackAndErase(uint64_t token, uint64_t timeStamp);
+
+    std::mutex mutex_;
+    std::mutex mapMutex_;
+    sptr<RSIScreenChangeCallback> screenChangeCb_ = nullptr;
+    sptr<RSIScreenSwitchingNotifyCallback> screenSwitchingNotifyCb_ = nullptr;
+    sptr<RSISurfaceBufferCallback> surfaceBufferCbDirector_;
+    std::map<uint64_t, std::shared_ptr<SurfaceBufferCallback>> surfaceBufferCallbacks_;
+    mutable std::shared_mutex surfaceBufferCallbackMutex_;
+
+    sptr<RSITransactionDataCallback> transactionDataCbDirector_;
+    std::map<std::pair<uint64_t, uint64_t>, std::function<void()>> transactionDataCallbacks_;
+    std::mutex transactionDataCallbackMutex_;
+
+    friend class SurfaceBufferCallbackDirector;
+    friend class TransactionDataCallbackDirector;
+#endif
+};
+} // namespace Rosen
+} // namespace OHOS
+
+#endif // ROSEN_RENDER_SERVICE_BASE_TRANSACTION_RS_RENDER_SERVICE_CLIENT_H

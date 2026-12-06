@@ -1,0 +1,115 @@
+--- a/system/core/libcutils/trace-dev.inc
++++ b/system/core/libcutils/trace-dev.inc
+@@ -39,6 +39,15 @@
+ #include <sys/system_properties.h>
+ #endif
+ 
++#if defined(__BIONIC__)
++// OH-Adapter: the tag switch is OpenHarmony's hitrace parameter, not a Bionic
++// property (this device has no property_service).  Both entry points live in
++// oh_atrace_param_gate.cpp, COPY'd next to this file and compiled into
++// libcutils (design: debug_bridge_design_v2.html section 4.2).
++extern "C" uint32_t oh_atrace_gate_seq(void);
++extern "C" uint64_t oh_atrace_gate_tags(void);
++#endif
++
+ /**
+  * Maximum size of a message that can be logged to the trace buffer.
+  * Note this message includes a tag, the pid, and the string given as the name.
+@@ -78,7 +87,7 @@
+ 
+ void atrace_init() {
+ #if defined(__BIONIC__)
+-    uint32_t seq_no = __system_property_serial(atrace_property_info);  // Acquire semantics.
++    uint32_t seq_no = oh_atrace_gate_seq();  // OH parameter commit tracking (OH-Adapter).
+ #else
+     uint32_t seq_no = 0;
+ #endif
+@@ -94,76 +103,20 @@
+     return atrace_enabled_tags;
+ }
+ 
+-// Check whether the given command line matches one of the comma-separated
+-// values listed in the app_cmdlines property.
+-static bool atrace_is_cmdline_match(const char* cmdline)
+-{
+-    int count = property_get_int32("debug.atrace.app_number", 0);
+-
+-    char buf[PROPERTY_KEY_MAX];
+-    char value[PROPERTY_VALUE_MAX];
+-
+-    for (int i = 0; i < count; i++) {
+-        snprintf(buf, sizeof(buf), "debug.atrace.app_%d", i);
+-        property_get(buf, value, "");
+-        if (fnmatch(value, cmdline, FNM_NOESCAPE) == 0) {
+-            return true;
+-        }
+-    }
+-
+-    return false;
+-}
+-
+-// Determine whether application-level tracing is enabled for this process.
+-static bool atrace_is_app_tracing_enabled()
+-{
+-    bool result = false;
+-
+-    // Check whether tracing is enabled for this process.
+-    FILE * file = fopen("/proc/self/cmdline", "re");
+-    if (file) {
+-        char cmdline[4096];
+-        if (fgets(cmdline, sizeof(cmdline), file)) {
+-            result = atrace_is_cmdline_match(cmdline);
+-        } else {
+-            ALOGE("Error reading cmdline: %s (%d)", strerror(errno), errno);
+-        }
+-        fclose(file);
+-    } else {
+-        ALOGE("Error opening /proc/self/cmdline: %s (%d)", strerror(errno),
+-                errno);
+-    }
+-
+-    return result;
+-}
+-
+-// Read the sysprop and return the value tags should be set to
++// Read the tag mask the enabled tags should be set to.
++// OH-Adapter: the switch is OpenHarmony's hitrace parameter
++// (debug.hitrace.tags.enableflags, per-app filter debug.hitrace.app_pid),
++// mapped to ATRACE_TAG_* bits by oh_atrace_param_gate.cpp.  The Bionic
++// property debug.atrace.* family is not consulted: nothing on this device can
++// write it after zygote seeds the area (no property_service).
+ static uint64_t atrace_get_property()
+ {
+-    char value[PROPERTY_VALUE_MAX];
+-    char *endptr;
+-    uint64_t tags;
+-
+-    property_get("debug.atrace.tags.enableflags", value, "0");
+-    errno = 0;
+-    tags = strtoull(value, &endptr, 0);
+-    if (value[0] == '\0' || *endptr != '\0') {
+-        ALOGE("Error parsing trace property: Not a number: %s", value);
+-        return 0;
+-    } else if (errno == ERANGE || tags == ULLONG_MAX) {
+-        ALOGE("Error parsing trace property: Number too large: %s", value);
+-        return 0;
+-    }
+-
+-    // Only set the "app" tag if this process was selected for app-level debug
+-    // tracing.
+-    if (atrace_is_app_tracing_enabled()) {
+-        tags |= ATRACE_TAG_APP;
+-    } else {
+-        tags &= ~ATRACE_TAG_APP;
+-    }
+-
++#if defined(__BIONIC__)
++    uint64_t tags = oh_atrace_gate_tags();
+     return (tags | ATRACE_TAG_ALWAYS) & ATRACE_TAG_VALID_MASK;
++#else
++    return ATRACE_TAG_ALWAYS;
++#endif
+ }
+ 
+ // Update tags if tracing is ready. Useful as a sysprop change callback.

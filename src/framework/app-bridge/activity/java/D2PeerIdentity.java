@@ -1,0 +1,296 @@
+package adapter.activity;
+
+import android.content.ComponentName;
+import android.content.pm.PackageParser;
+import android.content.pm.ServiceInfo;
+import android.content.pm.PermissionInfo;
+import android.content.pm.Signature;
+import android.content.pm.SigningDetails;
+
+import adapter.activity.D2OperationPermission.Decision;
+import adapter.activity.D2ServiceRouter.Peer;
+import adapter.activity.D2ServiceRouter.Target;
+import adapter.packagemanager.AndroidPackageResolver;
+import adapter.packagemanager.PackageManagerAdapter;
+import adapter.packagemanager.PackageManagerAdapter.D2Installation;
+import adapter.packagemanager.PackageManagerAdapter.D2PermissionPackage;
+import adapter.packagemanager.PermissionMapper;
+
+import java.io.IOException;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Consumer;
+
+/** Remote package and process authority for D2 handshakes. */
+final class D2PeerIdentity {
+    static final String VENDING = "com.android.vending";
+    private static final String CHECK_LICENSE = "com.android.vending.CHECK_LICENSE";
+    private static final String VENDING_SIGNER =
+            "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053";
+
+    private D2PeerIdentity() {}
+
+    private static native boolean nativeMatchesProcess(int pid, int uid, int token,
+            String bundle, String process);
+    // AccessToken server reply: 0 granted, -1 denied, -2 authority unavailable.
+    private static native int nativePermissionState(int token, String ohPermission);
+
+    record Proof(D2Installation installation, String signerDigest) {}
+
+    /** Transport closes without a denial frame when permission authority is unavailable. */
+    static final class PermissionUnavailable extends RuntimeException {
+        PermissionUnavailable(IOException cause) {
+            super(cause);
+        }
+    }
+
+    static Proof authenticate(D2UnixSocket socket, Peer peer, String bundle,
+            String process) throws IOException {
+        D2Installation installed = PackageManagerAdapter.d2Installation(peer.uid, bundle);
+        if (installed == null || installed.token() == 0 || installed.uid() != peer.uid
+                || !bundle.equals(installed.bundle())) return null;
+        if (!matchesProcess(peer, installed, process)) return null;
+        if (!socket.peerProcessAlive()) return null;
+        String fingerprint = fingerprint(installed.fingerprint());
+        if (fingerprint.isEmpty()) {
+            // Older Android installs can lack the HAP signature field. Verify
+            // their committed APK instead of borrowing any caller-supplied digest.
+            PackageParser.Package apk = AndroidPackageResolver.d2ReadInstalledManifest(installed);
+            if (apk == null) return null;
+            fingerprint = signer(installed.fingerprint(), apk);
+        }
+        return fingerprint != null && fingerprint.matches("[0-9a-f]{64}")
+                && stillCurrent(socket, peer, installed, process) ? new Proof(installed, fingerprint) : null;
+    }
+
+    private static boolean matchesProcess(Peer peer, D2Installation expected, String process) {
+        try {
+            return nativeMatchesProcess(peer.pid, peer.uid, expected.token(), expected.bundle(), process);
+        } catch (LinkageError unavailable) {
+            return false;
+        }
+    }
+
+    static boolean stillCurrent(D2UnixSocket socket, Peer peer, D2Installation expected,
+            String process) throws IOException {
+        return expected.equals(PackageManagerAdapter.d2Installation(expected.uid(), expected.bundle()))
+                && matchesProcess(peer, expected, process) && socket.peerProcessAlive();
+    }
+
+    private static boolean cataloguePackage(String name) {
+        return "com.google.android.gms".equals(name) || "com.google.android.gsf".equals(name)
+                || VENDING.equals(name);
+    }
+
+    static boolean isOfficialVending(D2Installation installed) {
+        return installed != null && VENDING.equals(installed.bundle()) && installed.token() != 0
+                && VENDING_SIGNER.equals(fingerprint(installed.fingerprint()));
+    }
+
+    static boolean isRunningVending(D2Installation installed, Peer self, String process) {
+        return isOfficialVending(installed) && installed.uid() == self.uid
+                && matchesProcess(self, installed, process);
+    }
+
+    static boolean appliesToServiceBind(String callerPackage, ComponentName component,
+            ServiceInfo service, int callingUid) {
+        if (service == null || component == null || service.applicationInfo == null
+                || callingUid < 0 || service.applicationInfo.uid < 0) {
+            return true; // Unknown classification must use the authenticated D2 path.
+        }
+        String permission = service.permission;
+        if (permission == null || permission.isEmpty() || callingUid == service.applicationInfo.uid) {
+            return true;
+        }
+        if (CHECK_LICENSE.equals(permission) && VENDING.equals(component.getPackageName())) {
+            return true;
+        }
+        for (String mapped : PermissionMapper.mapToOHAll(permission)) {
+            if (!PermissionMapper.isPseudo(mapped)) return true;
+        }
+        Map<String, Integer> platform = AndroidPackageResolver.frameworkPermissionLevels();
+        if (platform.isEmpty() || platform.containsKey(permission)) return true;
+        // The package names restrict applicability; the remote endpoint still
+        // requires BMS to verify the actual installed owner and caller.
+        return callerPackage == null || callerPackage.isEmpty()
+                || (cataloguePackage(callerPackage) && cataloguePackage(component.getPackageName()));
+    }
+
+    static boolean isLicensingTarget(Target target) {
+        return CHECK_LICENSE.equals(target.permission) && VENDING.equals(target.owner.packageName);
+    }
+
+    static boolean granted(Proof proof, Target target, String permission) {
+        return granted(proof, target, permission, unused -> {});
+    }
+
+    static boolean granted(Proof proof, Target target, String permission,
+            Consumer<List<D2PermissionPackage>> captureCatalogue) {
+        Target licensing = CHECK_LICENSE.equals(permission) && isLicensingTarget(target) ? target : null;
+        Decision decision = decide(proof, permission, licensing, captureCatalogue);
+        if (decision == Decision.UNKNOWN) {
+            // PermissionCheck has a frozen boolean signature. An unavailable
+            // authority closes the handshake without the denial frame.
+            throw new PermissionUnavailable(new IOException("D2 permission authority unavailable"));
+        }
+        return decision == Decision.GRANTED;
+    }
+
+    static D2OperationPermission.Caller operationCaller(D2UnixSocket socket, Peer peer, Proof proof) {
+        return (uid, pid, permission) -> {
+            if (uid != peer.uid || pid != peer.pid) return Decision.DENIED;
+            try {
+                if (!stillCurrent(socket, peer, proof.installation(), null)) return Decision.UNKNOWN;
+                Decision decision = decide(proof, permission, null, null);
+                return decision != Decision.GRANTED || stillCurrent(socket, peer, proof.installation(), null)
+                        ? decision : Decision.UNKNOWN;
+            } catch (IOException unavailable) {
+                return Decision.UNKNOWN;
+            }
+        };
+    }
+
+    private static Decision decide(Proof proof, String permission, Target licensing,
+            Consumer<List<D2PermissionPackage>> captureCatalogue) {
+        D2Installation caller = proof.installation();
+        if (caller.token() == 0 || permission == null || permission.isEmpty()) return Decision.DENIED;
+        boolean hasOhMapping = false;
+        try {
+            if (licensing != null) {
+                return androidPermission(proof, permission, licensing, captureCatalogue)
+                        ? Decision.GRANTED : Decision.DENIED;
+            }
+            for (String ohPermission : PermissionMapper.mapToOHAll(permission)) {
+                if (PermissionMapper.isPseudo(ohPermission)) continue;
+                int state = nativePermissionState(caller.token(), ohPermission);
+                if (state == -1) return Decision.DENIED;
+                if (state != 0) return Decision.UNKNOWN;
+                hasOhMapping = true;
+            }
+            return hasOhMapping || androidPermission(proof, permission, null, null)
+                    ? Decision.GRANTED : Decision.DENIED;
+        } catch (IOException | LinkageError unavailable) {
+            return Decision.UNKNOWN;
+        }
+    }
+
+    private static boolean androidPermission(Proof proof, String permission, Target licensing,
+            Consumer<List<D2PermissionPackage>> captureCatalogue) throws IOException {
+        D2Installation caller = proof.installation();
+        PackageParser.Package requestingApk = AndroidPackageResolver.d2ReadInstalledManifest(caller);
+        if (requestingApk == null) throw new IOException("D2 permission requester unavailable");
+        if (!requestingApk.requestedPermissions.contains(permission)
+                || !proof.signerDigest().equals(signer(caller.fingerprint(), requestingApk))) {
+            return false;
+        }
+
+        Map<String, Integer> framework = AndroidPackageResolver.frameworkPermissionLevels();
+        if (framework.isEmpty()) throw new IOException("D2 platform permission definitions unavailable");
+        Integer platformLevel = framework.get(permission);
+        if (platformLevel != null) {
+            if (licensing != null) return false;
+            // The adapter has no authoritative AOSP factory/update or
+            // partition signature allowlist state for an installed Android APK.
+            if (platformLevel != PermissionInfo.PROTECTION_NORMAL) return false;
+            requireCurrentInstallation(caller);
+            return true;
+        }
+
+        List<D2PermissionPackage> packages = PackageManagerAdapter.d2PermissionPackages();
+        if (packages == null) return false;
+        D2PermissionPackage definingPackage = null;
+        int protection = -1;
+        boolean callerInSnapshot = false;
+        String previous = null;
+        for (D2PermissionPackage installed : packages) {
+            if (installed.bundle().equals(previous)) {
+                throw new IOException("D2 permission catalogue contains duplicate installations");
+            }
+            previous = installed.bundle();
+            boolean callerPackage = installed.matches(caller);
+            callerInSnapshot |= callerPackage;
+            PackageParser.Package apk = callerPackage ? requestingApk
+                    : AndroidPackageResolver.d2ReadPermissionManifest(installed, false);
+            if (apk == null) throw new IOException("D2 permission catalogue manifest unavailable");
+            for (PackageParser.Permission entry : apk.permissions) {
+                if (!permission.equals(entry.info.name)) continue;
+                if (definingPackage != null || entry.tree) return false;
+                definingPackage = installed;
+                protection = entry.info.protectionLevel;
+            }
+        }
+        if (!callerInSnapshot) throw new IOException("D2 requester is missing from permission catalogue");
+        if (definingPackage == null) return false;
+        if (licensing != null) {
+            if (!VENDING.equals(definingPackage.bundle()) || definingPackage.uid() != licensing.owner.uid
+                    || (protection & PermissionInfo.PROTECTION_MASK_BASE) != PermissionInfo.PROTECTION_NORMAL
+                    || (protection & ~(PermissionInfo.PROTECTION_MASK_BASE
+                            | PermissionInfo.PROTECTION_FLAG_INSTANT)) != 0) return false;
+        } else if (protection != PermissionInfo.PROTECTION_SIGNATURE) {
+            return false;
+        }
+
+        PackageParser.Package definingApk = definingPackage.matches(caller) ? requestingApk
+                : AndroidPackageResolver.d2ReadPermissionManifest(definingPackage, true);
+        if (definingApk == null) throw new IOException("D2 permission definer unavailable");
+        String definingSigner = signer(definingPackage.fingerprint(), definingApk);
+        if (definingSigner == null || !defines(definingApk, permission, protection)) return false;
+        if (licensing != null) {
+            D2Installation owner = PackageManagerAdapter.d2Installation(licensing.owner.uid, VENDING);
+            if (!VENDING_SIGNER.equals(definingSigner) || !isOfficialVending(owner)
+                    || !definingPackage.matches(owner)) return false;
+        } else if (!signatureGrant(AndroidPackageResolver.d2VerifiedSigningDetails(definingApk),
+                AndroidPackageResolver.d2VerifiedSigningDetails(requestingApk))) {
+            return false;
+        }
+        // Recheck the whole snapshot: a concurrent installation can add a new
+        // declarer even when neither APK examined for signing changed.
+        List<D2PermissionPackage> latest = PackageManagerAdapter.d2PermissionPackages();
+        if (latest == null) return false;
+        if (!packages.equals(latest)) throw new IOException("D2 permission catalogue changed during check");
+        requireCurrentInstallation(caller);
+        if (licensing != null) captureCatalogue.accept(packages);
+        return true;
+    }
+
+    private static boolean defines(PackageParser.Package apk, String permission, int protection) {
+        int matches = 0;
+        for (PackageParser.Permission entry : apk.permissions) {
+            if (!permission.equals(entry.info.name)) continue;
+            if (entry.tree || protection != entry.info.protectionLevel) return false;
+            matches++;
+        }
+        return matches == 1;
+    }
+
+    private static void requireCurrentInstallation(D2Installation caller) throws IOException {
+        if (!caller.equals(PackageManagerAdapter.d2Installation(caller.uid(), caller.bundle()))) {
+            throw new IOException("D2 requester installation no longer verified");
+        }
+    }
+
+    private static boolean signatureGrant(SigningDetails definer, SigningDetails requester) {
+        return definer != null && requester != null && definer.hasCommonSignerWithCapability(
+                requester, SigningDetails.CertCapabilities.PERMISSION);
+    }
+
+    private static String fingerprint(String stored) {
+        return stored == null ? "" : stored.replace(":", "").toLowerCase(java.util.Locale.ROOT);
+    }
+
+    private static String signer(String storedFingerprint, PackageParser.Package apk) {
+        Signature[] signatures = apk.mSigningDetails.signatures;
+        // A single certificate digest does not describe a multi-signer package.
+        if (signatures == null || signatures.length != 1) return null;
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(signatures[0].toByteArray());
+            String actual = java.util.HexFormat.of().formatHex(digest);
+            String stored = fingerprint(storedFingerprint);
+            return stored.isEmpty() || actual.equals(stored) ? actual : null;
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+}

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wi-Fi probe (R-ADP-074 A-1 gate step 7, #137 gate step 8): an ordinary app with ACCESS_WIFI_STATE and
+     ACCESS_NETWORK_STATE (normal permissions, granted at install; AOSP's ConnectivityService enforces
+     ACCESS_NETWORK_STATE for getNetworkInfo).  No internet, location or other permission: getScanResults is
+     answered with an empty list (AOSP 17 swallows the location SecurityException; WifiManager: size 0). -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.wifiprobe">
+
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+
+    <application
+        android:label="WifiProbe"
+        android:allowBackup="false">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

@@ -1,0 +1,36 @@
+# Copyright (c) 2026 adapter project
+#
+# Label the AOSP dex2oat so that installd's exec of it auto-transitions into the
+# dex2oat domain (see dex2oat.te).  Same mechanism OH uses for its own compiler:
+#   ohos_policy/arkcompiler/ets_runtime/system/file_contexts
+#     /system/bin/ark_aot   u:object_r:ark_aot_exec:s0
+#
+# Without a rule here restorecon puts the file back to the default system label,
+# and the transition never happens -- which is why deploy_update.sh had to chcon
+# it by hand.  With this rule the label survives relabelling.
+
+# 2026-09-18 dexopt P2: profman and dexoptanalyzer share the domain (design
+# 9.2 deviation: AOSP gives profman its own; the three read and write the same
+# file set here).
+# R-043 (2026-11-05): the device file is dex2oat64 (AOSP-native name on the
+# arm64-only DAYU600, deployed as /system/android/bin/dex2oat64).
+/system/android/bin/(dex2oat64|profman|dexoptanalyzer)   u:object_r:dex2oat_exec:s0
+
+# DIRECTORY NAME: build_contexts.py concatenates every file_contexts under
+# ohos_policy in sorted(os.walk()) order, and libselinux lets the LAST match
+# win.  resourceschedule ships /data/app/el1/bundle/public(/.*)? which covers
+# our oat path, so a folder sorting before it (e.g. "adapter") is silently
+# overridden -- measured on device.  Hence zz_adapter_dexopt.
+#
+# Install-time dexopt output.  Mirrors OH's own AOT cache rule
+#   /data/app/el1/public/aot_compiler(/.*)?  u:object_r:data_app_el1_arkcache:s0
+# The oat dir is created by installd and written by the dex2oat domain; the app
+# domain only reads/maps it at runtime.
+/data/app/el1/bundle/public/[^/]+/android/oat(/.*)?   u:object_r:data_app_el1_androidoat:s0
+/data/app/el1/bundle/public/[^/]+/apk-[0-9]+/android/oat(/.*)?   u:object_r:data_app_el1_androidoat:s0
+
+# ART profiles (dexopt design 6.3).  Sorts after base/system/file_contexts'
+# /data/misc/(.*)? rule (last match wins), so a relabel keeps this type; the
+# directories are still labelled explicitly at creation (installd setfilecon),
+# because a new directory inherits its parent's data_misc.
+/data/misc/profiles(/.*)?   u:object_r:data_misc_androidprof:s0

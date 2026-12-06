@@ -1,0 +1,21 @@
+--- a/frameworks/native/libs/binder/include/binder/Parcel.h
++++ b/frameworks/native/libs/binder/include/binder/Parcel.h
+@@ -656,6 +656,9 @@
+     // practice, and you should never ever do it.
+     LIBBINDER_EXPORTED void makeDangerousViewOf(Parcel* p);
+
++    LIBBINDER_EXPORTED uintptr_t ipcObjects() const;
++    LIBBINDER_EXPORTED size_t ipcObjectsCount() const;
++
+ private:
+     // Close all file descriptors in the parcel at object positions >= newObjectsSize.
+     void closeFileDescriptors(size_t newObjectsSize);
+@@ -666,8 +669,6 @@
+
+     uintptr_t           ipcData() const;
+     size_t              ipcDataSize() const;
+-    uintptr_t           ipcObjects() const;
+-    size_t              ipcObjectsCount() const;
+     void ipcSetDataReference(const uint8_t* data, size_t dataSize, const binder_size_t* objects,
+                              size_t objectsCount, release_func relFunc);
+     // Takes ownership even when an error is returned.

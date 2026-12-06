@@ -1,0 +1,34 @@
+--- a/frameworks/base/core/java/android/webkit/WebViewDelegate.java
++++ b/frameworks/base/core/java/android/webkit/WebViewDelegate.java
+@@ -215,6 +215,31 @@
+      * Returns whether WebView should run in multiprocess mode.
+      */
+     public boolean isMultiProcessEnabled() {
++        // [OH_ADAPTER WV-2] On OH the renderer's isolated SandboxedProcessService
++        // cannot be bound (no cross-process Android services), so the adapter
++        // decides: in-process by default (DECISIONS row 98); only the OH
++        // parameter persist.oh_adapter.webview.multiprocess=true selects the
++        // multi-process renderer.  Design: webview_adapter_design_v3.html ch4
++        // WV-2.  Once OH is detected, a failure to reach the adapter answers
++        // false too (a multi-process answer there means no renderer at all);
++        // off OH, or when OH cannot be detected, the stock answer stays.
++        Boolean isOH = null;
++        try {
++            Class<?> envClass = Class.forName("adapter.core.OHEnvironment");
++            isOH = (Boolean) envClass.getMethod("isOHEnvironment").invoke(null);
++        } catch (Throwable t) {
++            android.util.Log.w("WebViewDelegate", "OH environment check unavailable, keeping multiprocess: " + t);
++        }
++        if (Boolean.TRUE.equals(isOH)) {
++            try {
++                Class<?> cls = Class.forName("adapter.webview.WebViewUpdateServiceAdapter");
++                return (Boolean) cls.getMethod("isMultiProcessEnabled").invoke(null);
++            } catch (Throwable t) {
++                android.util.Log.w("WebViewDelegate",
++                        "OH webview multiprocess policy unavailable, using the in-process renderer: " + t);
++                return false;
++            }
++        }
+         return true;
+     }
+ 

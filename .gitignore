@@ -1,21 +1,29 @@
-__pycache__/
-*.pyc
+# Build outputs and artifacts
 /out/
 *.o
 *.so
+*.a
 *.apk
 *.hap
+*.dex
+*.odex
+*.vdex
+*.art
+
+# Keystores and private keys (never commit)
 *.p12
 *.jks
+*.keystore
 *.key
+
+# Python / IDE / OS
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+.gradle/
+.idea/
+
+# Logs
 *.log
 *.jsonl
-
-# Reviewed synthetic benchmark and native contract fixtures.
-!tests/parity/evidence/resume27filea.log
-!tests/parity/evidence/resume27fileb.log
-!tests/parity/evidence/resume27anona.log
-!tests/parity/evidence/resume27anonb.log
-!tests/parity/evidence/resume24-popen-*.log
-!tests/parity/evidence/oneplus23-popen-v2-*.log
-!tests/parity/evidence/oneplus24-popen-stress.log

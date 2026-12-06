@@ -1,0 +1,259 @@
+--- a/foundation/distributeddatamgr/relational_store/frameworks/native/rdb/src/sqlite_connection.cpp
++++ b/foundation/distributeddatamgr/relational_store/frameworks/native/rdb/src/sqlite_connection.cpp
+@@ -22,10 +22,15 @@
+ #include <sys/stat.h>
+ #include <unistd.h>
+
++#include <cctype>
+ #include <cerrno>
+ #include <memory>
+ #include <sstream>
+ #include <string>
++
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++#include <openssl/evp.h>
++#endif
+
+ #include "global_resource.h"
+ #include "logger.h"
+@@ -302,6 +307,13 @@
+     isReadOnly_ = !isWriter_ || config.IsReadOnly();
+     uint32_t openFileFlags = config.IsReadOnly() ? (SQLITE_OPEN_READONLY | SQLITE_OPEN_FULLMUTEX)
+                                                  : (SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE | SQLITE_OPEN_FULLMUTEX);
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++    if (dbPath == "/data/service/el1/public/bms/bundle_manager_service/bmsdb.db" &&
++        !config.IsCreateNecessary()) {
++        openFileFlags &= ~SQLITE_OPEN_CREATE;
++        openFileFlags |= SQLITE_OPEN_NOFOLLOW;
++    }
++#endif
+     if (config.IsMemoryRdb()) {
+         openFileFlags |= SQLITE_OPEN_URI;
+     }
+@@ -339,6 +351,33 @@
+     return E_OK;
+ }
+
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++// Private Unix VFS operation implemented by the paired OH SQLite library.
++static constexpr int BMS_RESTORE_FILE_ID = 0x4e485001;
++
++static std::string BmsNativePrimaryIdentity(sqlite3 *db)
++{
++    sqlite3_uint64 identity[2] {};
++    if (sqlite3_file_control(db, "main", BMS_RESTORE_FILE_ID, identity) != SQLITE_OK) {
++        return {};
++    }
++    return std::to_string(identity[0]) + ":" + std::to_string(identity[1]);
++}
++
++static void BmsRestoreSameObject(sqlite3_context *context, int argc, sqlite3_value **argv)
++{
++    auto *db = sqlite3_context_db_handle(context);
++    const auto *expected = argc == 1 ? sqlite3_value_text(argv[0]) : nullptr;
++    const bool same = expected != nullptr && *expected != 0 &&
++        BmsNativePrimaryIdentity(db) == reinterpret_cast<const char *>(expected);
++    if (same) {
++        sqlite3_result_int(context, 1);
++    } else {
++        sqlite3_result_error(context, "installed-bundle primary identity changed", -1);
++    }
++}
++#endif
++
+ int32_t SqliteConnection::OpenDatabase(const std::string &dbPath, int openFileFlags)
+ {
+     const char *option = isSlave_ && isSupportBinlog_ ? "compressvfs" : nullptr;
+@@ -378,6 +417,21 @@
+         }
+         return SQLiteError::ErrNo(errCode);
+     }
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++    if (dbPath == "/data/service/el1/public/bms/bundle_manager_service/bmsdb.db") {
++        const auto &functions = config_.GetScalarFunctions();
++        const auto expected = functions.find("bms_restore_expected_primary");
++        if (expected != functions.end() && (!expected->second.function_ ||
++            BmsNativePrimaryIdentity(dbHandle_) != expected->second.function_({}))) {
++            return E_DATABASE_BUSY;
++        }
++        errCode = sqlite3_create_function_v2(dbHandle_, "bms_restore_same_object", 1,
++            SQLITE_UTF8 | SQLITE_DIRECTONLY, nullptr, BmsRestoreSameObject, nullptr, nullptr, nullptr);
++        if (errCode != SQLITE_OK) {
++            return SQLiteError::ErrNo(errCode);
++        }
++    }
++#endif
+     return E_OK;
+ }
+
+@@ -385,6 +439,10 @@
+ {
+     customScalarFunctions_ = config.GetScalarFunctions();
+     for (auto &it : customScalarFunctions_) {
++        // Empty-pending restore receipts can only come from native HA open.
++        if (it.first.rfind("bms_restore_replica_opened.", 0) == 0) {
++            continue;
++        }
+         int errCode = SetCustomScalarFunction(it.first, it.second.argc_, &it.second.function_);
+         if (errCode != E_OK) {
+             return errCode;
+@@ -1860,6 +1918,98 @@
+     return E_OK;
+ }
+
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++static std::string BmsNormalizeSchema(const std::string &schema)
++{
++    std::string normalized;
++    bool space = false;
++    for (unsigned char value : schema) {
++        if (std::isspace(value)) {
++            space = !normalized.empty();
++            continue;
++        }
++        if (space && value != '(' && value != ')' && value != ',' &&
++            normalized.back() != '(' && normalized.back() != ',') {
++            normalized.push_back(' ');
++        }
++        space = false;
++        normalized.push_back(static_cast<char>(std::tolower(value)));
++    }
++    const std::string quotedTable = "create table \"installed_bundle\"";
++    if (normalized.compare(0, quotedTable.size(), quotedTable) == 0) {
++        normalized.replace(0, quotedTable.size(), "create table installed_bundle");
++    }
++    return normalized;
++}
++
++static std::string BmsNativeReplicaProof(sqlite3 *db)
++{
++    // Match the complete BMS bound record: ordered KEY and VALUE bytes
++    // with a decimal length and colon before each field.
++    std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> digest(EVP_MD_CTX_new(), EVP_MD_CTX_free);
++    if (!digest || EVP_DigestInit_ex(digest.get(), EVP_sha256(), nullptr) != 1) {
++        return {};
++    }
++    sqlite3_stmt *raw = nullptr;
++    const int prepared = sqlite3_prepare_v2(db,
++        "SELECT KEY, VALUE FROM main.installed_bundle ORDER BY KEY COLLATE BINARY", -1, &raw, nullptr);
++    std::unique_ptr<sqlite3_stmt, int (*)(sqlite3_stmt *)> rows(raw, sqlite3_finalize);
++    if (prepared != SQLITE_OK) {
++        return {};
++    }
++    int step = sqlite3_step(rows.get());
++    for (; step == SQLITE_ROW; step = sqlite3_step(rows.get())) {
++        for (int column = 0; column < 2; ++column) {
++            const int type = sqlite3_column_type(rows.get(), column);
++            // BMS GetString also accepts integer values via decimal conversion.
++            if (type != SQLITE_TEXT && type != SQLITE_INTEGER) {
++                return {};
++            }
++            const auto *value = sqlite3_column_text(rows.get(), column);
++            const int size = sqlite3_column_bytes(rows.get(), column);
++            if (value == nullptr || size <= 0) {
++                return {};
++            }
++            const auto length = std::to_string(size) + ":";
++            if (EVP_DigestUpdate(digest.get(), length.data(), length.size()) != 1 ||
++                EVP_DigestUpdate(digest.get(), value, size) != 1) {
++                return {};
++            }
++        }
++    }
++    unsigned char bytes[EVP_MAX_MD_SIZE] {};
++    unsigned int size = 0;
++    if (step != SQLITE_DONE || EVP_DigestFinal_ex(digest.get(), bytes, &size) != 1 || size != 32) {
++        return {};
++    }
++    return "sha256:" + std::string(reinterpret_cast<const char *>(bytes), size);
++}
++
++static std::string BmsNativeDurableReplicaProof(sqlite3 *db)
++{
++    constexpr int BMS_RESTORE_FILE_SYNC = 0x4e485002;
++    // Exclude SQLite writers while checking the actual journal and rereading
++    // the main file. Reset the page cache before starting the transaction.
++    if (!sqlite3_get_autocommit(db) ||
++        sqlite3_file_control(db, "main", SQLITE_FCNTL_RESET_CACHE, nullptr) != SQLITE_OK ||
++        sqlite3_exec(db, "BEGIN IMMEDIATE", nullptr, nullptr, nullptr) != SQLITE_OK) {
++        return {};
++    }
++    sqlite3_file *journal = nullptr;
++    sqlite3_int64 journalBytes = 0;
++    const bool checkpointed = sqlite3_file_control(db, "main", SQLITE_FCNTL_JOURNAL_POINTER, &journal) == SQLITE_OK &&
++        journal != nullptr && (journal->pMethods == nullptr ||
++        (journal->pMethods->xFileSize(journal, &journalBytes) == SQLITE_OK && journalBytes == 0));
++    const bool durable = checkpointed &&
++        sqlite3_file_control(db, "main", BMS_RESTORE_FILE_SYNC, nullptr) == SQLITE_OK;
++    auto proof = durable ? BmsNativeReplicaProof(db) : std::string();
++    if (sqlite3_exec(db, "ROLLBACK", nullptr, nullptr, nullptr) != SQLITE_OK) {
++        return {};
++    }
++    return proof;
++}
++#endif
++
+ std::pair<int32_t, std::shared_ptr<SqliteConnection>> SqliteConnection::InnerCreate(
+     const RdbStoreConfig &config, bool isWrite, bool isReusableReplica)
+ {
+@@ -1876,6 +2026,7 @@
+         return result;
+     }
+     conn = connection;
++    [[maybe_unused]] int binlogStatus = E_ERROR;
+     if (isWrite && config.GetHaMode() != HAMode::SINGLE) {
+         RdbStoreConfig slaveCfg = connection->GetSlaveRdbStoreConfig(config);
+         auto [err, slaveConn] = connection->CreateSlaveConnection(slaveCfg, SlaveOpenPolicy::OPEN_IF_DB_VALID);
+@@ -1883,7 +2034,7 @@
+             return result;
+         }
+         conn->slaveConnection_ = slaveConn;
+-        conn->SetBinlog();
++        binlogStatus = conn->SetBinlog();
+         if (!IsSupportBinlog(config)) {
+             auto binlogFolder = GetBinlogFolderPath(config.GetPath());
+             if (access(binlogFolder.c_str(), F_OK) == 0) {
+@@ -1894,6 +2045,43 @@
+             }
+         }
+     }
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++    // A successful primary open alone does not prove the HA replica is usable.
++    if (binlogStatus == E_OK && conn->slaveConnection_ != nullptr &&
++        config.GetPath() == "/data/service/el1/public/bms/bundle_manager_service/bmsdb.db") {
++        const auto functions = config.GetScalarFunctions();
++        const auto receipt = functions.lower_bound("bms_restore_replica_opened.");
++        const auto &slave = conn->slaveConnection_;
++        if (receipt != functions.end() && receipt->first.rfind("bms_restore_replica_opened.", 0) == 0 &&
++            receipt->second.function_ && sqlite3_db_readonly(slave->dbHandle_, "main") == 0) {
++            const auto [status, integrity] = slave->ExecuteForValue("PRAGMA main.integrity_check");
++            // The expected catalog is the installed-bundle table and its implicit primary key index.
++            // Reject every additional object, even one unrelated to installed_bundle.
++            constexpr const char *schemaQuery =
++                "SELECT sql FROM main.sqlite_master"
++                " WHERE type='table' AND name='installed_bundle' AND tbl_name='installed_bundle'"
++                " AND (SELECT count(*) FROM main.sqlite_master) = 2"
++                " AND EXISTS (SELECT 1 FROM main.sqlite_master WHERE type='index'"
++                " AND name='sqlite_autoindex_installed_bundle_1' AND tbl_name='installed_bundle' AND sql IS NULL)";
++            const auto [primaryStatus, primarySchema] = conn->ExecuteForValue(schemaQuery);
++            const auto [replicaStatus, replicaSchema] = slave->ExecuteForValue(schemaQuery);
++            const auto schema = BmsNormalizeSchema(static_cast<std::string>(primarySchema));
++            const auto replicaSchemaValue = BmsNormalizeSchema(static_cast<std::string>(replicaSchema));
++            const bool supportedSchema =
++                schema == "create table installed_bundle(key text not null primary key,value text not null)" ||
++                schema == "create table installed_bundle(key text not null primary key,value integer not null)";
++            const auto identity = BmsNativePrimaryIdentity(slave->dbHandle_);
++            if (status == E_OK && static_cast<std::string>(integrity) == "ok" && !identity.empty() &&
++                primaryStatus == E_OK && replicaStatus == E_OK && supportedSchema &&
++                schema == replicaSchemaValue) {
++                const auto proof = BmsNativeDurableReplicaProof(slave->dbHandle_);
++                if (!proof.empty()) {
++                    receipt->second.function_({identity, proof});
++                }
++            }
++        }
++    }
++#endif
+     return result;
+ }
+

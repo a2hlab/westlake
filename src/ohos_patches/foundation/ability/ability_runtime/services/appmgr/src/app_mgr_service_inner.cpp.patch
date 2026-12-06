@@ -1,0 +1,67 @@
+--- a/foundation/ability/ability_runtime/services/appmgr/src/app_mgr_service_inner.cpp
++++ b/foundation/ability/ability_runtime/services/appmgr/src/app_mgr_service_inner.cpp
+@@ -6042,7 +6042,18 @@
+     PerfProfile::GetInstance().SetAppForkStartTime(GetTickCount());
+     pid_t pid = 0;
+     ErrCode errCode = ERR_OK;
+-    if (isCJApp) {
++    // Android APK routing (Android adapter)
++    if (bundleType == BundleType::APP_ANDROID) {
++        TAG_LOGI(AAFwkTag::APPMGR, "StartProcess: routing to appspawn-x for Android app: %{public}s",
++                 bundleName.c_str());
++        if (!remoteClientManager_->GetAndroidSpawnClient()) {
++            TAG_LOGE(AAFwkTag::APPMGR, "androidSpawnClient null");
++            appRunningManager_->RemoveAppRunningRecordById(appRecord->GetRecordId());
++            return AAFwk::ERR_GET_SPAWN_CLIENT_FAILED;
++        }
++        startMsg.gids.push_back(SHADER_CACHE_GROUPID);
++        errCode = remoteClientManager_->GetAndroidSpawnClient()->StartProcess(startMsg, pid);
++    } else if (isCJApp) {
+         if (!remoteClientManager_->GetCJSpawnClient()) {
+             TAG_LOGE(AAFwkTag::APPMGR, "appSpawnClient null");
+             appRunningManager_->RemoveAppRunningRecordById(appRecord->GetRecordId());
+@@ -6742,11 +6753,43 @@
++#ifdef OH_ADAPTER_ANDROID
++static inline bool IsGmsD2Enabled() { return false; }
++#endif
++
+ int32_t AppMgrServiceInner::GetRunningProcessInfoByPid(const pid_t pid,
+     OHOS::AppExecFwk::RunningProcessInfo &info) const
+ {
+     HITRACE_METER_NAME(HITRACE_TAG_APP, __PRETTY_FUNCTION__);
+     TAG_LOGD(AAFwkTag::APPMGR, "called");
++#ifdef OH_ADAPTER_ANDROID
++    if (appRunningManager_ != nullptr && pid > 0 &&
++        IsGmsD2Enabled()) {
++        const int32_t callingUid = IPCSkeleton::GetCallingUid();
++        const int32_t callingPid = IPCSkeleton::GetCallingPid();
++        const auto caller = callingPid > 0 ? appRunningManager_->GetAppRunningRecordByPid(callingPid) : nullptr;
++        const auto peer = appRunningManager_->GetAppRunningRecordByPid(pid);
++        const auto callerApp = caller == nullptr ? nullptr : caller->GetApplicationInfo();
++        const auto peerApp = peer == nullptr ? nullptr : peer->GetApplicationInfo();
++        if (callingUid >= 0 && callerApp != nullptr && peerApp != nullptr && caller->GetUid() == callingUid &&
++            callerApp->bundleType == BundleType::APP_ANDROID && peerApp->bundleType == BundleType::APP_ANDROID) {
++            if (peer->GetUid() < 0 || peer->GetUid() / USER_SCALE != callingUid / USER_SCALE ||
++                peer->GetPid() != pid || peer->IsTerminating() || peer->IsKilling() ||
++                peer->GetRestartAppFlag() || peer->IsUserRequestCleaning()) {
++                return ERR_PERMISSION_DENIED;
++            }
++            info = RunningProcessInfo {};
++            info.pid_ = pid;
++            info.uid_ = peer->GetUid();
++            info.processName_ = peer->GetProcessName();
++            info.accessTokenId_ = peer->GetAccessTokenId();
++            // The stock privileged query reports only the primary bundle.
++            // For D2, return all packages co-resident in this process.
++            peer->GetBundleNames(info.bundleNames);
++            info.isExiting = false;
++            return ERR_OK;
++        }
++    }
++#endif
+     if (!CheckGetRunningInfoPermission()) {
+         return ERR_PERMISSION_DENIED;
+     }
+-
+     return appRunningManager_->GetRunningProcessInfoByPid(pid, info);
+ }

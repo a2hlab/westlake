@@ -1,0 +1,23 @@
+--- a/frameworks/base/core/java/android/view/WindowManager.java
++++ b/frameworks/base/core/java/android/view/WindowManager.java
+@@ -4164,6 +4164,20 @@
+         public final Rect surfaceInsets = new Rect();
+ 
+         /**
++         * [OH_ADAPTER] SB-3 v2: original AOSP surfaceInsets, captured by
++         * ViewRootImpl before they are converted into OH window shadow
++         * parameters (ViewRootImpl clears surfaceInsets so hwui draws content
++         * at the buffer origin).  WindowSessionAdapter reads this in-process
++         * (same LayoutParams object, no parcel on the adapter path) to derive
++         * the RS shadow elevation (= si / 2, the inverse of setSurfaceInsets's
++         * ceil(z * 2)).  Not parceled; not copied by copyFrom; set only by
++         * ViewRootImpl.
++         *
++         * @hide
++         */
++        public final Rect ohSurfaceInsets = new Rect();
++
++        /**
+          * Whether the surface insets have been manually set. When set to
+          * {@code false}, the view root will automatically determine the
+          * appropriate surface insets.

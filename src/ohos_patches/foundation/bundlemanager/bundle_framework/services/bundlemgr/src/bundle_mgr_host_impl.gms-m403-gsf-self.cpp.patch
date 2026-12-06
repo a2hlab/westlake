@@ -1,0 +1,241 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
+@@ -70,6 +70,93 @@
+ namespace OHOS {
+ namespace AppExecFwk {
+ namespace {
++#ifdef OH_ADAPTER_ANDROID
++constexpr int32_t ADAPTER_COMMITTED_SELF = 0x20000001;
++constexpr int32_t ADAPTER_COMMITTED_SELF_REPLY = -1;
++constexpr int32_t ADAPTER_SELF_APPLICATION =
++    static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_WITH_APPLICATION);
++constexpr const char *ADAPTER_SHARED_BUNDLES[] = {"com.google.android.gsf", "com.google.android.gms"};
++
++bool IsAdapterSharedBundle(const std::string &name)
++{
++    return name == ADAPTER_SHARED_BUNDLES[0] || name == ADAPTER_SHARED_BUNDLES[1];
++}
++
++bool AdapterTokenMatches(int32_t uid, uint32_t token, uint32_t recorded)
++{
++    return uid >= 0 && token != 0 && token != static_cast<uint32_t>(uid) && token == recorded;
++}
++
++bool IsCommittedAdapterSelf(BundleDataMgr &dataMgr, const BundleInfo &installed,
++    const std::string &name, int32_t uid, uint32_t token)
++{
++    const auto &app = installed.applicationInfo;
++    if (installed.name != name || app.bundleName != name || installed.uid != uid || app.uid != uid ||
++        installed.appIndex != 0 || app.appIndex != 0 || app.bundleType != BundleType::APP_ANDROID ||
++        !AdapterTokenMatches(uid, token, app.accessTokenId) || installed.installTime <= 0 ||
++        installed.updateTime < installed.installTime || app.codePath.empty()) {
++        return false;
++    }
++    const int32_t user = uid / Constants::BASE_USER_RANGE;
++    auto storage = dataMgr.GetDataStorage();
++    InnerBundleInfo persisted;
++    InnerBundleUserInfo persistedUser;
++    return storage != nullptr && storage->ReadStoredBundle(name, persisted) &&
++        persisted.GetInnerBundleUserInfo(user, persistedUser) && persistedUser.bundleUserInfo.userId == user &&
++        persistedUser.uid == uid && persistedUser.accessTokenId == token &&
++        persistedUser.installTime == installed.installTime && persistedUser.updateTime == installed.updateTime &&
++        persisted.GetVersionCode() == installed.versionCode &&
++        persisted.GetApplicationBundleType() == BundleType::APP_ANDROID &&
++        persisted.GetBaseApplicationInfo().codePath == app.codePath;
++}
++
++BundleInfo MakeAdapterSelfReply(const BundleInfo &installed)
++{
++    const auto &app = installed.applicationInfo;
++    BundleInfo own;
++    own.appIndex = ADAPTER_COMMITTED_SELF_REPLY;
++    own.name = installed.name;
++    own.uid = installed.uid;
++    own.versionCode = installed.versionCode;
++    own.installTime = installed.installTime;
++    own.updateTime = installed.updateTime;
++    own.applicationInfo.bundleName = app.bundleName;
++    own.applicationInfo.uid = app.uid;
++    own.applicationInfo.bundleType = app.bundleType;
++    own.applicationInfo.accessTokenId = app.accessTokenId;
++    own.applicationInfo.enabled = app.enabled;
++    own.applicationInfo.codePath = app.codePath;
++    own.applicationInfo.dataDir = app.dataDir;
++    own.applicationInfo.nativeLibraryPath = app.nativeLibraryPath;
++    own.applicationInfo.cpuAbi = app.cpuAbi;
++    own.applicationInfo.installSource = app.installSource;
++    return own;
++}
++
++// Check the exact candidate before writing the public reply. Privileged
++// lookups from a different UID retain the stock public permission contract.
++ErrCode GetAdapterSharedBundleV9(BundleDataMgr &dataMgr, const std::string &name, int32_t flags,
++    int32_t user, BundleInfo &reply)
++{
++    BundleInfo candidate;
++    const auto ret = dataMgr.GetBundleInfoV9(name, flags | ADAPTER_SELF_APPLICATION, candidate, user);
++    if (ret != ERR_OK) {
++        return ret;
++    }
++    const int32_t uid = IPCSkeleton::GetCallingUid();
++    if (candidate.uid == uid &&
++        !IsCommittedAdapterSelf(dataMgr, candidate, name, uid, IPCSkeleton::GetCallingTokenID())) {
++        return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++    }
++    if ((flags & ADAPTER_SELF_APPLICATION) == 0) {
++        const auto appIndex = candidate.applicationInfo.appIndex;
++        candidate.applicationInfo = ApplicationInfo{};
++        candidate.applicationInfo.appIndex = appIndex;
++    }
++    reply = std::move(candidate);
++    return ERR_OK;
++}
++#endif
+ std::atomic<uint32_t> g_tempDirUniqueCounter{0};
+ constexpr const char* SYSTEM_APP = "system";
+ constexpr const char* THIRD_PARTY_APP = "third-party";
+@@ -236,6 +323,18 @@
+         LOG_E(BMS_TAG_QUERY, "DataMgr is nullptr");
+         return false;
+     }
++#ifdef OH_ADAPTER_ANDROID
++    if (IsAdapterSharedBundle(appName)) {
++        ApplicationInfo candidate;
++        if (!dataMgr->GetApplicationInfo(appName, flags, userId, candidate) ||
++            (candidate.uid == IPCSkeleton::GetCallingUid() &&
++             !AdapterTokenMatches(candidate.uid, IPCSkeleton::GetCallingTokenID(), candidate.accessTokenId))) {
++            return false;
++        }
++        appInfo = std::move(candidate);
++        return true;
++    }
++#endif
+     return dataMgr->GetApplicationInfo(appName, flags, userId, appInfo);
+ }
+ 
+@@ -261,6 +360,21 @@
+         LOG_E(BMS_TAG_QUERY, "DataMgr is nullptr");
+         return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
+     }
++#ifdef OH_ADAPTER_ANDROID
++    if (IsAdapterSharedBundle(appName)) {
++        ApplicationInfo candidate;
++        const auto ret = dataMgr->GetApplicationInfoV9(appName, flags, userId, candidate);
++        if (ret != ERR_OK) {
++            return ret;
++        }
++        if (candidate.uid == IPCSkeleton::GetCallingUid() &&
++            !AdapterTokenMatches(candidate.uid, IPCSkeleton::GetCallingTokenID(), candidate.accessTokenId)) {
++            return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++        }
++        appInfo = std::move(candidate);
++        return ERR_OK;
++    }
++#endif
+     return dataMgr->GetApplicationInfoV9(appName, flags, userId, appInfo);
+ }
+ 
+@@ -364,6 +478,18 @@
+         SendQueryBundleInfoEvent(info, intervalTime, true);
+         return false;
+     }
++#ifdef OH_ADAPTER_ANDROID
++    if (IsAdapterSharedBundle(bundleName)) {
++        BundleInfo candidate;
++        if (!dataMgr->GetBundleInfo(bundleName, flags, candidate, userId) ||
++            (candidate.uid == IPCSkeleton::GetCallingUid() &&
++             !IsCommittedAdapterSelf(*dataMgr, candidate, bundleName, candidate.uid, IPCSkeleton::GetCallingTokenID()))) {
++            return false;
++        }
++        bundleInfo = std::move(candidate);
++        return true;
++    }
++#endif
+     bool res = dataMgr->GetBundleInfo(bundleName, flags, bundleInfo, userId);
+     if (!res) {
+         auto bmsExtensionClient = std::make_shared<BmsExtensionClient>();
+@@ -486,6 +612,11 @@
+         SendQueryBundleInfoEvent(info, intervalTime, true);
+         return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
+     }
++#ifdef OH_ADAPTER_ANDROID
++    if (IsAdapterSharedBundle(bundleName)) {
++        return GetAdapterSharedBundleV9(*dataMgr, bundleName, flags, userId, bundleInfo);
++    }
++#endif
+     auto res = dataMgr->GetBundleInfoV9(bundleName, flags, bundleInfo, userId);
+     if (res != ERR_OK) {
+         auto bmsExtensionClient = std::make_shared<BmsExtensionClient>();
+@@ -609,7 +740,72 @@
+         LOG_E(BMS_TAG_QUERY, "DataMgr is nullptr");
+         return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
+     }
++#ifdef OH_ADAPTER_ANDROID
++    const int32_t uid = IPCSkeleton::GetCallingUid();
++    const uint32_t token = IPCSkeleton::GetCallingTokenID();
++    BundleInfo indexed;
++    const bool privateSelf = flags == ADAPTER_COMMITTED_SELF;
++    const int32_t stockFlags = privateSelf ? ADAPTER_SELF_APPLICATION : flags;
++    const auto indexedResult = dataMgr->GetBundleInfoForSelf(stockFlags, indexed);
++    if (!privateSelf) {
++        if (indexedResult != ERR_OK) {
++            return indexedResult;
++        }
++        if (IsAdapterSharedBundle(indexed.name)) {
++            if ((flags & ADAPTER_SELF_APPLICATION) != 0) {
++                if (!IsCommittedAdapterSelf(*dataMgr, indexed, indexed.name, uid, token)) {
++                    return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++                }
++            } else {
++                // Preserve the stock reply shape. A second internal read is
++                // only for the token and must match the indexed generation.
++                BundleInfo proof;
++                if (uid < 0 || dataMgr->GetBundleInfoV9(indexed.name, ADAPTER_SELF_APPLICATION, proof,
++                    uid / Constants::BASE_USER_RANGE) != ERR_OK || indexed.uid != proof.uid ||
++                    indexed.installTime != proof.installTime || indexed.updateTime != proof.updateTime ||
++                    indexed.versionCode != proof.versionCode || indexed.appIndex != proof.appIndex ||
++                    !IsCommittedAdapterSelf(*dataMgr, proof, indexed.name, uid, token)) {
++                    return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++                }
++            }
++        }
++        bundleInfo = std::move(indexed);
++        return ERR_OK;
++    }
++
++    if (indexedResult == ERR_OK && !indexed.name.empty() && !IsAdapterSharedBundle(indexed.name)) {
++        if (indexed.uid != uid || indexed.applicationInfo.bundleName != indexed.name) {
++            return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++        }
++        indexed.appIndex = ADAPTER_COMMITTED_SELF_REPLY;
++        bundleInfo = std::move(indexed);
++        return ERR_OK;
++    }
++
++    if (!AdapterTokenMatches(uid, token, token)) {
++        return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++    }
++    BundleInfo own;
++    const int32_t user = uid / Constants::BASE_USER_RANGE;
++    for (const char *name : ADAPTER_SHARED_BUNDLES) {
++        BundleInfo candidate;
++        if (dataMgr->GetBundleInfoV9(name, ADAPTER_SELF_APPLICATION, candidate, user) != ERR_OK ||
++            !IsCommittedAdapterSelf(*dataMgr, candidate, name, uid, token)) {
++            continue;
++        }
++        if (!own.name.empty()) {
++            return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++        }
++        own = MakeAdapterSelfReply(candidate);
++    }
++    if (own.name.empty()) {
++        return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++    }
++    bundleInfo = std::move(own);
++    return ERR_OK;
++#else
+     return dataMgr->GetBundleInfoForSelf(flags, bundleInfo);
++#endif
+ }
+ 
+ ErrCode BundleMgrHostImpl::GetDependentBundleInfo(const std::string &sharedBundleName,

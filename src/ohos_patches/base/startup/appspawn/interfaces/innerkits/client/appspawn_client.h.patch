@@ -1,0 +1,10 @@
+--- a/base/startup/appspawn/interfaces/innerkits/client/appspawn_client.h
++++ b/base/startup/appspawn/interfaces/innerkits/client/appspawn_client.h
+@@ -61,6 +61,7 @@
+     CLIENT_FOR_NATIVESPAWN,
+     CLIENT_FOR_HYBRIDSPAWN,
+     CLIENT_FOR_APPSPAWNDF,
++    CLIENT_FOR_APPSPAWNX,  // adapter project: Android APK spawner
+     CLIENT_MAX
+ } AppSpawnClientType;
+ 

@@ -1,0 +1,16 @@
+# oh-shim/ability patch 0006 - add missing <array> include to want.h.
+# OH 7.0.0.39 want.h:994 declares `static constexpr std::array<int, 5>
+# FlagsArray_` but includes only <string>/<vector>/<algorithm>; it compiles in
+# the OH tree via transitive includes of OH's libc++ layout. AOSP libc++
+# (external/libcxx) is stricter. Pure include hygiene, zero semantic change
+# (same family as 0001 / 0002). Added 2026-11-04.
+--- a/foundation/ability/ability_base/interfaces/kits/native/want/include/want.h
++++ b/foundation/ability/ability_base/interfaces/kits/native/want/include/want.h
+@@ -19,6 +19,7 @@
+ #include <string>
+ #include <vector>
+ #include <algorithm>
++#include <array>
+ 
+ #include "uri.h"
+ #include "want_params.h"

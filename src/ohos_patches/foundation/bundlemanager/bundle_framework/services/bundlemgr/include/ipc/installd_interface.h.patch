@@ -1,0 +1,14 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/ipc/installd_interface.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/ipc/installd_interface.h
+@@ -653,6 +653,11 @@
+     {
+         return ERR_OK;
+     }
++    // Foundation-only read descriptor for gallery install preflight.
++    virtual ErrCode OpenGalleryInstallFile(const std::string &path, int32_t userId, int32_t &fd)
++    {
++        return ERR_APPEXECFWK_INSTALL_INSTALLD_SERVICE_ERROR;
++    }
+ };
+ 
+ #define INSTALLD_PARCEL_WRITE_INTERFACE_TOKEN(parcel, token)                        \

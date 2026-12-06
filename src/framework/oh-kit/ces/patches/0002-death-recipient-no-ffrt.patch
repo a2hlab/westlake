@@ -1,0 +1,85 @@
+# oh-kit/ces patch 0002 - common_event_death_recipient: ffrt::mutex ->
+# std::mutex; the rare resubscribe-on-CES-restart task runs directly on
+# the SA status callback thread instead of a dedicated ffrt queue.
+--- a/base/notification/common_event_service/frameworks/core/src/common_event_death_recipient.cpp	2026-04-04 08:40:48.000000000 +0800
++++ b/base/notification/common_event_service/frameworks/core/src/common_event_death_recipient.cpp	2026-08-07 08:46:09.499399994 +0800
+@@ -46,7 +46,7 @@
+ void CommonEventDeathRecipient::SubscribeSAManager()
+ {
+     if (statusChangeListener_ == nullptr) {
+-        std::lock_guard<ffrt::mutex> lock(listenerMutex_);
++        std::lock_guard<std::mutex> lock(listenerMutex_);
+         if (statusChangeListener_ == nullptr) {
+             auto samgrProxy = SystemAbilityManagerClient::GetInstance().GetSystemAbilityManager();
+             if (samgrProxy == nullptr) {
+@@ -70,24 +70,18 @@
+     }
+ }
+ 
+-CommonEventDeathRecipient::SystemAbilityStatusChangeListener::SystemAbilityStatusChangeListener()
+-{
+-    queue_ = std::make_shared<ffrt::queue>("cesResubMain");
+-}
+ 
+ void CommonEventDeathRecipient::SystemAbilityStatusChangeListener::OnAddSystemAbility(
+     int32_t systemAbilityId, const std::string& deviceId)
+ {
+-    std::lock_guard<ffrt::mutex> lock(mutex_);
++    std::lock_guard<std::mutex> lock(mutex_);
+     if (!isSAOffline_) {
+         return;
+     }
+     EVENT_LOGI(LOG_TAG_CES, "CES restarted, try to reconnect");
+     if (CommonEvent::GetInstance()->Reconnect()) {
+-        auto resubscrebeFund = [] () {
+-            CommonEvent::GetInstance()->Resubscribe();
+-        };
+-        queue_->submit(resubscrebeFund);
++        // [patch 0002] direct call replaces the ffrt queue submit
++        CommonEvent::GetInstance()->Resubscribe();
+         isSAOffline_ = false;
+     }
+ }
+@@ -96,7 +90,7 @@
+     int32_t systemAbilityId, const std::string& deviceId)
+ {
+     EVENT_LOGW(LOG_TAG_CES, "CES died");
+-    std::lock_guard<ffrt::mutex> lock(mutex_);
++    std::lock_guard<std::mutex> lock(mutex_);
+     isSAOffline_ = true;
+ }
+ }  // namespace EventFwk
+--- a/base/notification/common_event_service/frameworks/core/include/common_event_death_recipient.h	2026-04-04 08:40:48.000000000 +0800
++++ b/base/notification/common_event_service/frameworks/core/include/common_event_death_recipient.h	2026-08-07 08:46:09.499399994 +0800
+@@ -16,7 +16,9 @@
+ #ifndef FOUNDATION_EVENT_CESFWK_INNERKITS_INCLUDE_COMMON_EVENT_DEATH_RECIPIENT_H
+ #define FOUNDATION_EVENT_CESFWK_INNERKITS_INCLUDE_COMMON_EVENT_DEATH_RECIPIENT_H
+ 
+-#include "ffrt.h"
++// [oh-kit/ces patch 0002] ffrt removed: std::mutex replaces ffrt::mutex;
++// the resubscribe task runs directly on the SA-status callback thread
++// (one rare, short call — a dedicated queue adds nothing).
+ #include <memory>
+ #include <mutex>
+ #include <singleton.h>
+@@ -34,17 +36,16 @@
+ private:
+     class SystemAbilityStatusChangeListener : public SystemAbilityStatusChangeStub {
+     public:
+-        SystemAbilityStatusChangeListener();
++        SystemAbilityStatusChangeListener() = default;  // [patch 0002]
+         ~SystemAbilityStatusChangeListener() = default;
+         void OnAddSystemAbility(int32_t systemAbilityId, const std::string& deviceId) override;
+         void OnRemoveSystemAbility(int32_t systemAbilityId, const std::string& deviceId) override;
+     private:
+         bool isSAOffline_ = false;
+-        ffrt::mutex mutex_;
+-        std::shared_ptr<ffrt::queue> queue_ = nullptr;
++        std::mutex mutex_;
+     };
+ 
+-    ffrt::mutex listenerMutex_;
++    std::mutex listenerMutex_;
+     sptr<ISystemAbilityStatusChange> statusChangeListener_ = nullptr;
+ };
+ }  // namespace EventFwk

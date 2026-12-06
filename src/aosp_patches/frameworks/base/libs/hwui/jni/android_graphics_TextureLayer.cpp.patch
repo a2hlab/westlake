@@ -1,0 +1,51 @@
+--- a/frameworks/base/libs/hwui/jni/android_graphics_TextureLayer.cpp
++++ b/frameworks/base/libs/hwui/jni/android_graphics_TextureLayer.cpp
+@@ -21,6 +21,34 @@
+ #include <SkMatrix.h>
+ #include <DeferredLayerUpdater.h>
+ 
++// oh-adapter: an OH-backed SurfaceTexture (core/jni android_graphics_SurfaceTexture.cpp
++// patch) stores the adapter's OhSurfaceTexture* in mSurfaceTexture.  libhwui
++// does not link libandroid_runtime, so the field is read here and the
++// adapter's predicate is resolved with dlsym (see DeferredLayerUpdater.cpp).
++#include <dlfcn.h>
++namespace {
++typedef int  (*OhStIsOursFn)(const void*);
++typedef void (*OhStVoidFn)(void*);
++template <typename Fn>
++Fn ohHook(const char* name) {
++    static void* h = dlopen("liboh_adapter_bridge.so", RTLD_NOW | RTLD_NOLOAD);
++    if (h == nullptr) return nullptr;
++    return reinterpret_cast<Fn>(dlsym(h, name));
++}
++void* ohSurfaceTextureOf(JNIEnv* env, jobject surfaceTexture) {
++    if (surfaceTexture == nullptr) return nullptr;
++    static OhStIsOursFn isOurs = ohHook<OhStIsOursFn>("oh_st_is_ours");
++    if (isOurs == nullptr) return nullptr;
++    jclass clazz = env->GetObjectClass(surfaceTexture);
++    jfieldID fid = env->GetFieldID(clazz, "mSurfaceTexture", "J");
++    env->DeleteLocalRef(clazz);
++    if (fid == nullptr) { env->ExceptionClear(); return nullptr; }
++    jlong handle = env->GetLongField(surfaceTexture, fid);
++    if (handle == 0 || !isOurs(reinterpret_cast<const void*>(handle))) return nullptr;
++    return reinterpret_cast<void*>(handle);
++}
++}  // namespace
++
+ namespace android {
+ 
+ using namespace uirenderer;
+@@ -53,6 +81,13 @@
+ static void TextureLayer_setSurfaceTexture(JNIEnv* env, jobject clazz,
+         jlong layerUpdaterPtr, jobject surface) {
+     DeferredLayerUpdater* layer = reinterpret_cast<DeferredLayerUpdater*>(layerUpdaterPtr);
++    if (void* ohSt = ohSurfaceTextureOf(env, surface)) {
++        // The layer keeps its own reference (oh_st_unref in detachSurfaceTexture).
++        static OhStVoidFn ref = ohHook<OhStVoidFn>("oh_st_ref");
++        if (ref != nullptr) ref(ohSt);
++        layer->setOhSurfaceTexture(ohSt);
++        return;
++    }
+     ASurfaceTexture* surfaceTexture = ASurfaceTexture_fromSurfaceTexture(env, surface);
+     layer->setSurfaceTexture(AutoTextureRelease(surfaceTexture, &ASurfaceTexture_release));
+ }

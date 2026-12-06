@@ -1,0 +1,12 @@
+android.hardware.renderscript@1.0.so	out/aosp_lib/rs/android.hardware.renderscript@1.0.so	/system/android/lib64/android.hardware.renderscript@1.0.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu
+libLLVM_android.so	out/aosp_lib/rs/libLLVM_android.so	/system/android/lib64/libLLVM_android.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu
+libRS.so	out/aosp_lib/rs/libRS.so	/system/android/lib64/libRS.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu
+libRSCacheDir.so	out/aosp_lib/rs/libRSCacheDir.so	/system/android/lib64/libRSCacheDir.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu
+libRSCpuRef.so	out/aosp_lib/rs/libRSCpuRef.so	/system/android/lib64/libRSCpuRef.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu
+libRSDriver.so	out/aosp_lib/rs/libRSDriver.so	/system/android/lib64/libRSDriver.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu
+libRS_internal.so	out/aosp_lib/rs/libRS_internal.so	/system/android/lib64/libRS_internal.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu
+libbcinfo.so	out/aosp_lib/rs/libbcinfo.so	/system/android/lib64/libbcinfo.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu
+libblas.so	out/aosp_lib/rs/libblas.so	/system/android/lib64/libblas.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu
+libcompiler_rt.so	out/aosp_lib/rs/libcompiler_rt.so	/system/android/lib64/libcompiler_rt.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu
+librs_jni.so	out/aosp_lib/rs/librs_jni.so	/system/android/lib64/librs_jni.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu
+libutilscallstack.so	out/aosp_lib/rs/libutilscallstack.so	/system/android/lib64/libutilscallstack.so	0644	system_lib_file	aosp_lib_rs	stop_zygote,pair_rs_cpu

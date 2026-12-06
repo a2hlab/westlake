@@ -1,0 +1,6 @@
+# origin.txt — oh-kit/audio_policy pristine (OH audio_framework policy/common client stack)
+# Source: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, rk3568). Fetched 2026-09-18.
+# gen/...: IDL-GENERATED sources (idl_tool), regenerated 2026-09-18 with
+#   ninja -C out/rk3568 -w dupbuild=warn gen/foundation/multimedia/audio_framework/services/audio_service/idl/{audio_policy_proxy,ipc_stream_proxy,standard_audio_service_proxy,audio_service_types}.cpp
+#   (+ the iaudio_policy_client.h / iaudio_engine_callback_handle.h / iaudio_process.h edges); treated as pristine source here.
+# Rule: pristine/ read-only baseline; deviations -> patches/*.patch.

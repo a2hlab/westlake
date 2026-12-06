@@ -1,0 +1,59 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_service_event_handler.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_service_event_handler.cpp
+@@ -268,6 +268,13 @@
+     // Judge whether there is install info in the persistent Db
+     if (LoadInstallInfosFromDb()) {
+         LOG_NOFUNC_I(BMS_TAG_DEFAULT, "OnBmsStarting Load install info from db success");
++#ifdef OH_ADAPTER_ANDROID
++        const auto dataMgr = DelayedSingleton<BundleMgrService>::GetInstance()->GetDataMgr();
++        if (dataMgr == nullptr || !dataMgr->IsBundleIdAllocationAllowed()) {
++            LOG_W(BMS_TAG_DEFAULT, "Defer reboot updates until installed UID records are readable");
++            return;
++        }
++#endif
+         BundleRebootStartEvent();
+         return;
+     }
+@@ -628,6 +635,12 @@
+ 
+ ResultCode BMSEventHandler::ReInstallAllInstallDirApps()
+ {
++#ifdef OH_ADAPTER_ANDROID
++    const auto dataMgr = DelayedSingleton<BundleMgrService>::GetInstance()->GetDataMgr();
++    if (dataMgr == nullptr || !dataMgr->IsBundleIdAllocationAllowed()) {
++        return ResultCode::SYSTEM_ERROR;
++    }
++#endif
+     ReInstallSystemHspAndSharedBundles();
+     // First, reinstall all preInstall app from preInstall dir
+     std::vector<std::string> preInstallDirs;
+@@ -697,6 +710,29 @@
+     for (const auto &bundleName : bundleNameList) {
+         std::vector<std::string> hapPaths;
+         auto appCodePath = std::string(Constants::BUNDLE_CODE_DIR) + ServiceConstants::PATH_SEPARATOR + bundleName;
++#ifdef OH_ADAPTER_ANDROID
++        {
++            const bool gmsBundle = BundleDataMgr::IsGmsPackage(bundleName);
++            std::vector<std::string> generations;
++            if (!ScanDir(appCodePath, ScanMode::SUB_FILE_DIR, ResultMode::ABSOLUTE_PATH, generations)) {
++                LOG_W(BMS_TAG_DEFAULT, "Cannot inspect recovered code path %{public}s", appCodePath.c_str());
++                continue;
++            }
++            const bool hasGeneration = std::any_of(generations.begin(), generations.end(), [gmsBundle](const auto &path) {
++                const auto slash = path.find_last_of('/');
++                const auto leaf = path.substr(slash == std::string::npos ? 0 : slash + 1);
++                const bool generated = leaf.compare(0, 4, "apk-") == 0 ||
++                    (gmsBundle && leaf.compare(0, 4, "gms-") == 0);
++                return leaf.size() > 4 && generated && std::all_of(leaf.begin() + 4, leaf.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
++            });
++            if (hasGeneration) {
++                // Synthesized entry.hap files cannot reconstruct a committed Android identity.
++                // This also prevents a prior legacy entry.hap from replacing a generation.
++                LOG_W(BMS_TAG_DEFAULT, "Quarantined Android install generations for %{public}s", bundleName.c_str());
++                continue;
++            }
++        }
++#endif
+         if (!ScanDir(appCodePath, ScanMode::SUB_FILE_FILE, ResultMode::ABSOLUTE_PATH, hapPaths)) {
+             LOG_E(BMS_TAG_DEFAULT, "Scan the appCodePath(%{public}s) failed", appCodePath.c_str());
+             continue;

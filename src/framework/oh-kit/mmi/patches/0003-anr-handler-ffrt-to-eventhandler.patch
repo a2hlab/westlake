@@ -1,0 +1,87 @@
+# oh-shim patch - replace ffrt with an EventHandler runner in ANRHandler.
+#
+# ffrt (OH's concurrent scheduler) is not ported for the Bionic build of this
+# kit, and anr_handler.cpp is the ONLY consumer: two ffrt::submit calls, both
+# fire-and-forget tasks whose body is just MarkProcessed(eventType, eventId).
+# They are tail-recursion trampolines - MarkProcessed re-arming itself when a
+# pending event is queued - so the requirement is "async, FIFO, no stack
+# growth", which AppExecFwk::EventHandler::PostTask satisfies. The only thing
+# lost is the QoS hint, which carries no meaning inside a single app process.
+#
+# ANR reporting is NOT trimmed: ANRHandler sits on the live client path
+# (client_msg_handler / input_manager_impl / mmi_client / input_handler_manager
+# all reference it), and dropping the MarkProcessed ack would make the MMI
+# service declare this process unresponsive and stop dispatching input.
+#
+# The runner is file-local so anr_handler.h stays byte-identical to pristine.
+# liboh_kit_eventhandler.so is already in the kit roster (SHIM_DEPS).
+#
+# Design: oh_interface_bionic_impl_design_v2.html 2.9 (hard prerequisite 3) /
+#         core-service/Input_Adapter_design_v2.html 6.2
+--- a/foundation/multimodalinput/input/frameworks/proxy/event_handler/src/anr_handler.cpp
++++ b/foundation/multimodalinput/input/frameworks/proxy/event_handler/src/anr_handler.cpp
+@@ -15,7 +15,8 @@
+ 
+ #include "anr_handler.h"
+ 
+-#include "ffrt_inner.h"
++#include "event_handler.h"
++#include "event_runner.h"
+ 
+ #include "bytrace_adapter.h"
+ #include "multimodal_input_connect_manager.h"
+@@ -29,6 +30,36 @@
+ namespace OHOS {
+ namespace MMI {
+ namespace {
++// ffrt is not ported for the Bionic build of this kit.  The two submits
++// below are tail-recursion trampolines (MarkProcessed re-arming itself for
++// a queued pending event), so what they need is "async, FIFO, no stack
++// growth" - exactly what an EventHandler runner provides.  Kept file-local
++// so anr_handler.h stays byte-identical to pristine.
++std::shared_ptr<AppExecFwk::EventHandler> AnrTaskHandler()
++{
++    static std::shared_ptr<AppExecFwk::EventHandler> handler = [] {
++        auto runner = AppExecFwk::EventRunner::Create("MmiAnrHandler");
++        return runner ? std::make_shared<AppExecFwk::EventHandler>(runner)
++                      : nullptr;
++    }();
++    return handler;
++}
++
++void PostAnrTask(const std::function<void()> &task)
++{
++    auto handler = AnrTaskHandler();
++    if (handler != nullptr) {
++        handler->PostTask(task);
++        return;
++    }
++    // Runner creation failed: run inline rather than drop the ack.  The MMI
++    // service treats a missing MarkProcessed as an ANR, so losing the task is
++    // worse than the bounded recursion this trampoline was avoiding.
++    MMI_HILOGE("ANR task runner unavailable, marking inline");
++    task();
++}
++} // namespace
++namespace {
+ [[ maybe_unused ]] constexpr int64_t MAX_MARK_PROCESS_DELAY_TIME { 3500000 };
+ [[ maybe_unused ]] constexpr int64_t MIN_MARK_PROCESS_DELAY_TIME { 50000 };
+ [[ maybe_unused ]] constexpr int32_t INVALID_OR_PROCESSED_ID { -1 };
+@@ -96,7 +127,7 @@
+         auto task = [this, eventType, newEventId] {
+             MarkProcessed(eventType, newEventId);
+         };
+-        ffrt::submit(task, {}, {}, ffrt::task_attr().qos(ffrt_qos_deadline_request));
++        PostAnrTask(task);
+     }
+ }
+ 
+@@ -182,7 +213,7 @@
+         auto task = [this, eventType, eventId] {
+             MarkProcessed(eventType, eventId);
+         };
+-        ffrt::submit(task, {}, {}, ffrt::task_attr().qos(ffrt_qos_deadline_request));
++        PostAnrTask(task);
+     }
+ }
+ 

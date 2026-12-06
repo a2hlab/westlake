@@ -1,0 +1,29 @@
+# Copyright (c) 2026 adapter project
+#
+# av_codec_service <- normal_hap: release-fence fd transfer.
+#
+# An Android app's TextureView is its own buffer consumer (SurfaceTexture ->
+# OH_NativeImage inside the app process, surface_texture_adapter_design.html).
+# When the app decodes through android.media.MediaCodec, the OH av_codec
+# service is the producer of that queue (video_decode_adapter_design.html ch7):
+# it registers a release listener on the surface, and every consumer release
+# comes back to it as IProducerListener::OnBufferReleasedWithSequenceAndFence
+# carrying the GPU release fence (anon_inode:sync_file, minted by the app's
+# RenderThread via eglDupNativeFenceFDANDROID).  The binder driver hands that
+# fd to av_codec_service only if it may `use` fds of the sender's domain.
+#
+# OH grants exactly this to its privileged app classes
+# (ohos_policy/multimedia/av_codec/system/av_codec_service.te:
+#   allow av_codec_service system_core_hap_attr:fd { use };
+#   allow av_codec_service system_basic_hap_attr:fd { use };
+# ) but not to normal_hap, which is the domain Android apps run in.  Without it
+# the listener call fails in the kernel (failed_transaction_log: "translate fd
+# failed", -EPERM; audit in permissive mode: avc: denied { use } ...
+# scontext=u:r:av_codec_service:s0 tcontext=u:r:normal_hap:s0 tclass=fd), the
+# producer never learns its buffers are free, and decoding stalls after the
+# surface's 21 buffers (measured 2026-09-20, HelloWorld VideoDecodeActivity:
+# 40 frames then EAGAIN forever; 602/602 with the rule).
+#
+# Pure addition: no existing rule is changed or removed.
+
+allow av_codec_service normal_hap_attr:fd { use };

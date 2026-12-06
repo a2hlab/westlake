@@ -1,0 +1,25 @@
+--- a/runtime/runtime_android.cc
++++ b/runtime/runtime_android.cc
+@@ -40,10 +40,21 @@
+ void Runtime::InitPlatformSignalHandlers() {
+   // Enable the signal handler dumping crash information to the logcat
+   // when the Android root is not "/system".
++  //
++  // [oh-adapter] Path adaptation: on this device the Bionic world's system
++  // root is /system/android (ANDROID_ROOT), because /system belongs to the OH
++  // rootfs.  It plays exactly the role "/system" plays on an AOSP device, so it
++  // takes the same branch: no in-process dumper, a fatal signal goes straight to
++  // the debuggerd handler the linker installed (crash_dump64, out of process).
++  // Measured 2026-11-10 (HelloWorld, DAYU600): with the in-process dumper
++  // installed, a second fault while it was assembling its report hit the
++  // re-entry branch and _exit(1)'d -- no "Fatal signal" line, no backtrace,
++  // and debuggerd never ran.
+   const char* android_root = getenv("ANDROID_ROOT");
+-  if (android_root != nullptr && strcmp(android_root, "/system") != 0) {
++  if (android_root != nullptr && strcmp(android_root, "/system") != 0 &&
++      strcmp(android_root, "/system/android") != 0) {
+     InitPlatformSignalHandlersCommon(HandleUnexpectedSignalAndroid,
+                                      &old_action,
+                                      /* handle_timeout_signal= */ false);
+   }
+ }

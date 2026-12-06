@@ -1,0 +1,32 @@
+# oh-kit patch - adapter switch domains bypass the OH client-side level filter
+# base/hiviewdfx/hilog/frameworks/libhilog/hilog_printf.cpp (HiLogIsLoggable)
+#
+# Why: HiLogPrintArgs runs HiLogIsLoggable, which applies OH's own
+# tag > domain > global level chain; the device ships the global level at I,
+# so a DEBUG line in any adapter domain (0xD000F00..0xD000F06) was dropped
+# here even after the adapter gate (OhAdapterLogOn, oh_adapter_log_gate.cpp)
+# had opened it via "hilog -b D -T Adapter_<item>".  The gate already
+# resolves real tag > type tag > domain > global on the same hilog.loggable.*
+# parameters (global only tightens), so a second OH-side pass adds no
+# control and costs the one-switch-per-item semantics (report PI-67).
+# Only the adapter's six domains bypass; every other domain keeps stock OH policy.
+# Only affects the App-process copy (liboh_kit_hilog.so), never OH's own hilog.
+--- a/base/hiviewdfx/hilog/frameworks/libhilog/hilog_printf.cpp
++++ b/base/hiviewdfx/hilog/frameworks/libhilog/hilog_printf.cpp
+@@ -445,6 +445,16 @@
+     if ((level <= LOG_LEVEL_MIN) || (level >= LOG_LEVEL_MAX) || (tag == nullptr) || (domain >= DOMAIN_OS_MAX)) {
+         return false;
+     }
++    // oh-adapter (2026-09-16): domains 0xD000F00..0xD000F06 are the adapter's
++    // own switch items (framework/app-bridge/core/include/oh_adapter_log_domains.h).
++    // Every caller in that range has already passed the adapter gate
++    // (OhAdapterLogOn), which resolves real tag > type tag > domain > global on
++    // the same hilog.loggable.* parameters, so the OH per-domain level must not
++    // filter a second time: "hilog -b D -T Adapter_Probe" alone opens a probe.
++    // Everything outside that range keeps the stock OH policy.
++    if ((domain >= 0xD000F00u) && (domain <= 0xD000F06u)) {
++        return true;
++    }
+     if (level < GetFinalLevel(domain, tag)) {
+         return false;
+     }

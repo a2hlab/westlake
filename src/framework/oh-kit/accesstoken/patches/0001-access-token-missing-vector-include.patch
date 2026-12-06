@@ -1,0 +1,13 @@
+# oh-kit/accesstoken patch 0001 - access_token.h uses std::vector without
+# including <vector> (transitively available in the musl/GN build, not in
+# the Bionic shim build).  Additive include, no behavior change.
+--- a/base/security/access_token/interfaces/innerkits/accesstoken/include/access_token.h	2026-04-04 08:40:48.000000000 +0800
++++ b/base/security/access_token/interfaces/innerkits/accesstoken/include/access_token.h	2026-08-07 09:47:59.544865058 +0800
+@@ -40,6 +40,7 @@
+ #ifndef ACCESS_TOKEN_H
+ #define ACCESS_TOKEN_H
+ 
++#include <vector>  // [oh-kit/accesstoken patch 0001] std::vector<UserPolicy> used below
+ #include <string>
+ 
+ namespace OHOS {

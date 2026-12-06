@@ -1,0 +1,24 @@
+--- a/third_party/sqlite/src/sqlite3.c
++++ b/third_party/sqlite/src/sqlite3.c
+@@ -41938,6 +41938,21 @@
+       }
+       return SQLITE_OK;
+     }
++    /* Private native RDB recovery control. Return identity from the open
++    ** descriptor, independent of any rename of the database path. */
++    case 0x4e485001: {
++      struct stat entry;
++      sqlite3_uint64 *identity = (sqlite3_uint64*)pArg;
++      if( identity==0 || osFstat(pFile->h, &entry)!=0 || !S_ISREG(entry.st_mode) ){
++        return SQLITE_IOERR_FSTAT;
++      }
++      identity[0] = (sqlite3_uint64)entry.st_dev;
++      identity[1] = (sqlite3_uint64)entry.st_ino;
++      return SQLITE_OK;
++    }
++    /* Sync the physical file, including through forwarding VFS shims. */
++    case 0x4e485002:
++      return unixSync(id, SQLITE_SYNC_FULL);
+     case SQLITE_FCNTL_HAS_MOVED: {
+       *(int*)pArg = fileHasMoved(pFile);
+       return SQLITE_OK;

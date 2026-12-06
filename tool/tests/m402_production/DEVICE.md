@@ -1,0 +1,9 @@
+# op6-08 device follow-up under G3-M402
+
+[DEVICE-PENDING.tsv](DEVICE-PENDING.tsv) records pending cases and their exact public calls. Each row requires the G1-AUTH accepted, fully bound integration archive. No integration archive exists at this split-card head. At admission, instantiate the full integration commit, archive SHA-256, loaded member hashes, full serial and boot ID for every receipt. A missing binding keeps the row UNKNOWN.
+
+Preserve G3-M402's independent requirements for the three real GMS processes and the 50-second T112 sample. These rows support the install, UID, rollback and committed-state requirements. The parent gate retains G4-SAME-BOOT, G5-REBOOT, G5-EGRESS-FULL, and the preauthorized cleanup contract. Apply Master’s accepted switch transition before any device change.
+
+Resolve each `<...>` argument from the signed fixture manifest. `<GMS[85]>` means 85 separate fixed arguments after `-p` with base first. Use the `bm` success/failure frame with independent state, because the command may return zero on operation failure. Seal the exact argv, both streams and target return for every step. The installer status receiver should record both overloads of `OnFinished`, including the inner code when supplied. `stat` and `sha256sum` read the exact paths independently observed from BMS and the registered fixture. Do not substitute an empty result for a failed observer.
+
+The rename failure requires an approved injector at the production filesystem boundary and a signed stream client testing the gallery parameter. Disabling the second source before dispatch is a different control and may fail path validation before the first rename. The device probe must execute as the app UID in the requested OH account, load the same archive's production ART adapter and JNI normally, and capture the `M402_UID` frame from UidProbe. The signed probe launcher and the three fault injectors have not been admitted on device.

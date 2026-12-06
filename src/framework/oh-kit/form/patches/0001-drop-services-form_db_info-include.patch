@@ -1,0 +1,11 @@
+# oh-kit/form patch 0001 - form_mgr_proxy.h pulls services/data_center/database/form_db_info.h (-> form_record.h, whole FMS server tree). FormDBInfo/FormRecord are referenced by NEITHER form_mgr_proxy.h/.cpp NOR form_mgr_interface.h (grep -c = 0). Dropping this include keeps the client-proxy closure to interfaces/inner_api; no symbol removed, no behavior change.
+--- a/foundation/ability/form_fwk/interfaces/inner_api/include/form_mgr_proxy.h	2026-04-04 08:41:25.874589274 +0800
++++ b/foundation/ability/form_fwk/interfaces/inner_api/include/form_mgr_proxy.h	2026-08-19 17:35:39.351591264 +0800
+@@ -16,7 +16,6 @@
+ #ifndef OHOS_FORM_FWK_FORM_MGR_PROXY_H
+ #define OHOS_FORM_FWK_FORM_MGR_PROXY_H
+ 
+-#include "data_center/database/form_db_info.h"
+ #include "form_info.h"
+ #include "form_mgr_interface.h"
+ #include "form_state_info.h"

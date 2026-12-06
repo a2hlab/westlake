@@ -1,0 +1,18 @@
+--- a/system/core/debuggerd/Android.bp
++++ b/system/core/debuggerd/Android.bp
+@@ -50,6 +50,7 @@
+     defaults: ["debuggerd_defaults"],
+     srcs: [
+         "tombstoned/tombstoned_client.cpp",
++        "tombstoned/oh_faultlog_sink.cpp",
+         "util.cpp",
+     ],
+
+@@ -80,6 +81,7 @@
+     vendor_ramdisk_available: true,
+     srcs: [
+         "tombstoned/tombstoned_client.cpp",
++        "tombstoned/oh_faultlog_sink.cpp",
+         "util.cpp",
+     ],
+

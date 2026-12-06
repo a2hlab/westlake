@@ -1,0 +1,12 @@
+diff --git a/frameworks/base/libs/hwui/jni/Bitmap.cpp b/frameworks/base/libs/hwui/jni/Bitmap.cpp
+--- a/frameworks/base/libs/hwui/jni/Bitmap.cpp
++++ b/frameworks/base/libs/hwui/jni/Bitmap.cpp
+@@ -455,7 +455,7 @@
+             return NULL;
+         }
+         if (hasGainmap) {
+-            auto gm = uirenderer::Gainmap::allocateHardwareGainmap(original.gainmap());
++            auto gm = uirenderer::Gainmap::allocateHardwareGainmapOrKeep(original.gainmap(), bitmap->isHardware());
+             if (gm) {
+                 bitmap->setGainmap(std::move(gm));
+             }

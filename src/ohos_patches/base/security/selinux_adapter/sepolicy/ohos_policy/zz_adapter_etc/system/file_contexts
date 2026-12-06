@@ -1,0 +1,26 @@
+# Copyright (c) 2026 adapter project
+#
+# R-ADP-077: /system/android/etc/permissions -- the Android permissions XMLs (platform.xml,
+# org.apache.http.legacy.xml) that installd (domain installs, the shared-library CLC resolver) and app processes
+# (normal_hap, the [RESOLVE] scan) must list and read.  Base policy gives both only "search" on a system_file dir,
+# and /system(/.*)? maps to system_file, so without this rule a restorecon puts the dir and the XMLs back to
+# system_file and http.legacy / the CLC stop working.  system_etc_file is OH's own /system/etc label; no domain
+# loses read access by it (SELinux label audit).  Until this
+# rule is deployed, deploy_update.sh P13 / the manifest set the label by chcon.
+#
+# DIRECTORY NAME: build_contexts.py concatenates every file_contexts under ohos_policy in sorted(os.walk()) order and
+# libselinux lets the LAST match win, so this zz_ directory overrides the /system(/.*)? rule.
+/system/android/etc/permissions(/.*)?   u:object_r:system_etc_file:s0
+
+# R-ADP-124 (T178): Flutter's BoringSSL (libflutter.so) takes trust anchors only from the hardcoded
+# /system/etc/security/cacerts; OH keeps its certificates under /system/etc/security/certificates with other names.
+# The Android set is deployed to /system/android/etc/security/cacerts, and deploy_update.sh P13.3b /
+# deploy_all_init.sh P13 link the AOSP path to it, then restorecon both.
+#  - the dir and its certificates: system_etc_file, as /system/android/etc/permissions above (normal_hap: dir search /
+#    read, file read; without the rule /system(/.*)? gives system_file, which normal_hap may only search);
+#  - the link itself: etc_file (normal_hap: lnk_file read).  /system/etc(/.*)? would give it system_etc_file, on
+#    which normal_hap has no lnk_file read, so the path would not resolve.
+# No domain loses read access to certificates by these two rules (T178 policy check: 261 / 262 domains of the
+# baseline / main policy, evidence/t178-flutter-cacerts/).
+/system/android/etc/security/cacerts(/.*)?   u:object_r:system_etc_file:s0
+/system/etc/security/cacerts   u:object_r:etc_file:s0

@@ -1,0 +1,10 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/installd_client.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/installd_client.h
+@@ -212,6 +212,7 @@
+     ErrCode Mkdir(const std::string &dir, const int32_t mode, const int32_t uid, const int32_t gid,
+         const CreateDirParam &createDirParam);
+ 
++    ErrCode OpenGalleryInstallFile(const std::string &path, int32_t userId, int32_t &fd);
+     ErrCode GetFileStat(const std::string &file, BundleDirScene scene, FileStat &fileStat);
+ 
+     ErrCode ChangeFileStat(const std::string &file, FileStat &fileStat, BundleDirScene scene);

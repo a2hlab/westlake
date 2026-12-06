@@ -1,0 +1,548 @@
+--- a/frameworks/base/core/java/android/app/SharedPreferencesImpl.java
++++ b/frameworks/base/core/java/android/app/SharedPreferencesImpl.java
+@@ -28,6 +28,7 @@
+ import android.ravenwood.annotation.RavenwoodKeepWholeClass;
+ import android.system.ErrnoException;
+ import android.system.Os;
++import android.system.OsConstants;
+ import android.system.StructStat;
+ import android.system.StructTimespec;
+ import android.util.Log;
+@@ -44,6 +45,7 @@
+
+ import java.io.BufferedInputStream;
+ import java.io.File;
++import java.io.FileDescriptor;
+ import java.io.FileInputStream;
+ import java.io.FileNotFoundException;
+ import java.io.FileOutputStream;
+@@ -54,6 +56,10 @@
+ import java.util.List;
+ import java.util.Map;
+ import java.util.Set;
++import java.util.UUID;
++import java.security.MessageDigest;
++import java.security.NoSuchAlgorithmException;
++import java.util.function.BooleanSupplier;
+ import java.util.WeakHashMap;
+ import java.util.concurrent.CountDownLatch;
+ import java.util.concurrent.Executors;
+@@ -88,6 +94,8 @@
+     @UnsupportedAppUsage
+     private final File mFile;
+     private final File mBackupFile;
++    private volatile Runnable mStorageCheck;
++    private final BooleanSupplier mRecoveryRootCheck;
+     private final int mMode;
+     private final Object mLock = new Object();
+     private final Object mWritingToDiskLock = new Object();
+@@ -132,6 +140,13 @@
+
+     @UnsupportedAppUsage
+     SharedPreferencesImpl(File file, int mode) {
++        this(file, mode, null, null);
++    }
++
++    SharedPreferencesImpl(File file, int mode, Runnable storageCheck,
++            BooleanSupplier recoveryRootCheck) {
++        mRecoveryRootCheck = recoveryRootCheck;
++        mStorageCheck = storageCheck;
+         mFile = file;
+         mBackupFile = makeBackupFile(file);
+         mMode = mode;
+@@ -141,6 +156,21 @@
+         startLoadFromDisk();
+     }
+
++    boolean hasStorageCheck() {
++        return mStorageCheck != null;
++    }
++
++    // ContextImpl serializes cache upgrades. The volatile write publishes the
++    // guard to load and write workers without taking either I/O lock.
++    void installStorageCheck(Runnable storageCheck) {
++        mStorageCheck = storageCheck;
++    }
++
++    private void checkStorage() {
++        final Runnable check = mStorageCheck;
++        if (check != null) check.run();
++    }
++
+     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.R, trackingBug = 170729553)
+     private void startLoadFromDisk() {
+         synchronized (mLock) {
+@@ -152,39 +182,380 @@
+         });
+     }
+
+-    private void loadFromDisk() {
+-        synchronized (mLock) {
+-            if (mLoaded) {
+-                return;
++    private static boolean sameD2RecoveryFile(StructStat a, StructStat b) {
++        return OsConstants.S_ISREG(a.st_mode) && OsConstants.S_ISREG(b.st_mode)
++                && a.st_ino != 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino
++               ;
++    }
++
++    private static boolean unchangedD2Backup(StructStat a, StructStat b) {
++        return sameD2RecoveryFile(a, b) && a.st_size == b.st_size
++                && a.st_mtim.equals(b.st_mtim) && a.st_ctim.equals(b.st_ctim);
++    }
++
++    private boolean hasD2RecoveryRoot() {
++        try {
++            return mRecoveryRootCheck != null && mRecoveryRootCheck.getAsBoolean();
++        } catch (IllegalStateException unavailable) {
++            return false;
++        }
++    }
++
++    private void removeD2RecoveryFile(String path, FileDescriptor held) {
++        try {
++            // The caller must still own the descriptor. Never unlink an occupied
++            // name based only on a previously observed path or a failed creation.
++            if (sameD2RecoveryFile(Os.fstat(held), Os.lstat(path))) {
++                Os.unlink(path);
++            } else {
++                Log.w(TAG, "Retained preferences recovery name: identity unverified");
+             }
+-            if (mBackupFile.exists()) {
+-                mFile.delete();
+-                mBackupFile.renameTo(mFile);
++        } catch (ErrnoException e) {
++            if (e.errno != OsConstants.ENOENT) Log.w(TAG, "Cannot clean up preferences recovery", e);
++        }
++    }
++
++    private static final class D2PreservedOriginal {
++        final FileDescriptor held;
++        final byte[] digest;
++        D2PreservedOriginal(FileDescriptor held, byte[] digest) {
++            this.held = held;
++            this.digest = digest;
++        }
++    }
++
++    private static MessageDigest d2RecoveryDigest() {
++        try {
++            return MessageDigest.getInstance("SHA-256");
++        } catch (NoSuchAlgorithmException impossible) {
++            throw new AssertionError(impossible);
++        }
++    }
++
++    private byte[] digestD2RecoveryFile(String path, FileDescriptor held)
++            throws IOException, ErrnoException {
++        final FileDescriptor reader = Os.open(path, OsConstants.O_RDONLY
++                | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
++        try (FileInputStream input = new FileInputStream(reader)) {
++            final StructStat expected = Os.fstat(held);
++            final StructStat opened = Os.fstat(reader);
++            if (!unchangedD2Backup(expected, opened)
++                    || !unchangedD2Backup(expected, Os.lstat(path))) {
++                throw new SecurityException("Preferences preservation name changed");
+             }
++            final MessageDigest digest = d2RecoveryDigest();
++            final byte[] buffer = new byte[8192];
++            int count;
++            while ((count = input.read(buffer)) != -1) digest.update(buffer, 0, count);
++            if (!unchangedD2Backup(opened, Os.fstat(reader))
++                    || !unchangedD2Backup(opened, Os.lstat(path))) {
++                throw new SecurityException("Preferences preservation changed during verification");
++            }
++            return digest.digest();
++        } finally {
++            Os.close(reader);
+         }
++    }
+
+-        // Debugging
+-        if (mFile.exists() && !mFile.canRead()) {
+-            Log.w(TAG, "Attempt to read preferences file " + mFile + " without permission");
++    private D2PreservedOriginal preserveD2Original(FileDescriptor original, String path)
++            throws IOException, ErrnoException {
++        final StructStat before = Os.fstat(original);
++        final FileDescriptor writer = Os.open(path, OsConstants.O_WRONLY
++                | OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW, 0600);
++        FileDescriptor held = null;
++        try (FileOutputStream output = new FileOutputStream(writer)) {
++            final StructStat created = Os.fstat(writer);
++            final FileInputStream input = new FileInputStream(original);
++            final MessageDigest digest = d2RecoveryDigest();
++            final byte[] buffer = new byte[8192];
++            long left = before.st_size;
++            while (left > 0) {
++                int count = input.read(buffer, 0, (int) Math.min(left, buffer.length));
++                if (count == -1) throw new IOException("Preferences original truncated");
++                output.write(buffer, 0, count);
++                digest.update(buffer, 0, count);
++                left -= count;
++            }
++            if (input.read() != -1 || !unchangedD2Backup(before, Os.fstat(original))) {
++                throw new SecurityException("Preferences original changed while preserving");
++            }
++            Os.fchmod(writer, before.st_mode & 0777);
++            Os.fsync(writer);
++            held = Os.open(path, OsConstants.O_RDONLY
++                    | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
++            if (!sameD2RecoveryFile(created, Os.fstat(held))) {
++                throw new SecurityException("Preferences preservation identity unverified");
++            }
++            final byte[] expected = digest.digest();
++            if (!MessageDigest.isEqual(expected, digestD2RecoveryFile(path, held))) {
++                throw new SecurityException("Preferences preservation digest disagrees");
++            }
++            final D2PreservedOriginal result = new D2PreservedOriginal(held, expected);
++            held = null;
++            return result;
++        } finally {
++            if (held != null) Os.close(held);
++            Os.close(writer);
++            // A failed or occupied preservation name is retained, never unlinked.
++        }
++    }
++
++    private void restoreD2Original(String path, D2PreservedOriginal preserved,
++            String mainPath) throws ErrnoException, IOException {
++        if (!MessageDigest.isEqual(preserved.digest, digestD2RecoveryFile(path, preserved.held))) {
++            throw new SecurityException("Preferences original preservation digest changed");
++        }
++        Os.rename(path, mainPath);
++        Log.w(TAG, "Preferences recovery rename attempted; load remains defaults");
++    }
++
++    // Recovery evidence cannot be consumed by an edit of the fallback map.
++    // Volatile also covers a later D2 flag change while this instance survives.
++    private volatile boolean mD2RecoveryMaterialsRetained;
++
++    private static boolean d2RecoveryNameAbsent(String path) {
++        try {
++            Os.lstat(path);
++            return false;
++        } catch (ErrnoException unavailable) {
++            return unavailable.errno == OsConstants.ENOENT;
++        }
++    }
++
++    private static final class D2RecoveryLoad {
++        final boolean readPrimary;
++        final Map<String, Object> map;
++        final StructStat stat;
++        D2RecoveryLoad(boolean readPrimary, Map<String, Object> map, StructStat stat) {
++            this.readPrimary = readPrimary;
++            this.map = map;
++            this.stat = stat;
++        }
++    }
++
++    private void checkD2RecoveryRead(FileDescriptor published, FileDescriptor reader,
++            StructStat expected) throws ErrnoException {
++        // CE instances need this explicit root/context check too: they need not
++        // have an mStorageCheck installed by a previous DE lookup.
++        if (!hasD2RecoveryRoot()) {
++            throw new SecurityException("Preferences recovery read root unverified");
++        }
++        checkStorage();
++        ContextImpl.checkD2PreferencesBackupIdentity(mFile, mBackupFile);
++        if (!unchangedD2Backup(expected, Os.fstat(published))
++                || !unchangedD2Backup(expected, Os.fstat(reader))
++                || !unchangedD2Backup(expected, Os.lstat(mFile.getPath()))) {
++            throw new SecurityException("Preferences recovery read object changed");
++        }
++    }
++
++    private D2RecoveryLoad readD2Recovery(FileDescriptor published) throws Exception {
++        final StructStat expected = Os.fstat(published);
++        final FileDescriptor reader = Os.open(mFile.getPath(), OsConstants.O_RDONLY
++                | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
++        try (BufferedInputStream input = new BufferedInputStream(new FileInputStream(reader), 16384)) {
++            checkD2RecoveryRead(published, reader, expected);
++            final Map<String, Object> map = (Map<String, Object>) XmlUtils.readMapXml(input);
++            checkD2RecoveryRead(published, reader, expected);
++            if (map == null) throw new IOException("Preferences recovery map missing");
++            return new D2RecoveryLoad(false, map, expected);
++        } finally {
++            // Android descriptor-taking streams do not own the caller's fd.
++            Os.close(reader);
++        }
++    }
++
++    private D2RecoveryLoad restoreD2Backup() {
++        final String backup = mBackupFile.getPath();
++        final StructStat named;
++        try {
++            named = Os.lstat(backup);
++        } catch (ErrnoException unavailable) {
++            if (unavailable.errno == OsConstants.ENOENT) return new D2RecoveryLoad(true, null, null);
++            throw new SecurityException("Cannot inspect preferences backup", unavailable);
++        }
++        mD2RecoveryMaterialsRetained = true;
++        if (!hasD2RecoveryRoot()) {
++            Log.w(TAG, "Skipped preferences backup recovery: storage root unverified");
++            return new D2RecoveryLoad(true, null, null);
++        }
++        ContextImpl.checkD2PreferencesBackupIdentity(mFile, mBackupFile);
++        if (!sameD2RecoveryFile(named, named)) {
++            throw new SecurityException("Invalid preferences backup identity");
++        }
++        final String temp = new File(mFile.getParentFile(),
++                ".d2-prefs-" + UUID.randomUUID()).getPath();
++        final String preserved = new File(mFile.getParentFile(),
++                ".d2-prefs-rollback-" + UUID.randomUUID()).getPath();
++        FileDescriptor original = null;
++        D2PreservedOriginal saved = null;
++        try {
++            StructStat originalNamed = null;
++            try {
++                originalNamed = Os.lstat(mFile.getPath());
++            } catch (ErrnoException missing) {
++                if (missing.errno != OsConstants.ENOENT) throw missing;
++            }
++            if (originalNamed != null) {
++                if (!sameD2RecoveryFile(originalNamed, originalNamed)) {
++                    throw new SecurityException("Invalid preferences primary identity");
++                }
++                original = Os.open(mFile.getPath(), OsConstants.O_RDONLY
++                        | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
++                if (!sameD2RecoveryFile(originalNamed, Os.fstat(original))) {
++                    throw new SecurityException("Preferences primary changed before open");
++                }
++            }
++            final FileDescriptor source = Os.open(backup, OsConstants.O_RDONLY
++                    | OsConstants.O_NOFOLLOW | OsConstants.O_NONBLOCK, 0);
++            try (FileInputStream input = new FileInputStream(source)) {
++                final StructStat opened = Os.fstat(source);
++                if (!unchangedD2Backup(named, opened)) {
++                    throw new SecurityException("Preferences backup changed before open");
++                }
++                final FileDescriptor target = Os.open(temp, OsConstants.O_WRONLY
++                        | OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW
++                       , 0600);
++                try (FileOutputStream output = new FileOutputStream(target)) {
++                    try {
++                        final byte[] buffer = new byte[8192];
++                        long left = opened.st_size;
++                        while (left > 0) {
++                            int count = input.read(buffer, 0, (int) Math.min(left, buffer.length));
++                            if (count == -1) throw new IOException("Preferences backup was truncated");
++                            output.write(buffer, 0, count);
++                            left -= count;
++                        }
++                        if (input.read() != -1) throw new IOException("Preferences backup grew");
++                        Os.fchmod(target, opened.st_mode & 0777);
++                        Os.fsync(target);
++                        ContextImpl.checkD2PreferencesBackupIdentity(mFile, mBackupFile);
++                        if (!hasD2RecoveryRoot()
++                                || !unchangedD2Backup(opened, Os.fstat(source))
++                                || !unchangedD2Backup(opened, Os.lstat(backup))
++                                || !unchangedD2Backup(Os.fstat(target), Os.lstat(temp))) {
++                            throw new SecurityException("Preferences recovery inputs changed before publish");
++                        }
++                        if (original != null) {
++                            // AOSP untrusted-app policy forbids hard links. Copy from
++                            // the held original into an O_EXCL name, fsync and hash it.
++                            saved = preserveD2Original(original, preserved);
++                        }
++                        // Preservation copy/fsync/hash can block: recheck all
++                        // authoritative inputs after that work, before publication.
++                        ContextImpl.checkD2PreferencesBackupIdentity(mFile, mBackupFile);
++                        if (!hasD2RecoveryRoot()
++                                || !unchangedD2Backup(opened, Os.fstat(source))
++                                || !unchangedD2Backup(opened, Os.lstat(backup))
++                                || !unchangedD2Backup(Os.fstat(target), Os.lstat(temp))
++                                || (original != null && !sameD2RecoveryFile(
++                                        Os.fstat(original), Os.lstat(mFile.getPath())))) {
++                            throw new SecurityException("Preferences inputs changed during preservation");
++                        }
++                        Os.rename(temp, mFile.getPath());
++                        boolean verified = false;
++                        try {
++                            verified = sameD2RecoveryFile(Os.fstat(target), Os.lstat(mFile.getPath()));
++                        } catch (ErrnoException unavailable) {
++                            Log.w(TAG, "Preferences published identity unavailable", unavailable);
++                        }
++                        if (!verified) {
++                            if (original != null) {
++                                try {
++                                    restoreD2Original(preserved, saved, mFile.getPath());
++                                } catch (IOException | ErrnoException | SecurityException failure) {
++                                    Log.w(TAG, "Preferences original retained; recovery unverified", failure);
++                                }
++                            }
++                            // Keep .bak and any preserved name; never load a path
++                            // whose publication was not verified, even after a rename.
++                            Log.w(TAG, "Preferences publish identity changed; loading defaults");
++                            return new D2RecoveryLoad(false, null, null);
++                        }
++                        final D2RecoveryLoad loaded;
++                        try {
++                            loaded = readD2Recovery(target);
++                        } catch (Exception unavailable) {
++                            // Keep both recovery materials. Never reopen an
++                            // unverified path via the ordinary load branch.
++                            Log.w(TAG, "Preferences recovery read unverified; loading defaults", unavailable);
++                            return new D2RecoveryLoad(false, null, null);
++                        }
++                        // Parsing and root/context/object checks have succeeded.
++                        if (saved != null) removeD2RecoveryFile(preserved, saved.held);
++                        removeD2RecoveryFile(backup, source);
++                        // Cleanup may have retained an unverified or occupied name.
++                        // Only proved absence permits future disk writes.
++                        mD2RecoveryMaterialsRetained = !(d2RecoveryNameAbsent(backup)
++                                && (saved == null || d2RecoveryNameAbsent(preserved)));
++                        return loaded;
++                    } finally {
++                        // target remains open during identity verification and cleanup.
++                        removeD2RecoveryFile(temp, target);
++                    }
++                } finally {
++                    // Android's descriptor-taking stream does not own this fd.
++                    Os.close(target);
++                }
++            } finally {
++                Os.close(source);
++            }
++        } catch (IOException | ErrnoException failure) {
++            throw new SecurityException("Cannot restore preferences backup safely", failure);
++        } finally {
++            if (saved != null) {
++                try { Os.close(saved.held); } catch (ErrnoException ignored) { }
++            }
++            if (original != null) {
++                try { Os.close(original); } catch (ErrnoException ignored) { }
++            }
+         }
++    }
+
++    private void loadFromDisk() {
+         Map<String, Object> map = null;
+         StructStat stat = null;
+         Throwable thrown = null;
++        boolean readPrimary = true;
+         try {
+-            stat = Os.stat(mFile.getPath());
+-            if (mFile.canRead()) {
+-                BufferedInputStream str = null;
+-                try {
+-                    str = new BufferedInputStream(
+-                            new FileInputStream(mFile), 16 * 1024);
+-                    map = (Map<String, Object>) XmlUtils.readMapXml(str);
+-                } catch (Exception e) {
+-                    Log.w(TAG, "Cannot read " + mFile.getAbsolutePath(), e);
+-                } finally {
+-                    IoUtils.closeQuietly(str);
++            synchronized (mLock) {
++                if (mLoaded) {
++                    return;
+                 }
++                checkStorage();
++                if (ContextImpl.d2StorageEnabled()) {
++                    final D2RecoveryLoad recovery = restoreD2Backup();
++                    readPrimary = recovery.readPrimary;
++                    map = recovery.map;
++                    stat = recovery.stat;
++                } else if (mBackupFile.exists()) {
++                    mFile.delete();
++                    mBackupFile.renameTo(mFile);
++                }
+             }
++
++            // A failed publication identity check loads defaults through the
++            // normal empty-map path, without reopening an unverified pathname.
++            if (readPrimary) {
++                // Debugging
++                if (mFile.exists() && !mFile.canRead()) {
++                    Log.w(TAG, "Attempt to read preferences file " + mFile + " without permission");
++                }
++                checkStorage();
++                stat = Os.stat(mFile.getPath());
++                if (mFile.canRead()) {
++                    BufferedInputStream str = null;
++                    try {
++                        str = new BufferedInputStream(
++                                new FileInputStream(mFile), 16 * 1024);
++                        map = (Map<String, Object>) XmlUtils.readMapXml(str);
++                    } catch (Exception e) {
++                        Log.w(TAG, "Cannot read " + mFile.getAbsolutePath(), e);
++                    } finally {
++                        IoUtils.closeQuietly(str);
++                    }
++                }
++            }
+         } catch (ErrnoException e) {
+             // An errno exception means the stat failed. Treat as empty/non-existing by
+             // ignoring.
+@@ -193,6 +564,13 @@
+         }
+
+         synchronized (mLock) {
++            if (thrown == null) {
++                try {
++                    checkStorage();
++                } catch (SecurityException | IllegalStateException denied) {
++                    thrown = denied;
++                }
++            }
+             mLoaded = true;
+             mThrowable = thrown;
+
+@@ -745,6 +1123,19 @@
+             startTime = System.currentTimeMillis();
+         }
+
++        if (mD2RecoveryMaterialsRetained) {
++            Log.w(TAG, "Cannot write preferences while recovery materials are retained");
++            mcr.setDiskWriteResult(false, false);
++            return;
++        }
++        try {
++            checkStorage();
++        } catch (SecurityException | IllegalStateException denied) {
++            Log.w(TAG, "Cannot write preferences outside device-protected storage", denied);
++            mcr.setDiskWriteResult(false, false);
++            return;
++        }
++        final boolean d2 = ContextImpl.d2StorageEnabled();
+         boolean fileExists = mFile.exists();
+
+         if (DEBUG) {
+@@ -799,8 +1190,7 @@
+         // Attempt to write the file, delete the backup and return true as atomically as
+         // possible.  If any exception occurs, delete the new file; next time we will restore
+         // from the backup.
+-        try {
+-            FileOutputStream str = createFileOutputStream(mFile);
++        try (FileOutputStream str = createFileOutputStream(mFile)) {
+
+             if (DEBUG) {
+                 outputStreamCreateTime = System.currentTimeMillis();
+@@ -814,7 +1204,9 @@
+
+             writeTime = System.currentTimeMillis();
+
+-            FileUtils.sync(str);
++            if (!FileUtils.sync(str) && d2) {
++                throw new IOException("Cannot sync preferences");
++            }
+
+             fsyncTime = System.currentTimeMillis();
+
+@@ -839,6 +1231,16 @@
+                 fstatTime = System.currentTimeMillis();
+             }
+
++            // A successful write can replace the inode. Publish its new
++            // identity before discarding the previous copy.
++            try {
++                checkStorage();
++            } catch (SecurityException | IllegalStateException denied) {
++                Log.w(TAG, "Cannot confirm the written preferences identity", denied);
++                mcr.setDiskWriteResult(false, false);
++                return;
++            }
++
+             // Writing was successful, delete the backup file if there is one.
+             mBackupFile.delete();
+

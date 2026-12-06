@@ -1,0 +1,127 @@
+--- a/base/account/os_account/services/accountmgr/src/domain_account/inner_domain_account_manager.cpp
++++ b/base/account/os_account/services/accountmgr/src/domain_account/inner_domain_account_manager.cpp
+@@ -2581,8 +2581,15 @@
+ }
+ 
+ ErrCode InnerDomainAccountManager::BindDomainAccountWork(
+-    const int32_t localId, const DomainAccountInfo &domainInfo, const OsAccountInfo &info)
+-{
++    const int32_t localId, const DomainAccountInfo &domainInfo,
++#ifdef OH_ADAPTER_ANDROID
++    const DomainAccountInfo &fullInfo,
++#endif
++    const OsAccountInfo &info)
++{
++#ifdef OH_ADAPTER_ANDROID
++    ErrCode err;
++#else
+     DomainAccountInfo fullInfo;
+     ErrCode err = GetDomainAccountInfoSync(localId, domainInfo, fullInfo);
+     if (err != ERR_OK) {
+@@ -2590,6 +2597,7 @@
+         REPORT_DOMAIN_ACCOUNT_FAIL(err, "Get domain account failed", Constants::DOMAIN_OPT_BIND, localId, domainInfo);
+         return DomainPluginAdapter::ConvertToBindDomainAccountErrCode(err);
+     }
++#endif
+     OsAccountControlFileManager &fileController = IInnerOsAccountManager::GetInstance().GetFileController();
+     err = fileController.SetDomainBoundFlag(localId, false, fullInfo);
+     if (err != ERR_OK) {
+@@ -2707,9 +2715,17 @@
+ ErrCode InnerDomainAccountManager::BindDomainAccount(
+     const int32_t localId, const DomainAccountInfo &domainInfo, const sptr<IDomainAccountCallback> &callback)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    std::unique_lock<std::mutex> lock(IInnerOsAccountManager::GetInstance().createOrBindDomainAccountMutex_);
++#else
+     std::lock_guard<std::mutex> lock(IInnerOsAccountManager::GetInstance().createOrBindDomainAccountMutex_);
++#endif
+     OsAccountInfo selectInfo;
++#ifdef OH_ADAPTER_ANDROID
++    ErrCode errCode = IInnerOsAccountManager::GetInstance().ReadDomainBindTarget(localId, selectInfo);
++#else
+     ErrCode errCode = IInnerOsAccountManager::GetInstance().GetOsAccountInfoById(localId, selectInfo);
++#endif
+     if (errCode != ERR_OK) {
+         ACCOUNT_LOGE("Get osaccount info error, errCode = %{public}d, localId = %{public}d.", errCode, localId);
+         REPORT_DOMAIN_ACCOUNT_FAIL(errCode, "Get osaccount failed", Constants::DOMAIN_OPT_BIND, localId, domainInfo);
+@@ -2721,6 +2737,7 @@
+             "Input osaccount is already in operating", Constants::DOMAIN_OPT_BIND, localId, domainInfo);
+         return ErrorOnResultWithRet(ERR_OSACCOUNT_SERVICE_INNER_ACCOUNT_OPERATING_ERROR, callback);
+     }
++#ifndef OH_ADAPTER_ANDROID
+     errCode = CheckOsAccountCanBindDomainAccount(selectInfo);
+     if (errCode != ERR_OK) {
+         ACCOUNT_LOGE("Check os account bind account failed, " \
+@@ -2731,7 +2748,50 @@
+         return ErrorOnResultWithRet(errCode, callback);
+     }
+ 
++#endif
++#ifdef OH_ADAPTER_ANDROID
++    auto revalidateTarget = [&]() -> ErrCode {
++        OsAccountInfo current;
++        const ErrCode result = IInnerOsAccountManager::GetInstance().ReadDomainBindTarget(localId, current);
++        if (result != ERR_OK) {
++            return result;
++        }
++        if (current.GetSerialNumber() != selectInfo.GetSerialNumber() ||
++            current.GetCreateTime() != selectInfo.GetCreateTime()) {
++            return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++        }
++        selectInfo = std::move(current);
++        return ERR_OK;
++    };
++    // Keep the target's operating reservation while the plugin runs without the mutex.
++    DomainAccountInfo fullInfo;
++    lock.unlock();
++    errCode = GetDomainAccountInfoSync(localId, domainInfo, fullInfo);
++    lock.lock();
++    if (errCode != ERR_OK) {
++        ACCOUNT_LOGW("Get domain account info failed, ret = %{public}d.", errCode);
++        REPORT_DOMAIN_ACCOUNT_FAIL(errCode, "Get domain account failed", Constants::DOMAIN_OPT_BIND, localId, domainInfo);
++        IInnerOsAccountManager::GetInstance().RemoveLocalIdToOperating(localId);
++        return ErrorOnResultWithRet(DomainPluginAdapter::ConvertToBindDomainAccountErrCode(errCode), callback);
++    }
++    // A matching account, including a partial binding awaiting BMS cleanup,
++    // must be resolved by its own transaction before this bind can proceed.
++    bool bound = false;
++    errCode = IInnerOsAccountManager::GetInstance().CheckDomainAccountBoundReadOnly(domainInfo, bound);
++    if (errCode == ERR_OK && !bound &&
++        (fullInfo.domain_ != domainInfo.domain_ || fullInfo.accountName_ != domainInfo.accountName_ ||
++        fullInfo.accountId_ != domainInfo.accountId_)) {
++        errCode = IInnerOsAccountManager::GetInstance().CheckDomainAccountBoundReadOnly(fullInfo, bound);
++    }
++    if (errCode == ERR_OK && bound) {
++        errCode = ERR_OSACCOUNT_SERVICE_INNER_DOMAIN_ACCOUNT_ALREADY_BOUND;
++    }
++    if (errCode == ERR_OK) {
++        errCode = revalidateTarget();
++    }
++#else
+     errCode = CheckDomainAccountCanBindOsAccount(domainInfo);
++#endif
+     if (errCode != ERR_OK) {
+         ACCOUNT_LOGE("Check domain account bound failed, ret = %{public}d", errCode);
+         REPORT_DOMAIN_ACCOUNT_FAIL(errCode, "Domain account cannnot bind to osaccount", Constants::DOMAIN_OPT_BIND,
+@@ -2739,7 +2799,21 @@
+         IInnerOsAccountManager::GetInstance().RemoveLocalIdToOperating(localId);
+         return ErrorOnResultWithRet(errCode, callback);
+     }
++#ifdef OH_ADAPTER_ANDROID
++    errCode = CheckOsAccountCanBindDomainAccount(selectInfo);
++    if (errCode != ERR_OK) {
++        ACCOUNT_LOGE("Check os account bind account failed, " \
++            "errCode = %{public}d, localId = %{public}d.", errCode, localId);
++        REPORT_DOMAIN_ACCOUNT_FAIL(errCode, "Osaccount cannnot bind domain account", Constants::DOMAIN_OPT_BIND,
++            localId, domainInfo);
++        IInnerOsAccountManager::GetInstance().RemoveLocalIdToOperating(localId);
++        return ErrorOnResultWithRet(errCode, callback);
++    }
++
++    errCode = BindDomainAccountWork(localId, domainInfo, fullInfo, selectInfo);
++#else
+     errCode = BindDomainAccountWork(localId, domainInfo, selectInfo);
++#endif
+     if (errCode != ERR_OK) {
+         ACCOUNT_LOGW("Bind domain account failed, ret = %{public}d.", errCode);
+     } else {

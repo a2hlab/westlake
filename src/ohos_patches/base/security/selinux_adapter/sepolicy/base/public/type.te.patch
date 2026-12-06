@@ -1,0 +1,16 @@
+--- a/base/security/selinux_adapter/sepolicy/base/public/type.te
++++ b/base/security/selinux_adapter/sepolicy/base/public/type.te
+@@ -118,6 +118,13 @@
+ type ark_aot, native_system_domain, domain;
+ type ark_aot_exec, exec_attr, file_attr, system_file_attr;
+ 
++# adapter project: install-time dexopt.  Mirrors the ark_aot pair above --
++# installd must not run the compiler inside its own domain (installs is scoped
++# for an installer, not for a compiler that maps the whole Android runtime), so
++# exec'ing dex2oat auto-transitions into this domain instead.
++type dex2oat, native_system_domain, domain;
++type dex2oat_exec, exec_attr, file_attr, system_file_attr;
++
+ type compiler_service, sadomain, domain;
+ 
+ debug_only(`

@@ -1,0 +1,30 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/status_receiver_proxy.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/status_receiver_proxy.cpp
+@@ -855,7 +855,13 @@
+ 
+     MessageParcel data;
+     MessageParcel reply;
++#ifdef OH_ADAPTER_ANDROID
++    // Status transactions on the same receiver retain their one-way order
++    // without allowing the client to hold the installer's recovery lease.
++    MessageOption option(MessageOption::TF_ASYNC);
++#else
+     MessageOption option(MessageOption::TF_SYNC);
++#endif
+     if (!data.WriteInterfaceToken(StatusReceiverProxy::GetDescriptor())) {
+         APP_LOGE("fail to OnStatusNotify due to write MessageParcel fail");
+         return;
+@@ -890,7 +896,13 @@
+     CloseStreamInstaller(streamInstallerId_);
+     MessageParcel data;
+     MessageParcel reply;
++#ifdef OH_ADAPTER_ANDROID
++    // Status transactions on the same receiver retain their one-way order
++    // without allowing the client to hold the installer's recovery lease.
++    MessageOption option(MessageOption::TF_ASYNC);
++#else
+     MessageOption option(MessageOption::TF_SYNC);
++#endif
+     if (!data.WriteInterfaceToken(StatusReceiverProxy::GetDescriptor())) {
+         APP_LOGE("fail to OnFinished due to write MessageParcel fail");
+         return;

@@ -1,0 +1,17 @@
+# oh-shim patch - sync_fence_tracker.h missing <unordered_map>
+#
+# sync_fence_tracker.h:77 declares a static inline std::unordered_map member
+# without including <unordered_map>; OH's libc++ hands it over transitively
+# (via <event_handler.h> chains), the shim toolchain's libc++ (AOSP
+# external/libcxx) does not. Same nature as patch 0001.
+# Regenerated 2026-11-02 against OH 7.0.0.39 (OH U4 step 4).
+--- a/foundation/graphic/graphic_surface/sync_fence/include/sync_fence_tracker.h
++++ b/foundation/graphic/graphic_surface/sync_fence/include/sync_fence_tracker.h
+@@ -17,6 +17,7 @@
+ #define UTILS_INCLUDE_SYNC_FENCE_TRACKER_H
+ 
+ #include <atomic>
++#include <unordered_map>
+ #include <event_handler.h>
+ #include <mutex>
+ #include <queue>

@@ -1,0 +1,75 @@
+--- a/foundation/multimedia/audio_framework/services/audio_service/client/src/audio_system_manager.cpp
++++ b/foundation/multimedia/audio_framework/services/audio_service/client/src/audio_system_manager.cpp
+@@ -928,41 +928,43 @@
+ 
+ int32_t AudioSystemManager::CreateAudioWorkgroup()
+ {
+-    return WorkgroupPrioRecorderManager::GetInstance().CreateAudioWorkgroup();
++    // oh-kit(audio_renderer): AudioWorkgroup (qos_manager/rtg) not carried in the App process
++    AUDIO_WARNING_LOG("CreateAudioWorkgroup: not supported in this process");
++    return ERR_NOT_SUPPORTED;
+ }
+ 
+-int32_t AudioSystemManager::ReleaseAudioWorkgroup(int32_t workgroupId)
++int32_t AudioSystemManager::ReleaseAudioWorkgroup(int32_t /* workgroupId */)
+ {
+-    return WorkgroupPrioRecorderManager::GetInstance().ReleaseAudioWorkgroup(workgroupId);
++    return ERR_NOT_SUPPORTED;  // oh-kit: see CreateAudioWorkgroup
+ }
+ 
+-int32_t AudioSystemManager::AddThreadToGroup(int32_t workgroupId, int32_t tokenId)
++int32_t AudioSystemManager::AddThreadToGroup(int32_t /* workgroupId */, int32_t /* tokenId */)
+ {
+-    return WorkgroupPrioRecorderManager::GetInstance().AddThreadToGroup(workgroupId, tokenId);
++    return ERR_NOT_SUPPORTED;  // oh-kit: see CreateAudioWorkgroup
+ }
+ 
+-int32_t AudioSystemManager::RemoveThreadFromGroup(int32_t workgroupId, int32_t tokenId)
++int32_t AudioSystemManager::RemoveThreadFromGroup(int32_t /* workgroupId */, int32_t /* tokenId */)
+ {
+-    return WorkgroupPrioRecorderManager::GetInstance().RemoveThreadFromGroup(workgroupId, tokenId);
++    return ERR_NOT_SUPPORTED;  // oh-kit: see CreateAudioWorkgroup
+ }
+ 
+-int32_t AudioSystemManager::ExecuteAudioWorkgroupPrioImprove(int32_t workgroupId,
+-    const std::unordered_map<int32_t, bool> threads, bool &needUpdatePrio)
++int32_t AudioSystemManager::ExecuteAudioWorkgroupPrioImprove(int32_t /* workgroupId */,
++    const std::unordered_map<int32_t, bool> /* threads */, bool &needUpdatePrio)
+ {
+-    return WorkgroupPrioRecorderManager::GetInstance().ExecuteAudioWorkgroupPrioImprove(
+-        workgroupId, threads, needUpdatePrio);
++    needUpdatePrio = false;
++    return ERR_NOT_SUPPORTED;  // oh-kit: see CreateAudioWorkgroup
+ }
+ 
+-int32_t AudioSystemManager::StartGroup(int32_t workgroupId, uint64_t startTime, uint64_t deadlineTime,
+-    const std::unordered_map<int32_t, bool> threads, bool &needUpdatePrio)
++int32_t AudioSystemManager::StartGroup(int32_t /* workgroupId */, uint64_t /* startTime */, uint64_t /* deadlineTime */,
++    const std::unordered_map<int32_t, bool> /* threads */, bool &needUpdatePrio)
+ {
+-    return WorkgroupPrioRecorderManager::GetInstance().StartGroup(workgroupId, startTime,
+-        deadlineTime, threads, needUpdatePrio);
++    needUpdatePrio = false;
++    return ERR_NOT_SUPPORTED;  // oh-kit: see CreateAudioWorkgroup
+ }
+ 
+-int32_t AudioSystemManager::StopGroup(int32_t workgroupId)
++int32_t AudioSystemManager::StopGroup(int32_t /* workgroupId */)
+ {
+-    return WorkgroupPrioRecorderManager::GetInstance().StopGroup(workgroupId);
++    return ERR_NOT_SUPPORTED;  // oh-kit: see CreateAudioWorkgroup
+ }
+ 
+ int32_t AudioSystemManager::ForceVolumeKeyControlType(AudioVolumeType volumeType, int32_t duration)
+@@ -975,9 +977,9 @@
+     return AudioSystemClientEngineManager::GetInstance().SetRenderWhitelist(list);
+ }
+  
+-std::shared_ptr<WorkgroupPrioRecorder> AudioSystemManager::GetRecorderByGrpId(int32_t grpId)
++std::shared_ptr<WorkgroupPrioRecorder> AudioSystemManager::GetRecorderByGrpId(int32_t /* grpId */)
+ {
+-    return WorkgroupPrioRecorderManager::GetInstance().GetRecorderByGrpId(grpId);
++    return nullptr;  // oh-kit: see CreateAudioWorkgroup
+ }
+ 
+ int32_t AudioSystemManager::GetVolumeBySessionId(const uint32_t &sessionId, float &volume)

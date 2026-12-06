@@ -1,0 +1,14 @@
+--- a/base/startup/init/services/sandbox/system-sandbox64.json
++++ b/base/startup/init/services/sandbox/system-sandbox64.json
+@@ -40,6 +40,11 @@
+             "sandbox-path" : "/system/resource",
+             "sandbox-flags" : [ "bind", "rec", "private" ]
+         }, {
++            "src-path" : "/system/android",
++            "sandbox-path" : "/system/android",
++            "sandbox-flags" : [ "bind", "rec", "private" ],
++            "ignore": 1
++        }, {
+             "src-path" : "/vendor",
+             "sandbox-path" : "/vendor",
+             "sandbox-flags" : [ "bind", "rec", "private" ]

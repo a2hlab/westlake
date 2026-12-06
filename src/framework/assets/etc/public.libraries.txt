@@ -1,0 +1,50 @@
+# Public native libraries this platform provides to apps.
+# Deployed to <ANDROID_ROOT>/etc/public.libraries.txt (= /system/android/etc/).
+# Read by art/libnativeloader/public_libraries.cpp: a missing FILE is
+# LOG_ALWAYS_FATAL (:160), and a listed-but-absent LIBRARY is fatal during
+# zygote preload ("Error preloading public library ...").
+#
+# Derived from AOSP system/core/rootdir/etc/public.libraries.android.txt, minus
+# the entries this platform does not ship yet.  The list is a DECLARATION of
+# what the platform provides, so naming a library we do not have is simply
+# false; every entry below was verified present in /system/android/lib on the
+# device, 2026-08-05.
+#
+# Removed pending the corresponding port — ADD EACH ONE BACK as it lands, or
+# apps will not be able to dlopen it even once the file exists:
+#   libamidi.so libOpenMAXAL.so   audio / media NDK (libOpenSLES.so landed
+#                       2026-09-16 with the media playback port, libaaudio.so
+#                       2026-11-17 with WebView S1; both are listed below).
+#   libcamera2ndk.so    camera NDK.
+#   libneuralnetworks.so  NNAPI (was nopreload upstream).
+#   libRS.so            RenderScript (deprecated upstream).
+#   libwebviewchromium_plat_support.so   WebView support.
+#   libclang_rt.hwasan-aarch64-android.so   arm64-only sanitizer runtime; not
+#                       applicable to this 32-bit userspace.
+libandroid.so
+libbinder_ndk.so
+libc.so
+libdl.so
+libEGL.so
+libGLESv1_CM.so
+libGLESv2.so
+libGLESv3.so
+libicu.so
+libicui18n.so
+libicuuc.so
+libjnigraphics.so
+liblog.so
+libm.so
+libmediandk.so
+libnativehelper.so
+libnativewindow.so
+libstdc++.so
+libsync.so
+libvulkan.so
+libz.so
+libOpenSLES.so
+# 2026-11-17: the real AOSP libaaudio (ndk group).  Output streams run on the
+# legacy path (AudioTrack -> in-process media.audio_flinger -> OH AudioRenderer);
+# input streams fail to open until the recording chain exists (createRecord is a
+# defined error) -- audio_adapter_design_v3.html 8.2.
+libaaudio.so

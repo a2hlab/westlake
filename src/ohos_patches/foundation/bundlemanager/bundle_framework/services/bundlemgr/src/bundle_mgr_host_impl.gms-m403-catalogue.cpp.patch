@@ -1,0 +1,228 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
+@@ -737,6 +737,225 @@
+ 
+ ErrCode BundleMgrHostImpl::GetBundleInfosV9(int32_t flags, std::vector<BundleInfo> &bundleInfos, int32_t userId)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    // Narrow opt-in Android catalogue. The stock path below is unchanged when both gates are off.
++    if (OHOS::system::GetBoolParameter("persist.oh.adapter.gms_m403", false) ||
++        IsGmsD2Enabled()) {
++        auto androidDataMgr = GetDataMgrFromService();
++        if (androidDataMgr == nullptr) {
++            return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++        }
++        auto catalogueRead = androidDataMgr->ReadAdapterAndroidCatalogue();
++        const auto &lockedInfos = catalogueRead.infos;
++        // Both admission and result rows use this exact protected generation. No nested dataMgr lock.
++        const auto readOne = [&lockedInfos](const std::string &name, int32_t requested,
++                BundleInfo &record, int32_t user) -> ErrCode {
++            auto found = lockedInfos.find(name);
++            if (found == lockedInfos.end() || found->second.IsDisabled() || found->second.GetUid(user) < 0) {
++                return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++            }
++            return found->second.GetBundleInfoV9(requested, record, user);
++        };
++        const auto readAll = [&lockedInfos](int32_t requested, std::vector<BundleInfo> &records,
++                int32_t user) -> ErrCode {
++            for (const auto &item : lockedInfos) {
++                const auto &inner = item.second;
++                if (inner.GetApplicationBundleType() != BundleType::APP_ANDROID || inner.IsDisabled() || inner.GetUid(user) < 0) {
++                    continue;
++                }
++                BundleInfo record;
++                auto materialized = inner.GetBundleInfoV9(requested, record, user);
++                if (materialized != ERR_OK) {
++                    return materialized;
++                }
++                records.emplace_back(std::move(record));
++            }
++            return ERR_OK;
++        };
++        const int32_t callingUid = IPCSkeleton::GetCallingUid();
++        if (callingUid < 0) {
++            return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++        }
++        const int32_t callerUser = callingUid / Constants::BASE_USER_RANGE;
++        const int32_t probeFlags = 0x01
++            | static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_WITH_SIGNATURE_INFO)
++            | static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_WITH_DISABLE)
++            | static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_EXCLUDE_CLONE);
++        // Expected current leaf DER SHA-256 values from frozen PINNED-APK-SET222f54ea.
++        // Only the privileged verified installer may persist this field; empty legacy records deny.
++        const auto pinnedSigner = [](const std::string &name) -> std::string {
++            if (name == "com.google.android.gms") {
++                return "5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402";
++            }
++            if (name == "com.google.android.gsf" || name == "com.android.vending") {
++                return "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053";
++            }
++            return "";
++        };
++        const auto verifiedSigner = [&pinnedSigner](const std::string &name, const std::string &fingerprint) {
++            if (fingerprint.size() != 64) {
++                return false;
++            }
++            for (const auto ch : fingerprint) {
++                if (!((ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f'))) {
++                    return false;
++                }
++            }
++            const auto expected = pinnedSigner(name);
++            return !expected.empty() && fingerprint == expected;
++        };
++        bool admitted = false;
++        bool androidCaller = false;
++        for (const auto *name : {"com.google.android.gsf", "com.google.android.gms", "com.android.vending"}) {
++            BundleInfo caller;
++            const auto callerResult = readOne(name, probeFlags, caller, callerUser);
++            if (callerResult == ERR_OK && caller.uid==callingUid &&
++                caller.applicationInfo.bundleType == BundleType::APP_ANDROID) {
++                androidCaller = true;
++            }
++            if (callerResult == ERR_OK &&
++                caller.name == name && caller.uid == callingUid && caller.appIndex == 0 &&
++                caller.installTime > 0 && caller.updateTime >= caller.installTime &&
++                caller.applicationInfo.bundleName == name && caller.applicationInfo.uid == callingUid &&
++                caller.applicationInfo.bundleType == BundleType::APP_ANDROID &&
++                caller.applicationInfo.appIndex == 0 && caller.applicationInfo.enabled &&
++                !caller.applicationInfo.codePath.empty() && verifiedSigner(name, caller.signatureInfo.fingerprint)) {
++                admitted = true;
++                break;
++            }
++        }
++        // A valid core member cannot authorize an unverified member sharing its kernel UID.
++        // OH GetBundlesForUid returns only one indexed name, not every shared-UID member.
++        // Enumerate the protected inventory and materialize every Android member for this user/UID.
++        std::vector<std::string> members;
++        const auto callerInventory = lockedInfos;
++        const bool membersRead = !callerInventory.empty();
++        for (const auto &item : callerInventory) {
++            const auto &inner = item.second;
++            if (inner.GetApplicationBundleType() != BundleType::APP_ANDROID || inner.GetUid(callerUser) != callingUid) {
++                continue;
++            }
++            BundleInfo member;
++            if (inner.GetBundleInfoV9(probeFlags, member, callerUser) != ERR_OK || member.name != item.first) {
++                return ERR_BUNDLE_MANAGER_SYSTEM_API_DENIED;
++            }
++            members.emplace_back(member.name);
++        }
++        if (admitted && (!membersRead || members.empty())) {
++            return ERR_BUNDLE_MANAGER_SYSTEM_API_DENIED;
++        }
++        size_t androidMembers = 0;
++        bool hasVending = false;
++        if (membersRead) {
++            for (const auto &name : members) {
++                BundleInfo member;
++                if (readOne(name, probeFlags, member, callerUser) != ERR_OK) {
++                    return ERR_BUNDLE_MANAGER_SYSTEM_API_DENIED;
++                }
++                if (member.applicationInfo.bundleType != BundleType::APP_ANDROID) {
++                    continue;
++                }
++                androidCaller = true;
++                ++androidMembers;
++                hasVending = hasVending || name == "com.android.vending";
++                if (member.name != name || member.uid != callingUid || member.applicationInfo.uid != callingUid ||
++                    member.applicationInfo.bundleName != name || member.appIndex != 0 ||
++                    member.applicationInfo.appIndex != 0 || member.installTime <= 0 ||
++                    member.updateTime < member.installTime || member.applicationInfo.codePath.empty() ||
++                    !verifiedSigner(name, member.signatureInfo.fingerprint)) {
++                    return ERR_BUNDLE_MANAGER_SYSTEM_API_DENIED;
++                }
++            }
++        }
++        if (hasVending && androidMembers != 1) {
++            return ERR_BUNDLE_MANAGER_SYSTEM_API_DENIED;
++        }
++        if (androidCaller && !admitted) {
++            return ERR_BUNDLE_MANAGER_SYSTEM_API_DENIED;
++        }
++        if (admitted) {
++            if (userId != callingUid / Constants::BASE_USER_RANGE) {
++                return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++            }
++            if (flags != 0x01 && flags != 0x81) {
++                return ERR_BUNDLE_MANAGER_SYSTEM_API_DENIED;
++            }
++            const int32_t internalFlags = flags
++                | static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_WITH_DISABLE)
++                | static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_EXCLUDE_CLONE);
++            std::vector<BundleInfo> raw;
++            const auto result = readAll(internalFlags, raw, userId);
++            if (result != ERR_OK) {
++                return result;
++            }
++            // Bulk ERR_OK alone is not completeness: OH can skip a row materialization error.
++            // Independently cover every eligible member of BMS's protected inventory snapshot.
++            const auto inventory = lockedInfos;
++            if (inventory.empty()) {
++                return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++            }
++            for (const auto &item : inventory) {
++                const auto &inner = item.second;
++                if (inner.GetApplicationBundleType() != BundleType::APP_ANDROID || inner.IsDisabled() ||
++                    inner.GetUid(userId) < 0) {
++                    continue;
++                }
++                BundleInfo expected;
++                if (inner.GetBundleInfoV9(internalFlags, expected, userId) != ERR_OK) {
++                    return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++                }
++                if (expected.appIndex != 0 || expected.applicationInfo.appIndex != 0) {
++                    continue;
++                }
++                size_t covered = 0;
++                for (const auto &row : raw) {
++                    if (row.name == expected.name && row.uid == expected.uid && row.appIndex == 0 &&
++                        row.applicationInfo.appIndex == 0 && row.applicationInfo.bundleType == BundleType::APP_ANDROID &&
++                        row.installTime == expected.installTime && row.updateTime == expected.updateTime &&
++                        row.applicationInfo.bundleName == expected.applicationInfo.bundleName &&
++                        row.applicationInfo.uid == expected.applicationInfo.uid &&
++                        row.applicationInfo.enabled == expected.applicationInfo.enabled &&
++                        row.applicationInfo.codePath == expected.applicationInfo.codePath) {
++                        ++covered;
++                    }
++                }
++                if (covered != 1) {
++                    return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++                }
++            }
++            std::vector<BundleInfo> selected;
++            for (const auto &record : raw) {
++                if (record.applicationInfo.bundleType != BundleType::APP_ANDROID || record.uid < 0 ||
++                    record.uid / Constants::BASE_USER_RANGE != userId || record.appIndex != 0 ||
++                    record.applicationInfo.appIndex != 0) {
++                    continue;
++                }
++                // Do not filter applicationInfo.enabled: permission definitions include user-disabled apps.
++                BundleInfo minimal;
++                minimal.name = record.name;
++                minimal.uid = record.uid;
++                minimal.appIndex = record.appIndex;
++                minimal.installTime = record.installTime;
++                minimal.updateTime = record.updateTime;
++                minimal.versionCode = record.versionCode;
++                minimal.applicationInfo.bundleName = record.applicationInfo.bundleName;
++                minimal.applicationInfo.uid = record.applicationInfo.uid;
++                minimal.applicationInfo.bundleType = record.applicationInfo.bundleType;
++                minimal.applicationInfo.enabled = record.applicationInfo.enabled;
++                minimal.applicationInfo.appIndex = record.applicationInfo.appIndex;
++                minimal.applicationInfo.codePath = record.applicationInfo.codePath;
++                minimal.applicationInfo.accessTokenId = 0;
++                if ((flags & 0x80) != 0) {
++                    minimal.signatureInfo.fingerprint = record.signatureInfo.fingerprint;
++                }
++                selected.emplace_back(std::move(minimal));
++            }
++            bundleInfos = std::move(selected);
++            return ERR_OK;
++        }
++        // Non-Android callers retain the stock system/permission checks below while the gates are ON.
++    }
++#endif
+     if (!BundlePermissionMgr::IsSystemApp()) {
+         LOG_E(BMS_TAG_QUERY, "non-system app calling system api");
+         return ERR_BUNDLE_MANAGER_SYSTEM_API_DENIED;

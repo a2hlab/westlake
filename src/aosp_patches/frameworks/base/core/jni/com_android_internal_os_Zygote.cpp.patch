@@ -1,0 +1,195 @@
+--- a/frameworks/base/core/jni/com_android_internal_os_Zygote.cpp
++++ b/frameworks/base/core/jni/com_android_internal_os_Zygote.cpp
+@@ -18,6 +18,8 @@
+ #define ATRACE_TAG ATRACE_TAG_DALVIK
+ 
+ #include "com_android_internal_os_Zygote.h"
++// [adapter G3] OH child specialization: access token + hap SELinux domain.
++#include "oh_os_Zygote.h"
+ 
+ #include <android-base/file.h>
+ #include <android-base/logging.h>
+@@ -129,7 +131,8 @@
+ static jmethodID gGetOrCreateSystemServerClassLoader;
+ static jmethodID gPrefetchStandaloneSystemServerJars;
+ 
+-static bool gIsSecurityEnforced = true;
++using android::zygote_oh::OhSeccompMode;
++static OhSeccompMode gOhSeccompMode = android::zygote_oh::kOhDefaultSeccompMode;
+ 
+ /**
+  * True if the app process is running in its mount namespace.
+@@ -657,8 +660,13 @@
+ }
+ 
+ static void SetUpSeccompFilter(uid_t uid, bool is_child_zygote) {
+-  if (!gIsSecurityEnforced) {
+-    ALOGI("seccomp disabled by setenforce 0");
++  if (gOhSeccompMode == OhSeccompMode::Log) {
++    if (uid >= AID_APP_START && !is_child_zygote) {
++      android::zygote_oh::OhSetAppSeccompFilterLog();
++    }
++    return;
++  }
++  if (gOhSeccompMode == OhSeccompMode::Off) {
+     return;
+   }
+ 
+@@ -1982,7 +1990,12 @@
+ 
+     // If this zygote isn't root, it won't be able to create a process group,
+     // since the directory is owned by root.
+-    if (getuid() == 0) {
++    // [adapter G3 Phase A] Android per-app cgroup tree is absent on OH:
++    // createProcessGroup() mkdirs under Android cgroup paths and the fork
++    // child dies with EPERM (measured 2026-08-06, report P2-11).  Basic
++    // grouping is carried by OH init for the zygote service (zygote.cfg);
++    // a per-app OH equivalent is a registered debt (zygote_x_design 5.2).
++    if ((false) /* Phase A: no Android cgroup tree on OH */ && getuid() == 0) {
+         const int rc = createProcessGroup(uid, getpid());
+         if (rc != 0) {
+             fail_fn(rc == -EROFS ? CREATE_ERROR("createProcessGroup failed, kernel missing "
+@@ -2038,6 +2051,11 @@
+         }
+     }
+ 
++    // [adapter G3] The OH access token must be set while still uid 0: the
++    // /dev/access_token_id ioctl needs root or CAP_SYS_RESOURCE, so after the
++    // setres*id pair below it can only fail (zygote_x_design 5.3).
++    android::zygote_oh::OhSetSelfTokenId(fail_fn);
++
+     if (setresgid(gid, gid, gid) == -1) {
+         fail_fn(CREATE_ERROR("setresgid(%d) failed: %s", gid, strerror(errno)));
+     }
+@@ -2050,7 +2068,11 @@
+     SetUpSeccompFilter(uid, is_child_zygote);
+ 
+     // Must be called before losing the permission to set scheduler policy.
+-    SetSchedulerPolicy(fail_fn, is_top_app);
++    // [adapter G3 Phase A] Android task profiles / cpuset hierarchy is absent
++    // on OH; SetSchedulerPolicy() would abort the child.  Scheduling stays at
++    // OH defaults (registered debt, zygote_x_design 5.2).
++    if ((false) /* Phase A: dead call keeps the symbol referenced */)
++        SetSchedulerPolicy(fail_fn, is_top_app);
+ 
+     if (setresuid(uid, uid, uid) == -1) {
+         fail_fn(CREATE_ERROR("setresuid(%d) failed: %s", uid, strerror(errno)));
+@@ -2171,7 +2193,15 @@
+ 
+     const char* se_info_ptr = se_info.has_value() ? se_info.value().c_str() : nullptr;
+ 
+-    if (selinux_android_setcontext(uid, is_system_server, se_info_ptr, nice_name_ptr) == -1) {
++    // [adapter G3] Android's seapp_contexts and its app domains do not exist on
++    // this system; the OH map is sehap_contexts and the transition is
++    // HapContext::HapDomainSetcontext (apl=normal -> normal_hap ...).  Failure
++    // stays fatal for the same reason it is fatal upstream: a child left in the
++    // spawner domain would run app code with spawner privileges.
++    android::zygote_oh::OhSetHapDomainContext(uid, nice_name_ptr, fail_fn);
++
++    if ((false) /* replaced by the OH domain transition above */ &&
++        selinux_android_setcontext(uid, is_system_server, se_info_ptr, nice_name_ptr) == -1) {
+         fail_fn(CREATE_ERROR("selinux_android_setcontext(%d, %d, \"%s\", \"%s\") failed", uid,
+                              is_system_server, se_info_ptr, nice_name_ptr));
+     }
+@@ -2808,8 +2838,9 @@
+ 
+ static void com_android_internal_os_Zygote_nativeInstallSeccompUidGidFilter(
+         JNIEnv* env, jclass, jint uidGidMin, jint uidGidMax) {
+-  if (!gIsSecurityEnforced) {
+-    ALOGI("seccomp disabled by setenforce 0");
++  // OH does not spawn child zygotes that change uid/gid ranges.
++  constexpr bool kInstallUidGidFilter = false;
++  if (!kInstallUidGidFilter) {
+     return;
+   }
+ 
+@@ -2865,6 +2896,44 @@
+  * @param is_primary  If this process is the primary or secondary Zygote; used to compute the name
+  * of the environment variable storing the file descriptors.
+  */
++// [adapter] android_get_control_socket() (libcutils sockets.cpp) verifies that
++// the bound path of the environment-provided fd equals ANDROID_SOCKET_DIR
++// "/" <name>, i.e. /dev/socket/zygote.  On OH the sockets are created by OH
++// init from zygote.cfg under the OH socket directory (/dev/unix/socket/Zygote,
++// /dev/unix/socket/UsapPoolPrimary) and oh_zygote_bootstrap.cpp bridges the fd
++// numbers into the ANDROID_SOCKET_* environment (kSocketBridges).  Conform to
++// OH path rules: fetch the fd from the environment and verify it is a unix
++// socket bound under the OH socket directory instead of demanding the
++// AOSP-native path.  Without this, gUsapPoolSocketFD stays -1 and the fork
++// child dies in DetachDescriptors: dup3(devnull, -1) -> EBADF (measured
++// 2026-08-06).
++static int OhGetControlSocket(const char* name) {
++  std::string env_name = std::string(ANDROID_SOCKET_ENV_PREFIX) + name;
++  const char* env_val = getenv(env_name.c_str());
++  if (env_val == nullptr) {
++    return -1;
++  }
++  errno = 0;
++  char* end = nullptr;
++  long fd = strtol(env_val, &end, 10);
++  if (errno != 0 || end == env_val || *end != 0 || fd < 0) {
++    return -1;
++  }
++  struct sockaddr_un addr = {};
++  socklen_t addrlen = sizeof(addr);
++  if (getsockname(static_cast<int>(fd), reinterpret_cast<struct sockaddr*>(&addr),
++                  &addrlen) == -1) {
++    return -1;
++  }
++  static const char kOhSocketDir[] = "/dev/unix/socket/";
++  if (addr.sun_family != AF_UNIX ||
++      strncmp(addr.sun_path, kOhSocketDir, sizeof(kOhSocketDir) - 1) != 0) {
++    return -1;
++  }
++  ALOGI("OhGetControlSocket: %s -> fd %ld (%s)", env_name.c_str(), fd, addr.sun_path);
++  return static_cast<int>(fd);
++}
++
+ static void com_android_internal_os_Zygote_nativeInitNativeState(JNIEnv* env, jclass,
+                                                                  jboolean is_primary) {
+   /*
+@@ -2873,6 +2942,10 @@
+ 
+   gZygoteSocketFD =
+       android_get_control_socket(is_primary ? "zygote" : "zygote_secondary");
++  if (gZygoteSocketFD < 0) {
++    gZygoteSocketFD =
++        OhGetControlSocket(is_primary ? "zygote" : "zygote_secondary");
++  }
+   if (gZygoteSocketFD >= 0) {
+     ALOGV("Zygote:zygoteSocketFD = %d", gZygoteSocketFD);
+   } else {
+@@ -2881,6 +2954,10 @@
+ 
+   gUsapPoolSocketFD =
+       android_get_control_socket(is_primary ? "usap_pool_primary" : "usap_pool_secondary");
++  if (gUsapPoolSocketFD < 0) {
++    gUsapPoolSocketFD =
++        OhGetControlSocket(is_primary ? "usap_pool_primary" : "usap_pool_secondary");
++  }
+   if (gUsapPoolSocketFD >= 0) {
+     ALOGV("Zygote:usapPoolSocketFD = %d", gUsapPoolSocketFD);
+   } else {
+@@ -2895,7 +2972,6 @@
+ 
+-  // security_getenforce is not allowed on app process. Initialize and cache
+-  // the value before zygote forks.
+-  gIsSecurityEnforced = security_getenforce();
++  // Sample the global OH parameter once. All children inherit this mode.
++  gOhSeccompMode = android::zygote_oh::OhReadSeccompMode();
+ 
+   selinux_android_seapp_context_init();
+ 
+@@ -3210,6 +3286,12 @@
+ 
+   RegisterMethodsOrDie(env, "com/android/internal/os/Zygote", gMethods, NELEM(gMethods));
+ 
++  // [adapter G3] OhZygoteConnection's native methods ride the same registration
++  // path as the upstream Zygote class.
++  if (android::zygote_oh::RegisterOhZygoteNatives(env) != JNI_OK) {
++    return JNI_ERR;
++  }
++
+   return JNI_OK;
+ }
+ 

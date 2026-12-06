@@ -1,0 +1,58 @@
+# origin.txt — pristine file provenance + md5 baseline for oh-kit/display_buffer_vdi
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# gen/ and gen-idl/ entries: taken from ECS ~/oh/out/wukong100 after a targeted ninja run of only these generated outputs (2026-11-02, IDL plan A, ~/tmp/okit_idl.sh); same standing debt as before (self-run idl_tool).
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-09-16 (tar -h).
+# Format: <md5> *<path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+78ad91372c92373ebe5128e6e9dcb56b *device/soc/rockchip/rk3568/hardware/display/include/display_gralloc_private.h
+31405cd4dba3489feed9b4f73f280feb *device/soc/rockchip/rk3568/hardware/display/src/display_gralloc/display_buffer_vdi_impl.cpp
+e1ca4f9c32dbbea4c9ba852343aed067 *device/soc/rockchip/rk3568/hardware/display/src/display_gralloc/display_buffer_vdi_impl.h
+8642747b0ca03621668b6ceb60de4cfd *device/soc/rockchip/rk3568/hardware/display/src/display_gralloc/display_gralloc_gbm.cpp
+19229e8b3c2c3b268d30b337a90bcd75 *device/soc/rockchip/rk3568/hardware/display/src/display_gralloc/display_gralloc_gbm.h
+30c9c02785a169d4fa377495aaffbc27 *device/soc/rockchip/rk3568/hardware/display/src/display_gralloc/hi_gbm.cpp
+e8dd855d408b31b426afae93901c140f *device/soc/rockchip/rk3568/hardware/display/src/display_gralloc/hi_gbm.h
+d6158983077461e33d1337f9874a63d9 *device/soc/rockchip/rk3568/hardware/display/src/display_gralloc/hi_gbm_internal.h
+326b759d33515892de85515f12c69239 *device/soc/rockchip/rk3568/hardware/display/src/display_gralloc/hisilicon_drm.h
+a25d40ecc40410256f9e2dbb0a4c9386 *drivers/interface/display/composer/hdifd_parcelable/hdifd_parcelable.h
+85f8e85a62c00d93137bf89e7f7c9ea4 *drivers/peripheral/base/buffer_handle.h
+c2403ae43bb598432656c7328b471f7f *drivers/peripheral/base/hdf_trace.h
+b7a81844e9296b9801257e98870b8904 *drivers/peripheral/display/buffer/hdi_service/include/idisplay_buffer_vdi.h
+b4090c66520fe3b427c86ff9d5fd488d *drivers/peripheral/display/utils/include/display_log.h
+3b8697201a7990a862482ba95272a16a *gen/drivers/interface/display/composer/v1_0/display_composer_type.h
+f77d67f5563813b631b25c89f5f45b39 *third_party/libdrm/generated_static_table_fourcc.h
+f2843a7836e512d330a19f8d9ee62fe5 *third_party/libdrm/include/drm/amdgpu_drm.h
+05791ee13507eb8e3466148ab699fe25 *third_party/libdrm/include/drm/drm_fourcc.h
+5f0878503cd4f90155bdf534bee57358 *third_party/libdrm/include/drm/drm.h
+9bc01f59185b6b6679cbd4a875cced19 *third_party/libdrm/include/drm/drm_mode.h
+04e861951a4247476209ca2cedcc6762 *third_party/libdrm/include/drm/drm_sarea.h
+3e5fab3cb910c596938452238ad65d16 *third_party/libdrm/include/drm/i915_drm.h
+a5a1ddc2aa2d0341dcb0e9e55a1ab00f *third_party/libdrm/include/drm/mach64_drm.h
+898e4fd2652ce8d490afbb67aa5f2e3f *third_party/libdrm/include/drm/mga_drm.h
+511c2cba1b8406672fd44b1f17b5160e *third_party/libdrm/include/drm/msm_drm.h
+13a1883886d087b57385625d868beeba *third_party/libdrm/include/drm/nouveau_drm.h
+bdc47893110b4b1a6723136885abdc2d *third_party/libdrm/include/drm/qxl_drm.h
+15a07c5e78ee8405239624a99bb30189 *third_party/libdrm/include/drm/r128_drm.h
+c9931bb32823450e9273765266061d7d *third_party/libdrm/include/drm/radeon_drm.h
+04424780a11f1168a08e16a937239f28 *third_party/libdrm/include/drm/README
+8bea02eaf07b2b578b5e68410669e45d *third_party/libdrm/include/drm/savage_drm.h
+674cd1bfe1ed8c7b63fffe057e313c2e *third_party/libdrm/include/drm/sis_drm.h
+2836d25be961e0c80f01156affcd0872 *third_party/libdrm/include/drm/tegra_drm.h
+6e74cdfbed0f2e532c90ba0195ce417b *third_party/libdrm/include/drm/vc4_drm.h
+82d58933ed528161c894e8e18e0dfc33 *third_party/libdrm/include/drm/via_drm.h
+ae41ac688c66a4162b7e7caecc52ba95 *third_party/libdrm/include/drm/virtgpu_drm.h
+4b85a8d9a618c6b1b49780b5ef7b628c *third_party/libdrm/include/drm/vmwgfx_drm.h
+435f8abcbdfee52d3ad9fb15f6936590 *third_party/libdrm/libdrm_lists.h
+9dde509c4b42bc3a5f00b81b6eba3579 *third_party/libdrm/libdrm_macros.h
+0751837697d862bc7dc002d02f9ec835 *third_party/libdrm/libsync.h
+33647df1423e15f6b4e67cfdb30d9fe7 *third_party/libdrm/util_double_list.h
+c2c6c3d928ecd00f0b29504948ec996c *third_party/libdrm/util_math.h
+c9b494ca4f3b3e1c482fb580cad18758 *third_party/libdrm/xf86atomic.h
+111ad09e5a14b4870e742b2529819569 *third_party/libdrm/xf86drm.c
+29a9ccd7ab0223a157d367558dda5983 *third_party/libdrm/xf86drm.h
+38ee0bebc01239d30846ff206b8ece13 *third_party/libdrm/xf86drmHash.c
+0103bc8ff7389461afa4b7b2ca123f4b *third_party/libdrm/xf86drmHash.h
+f170d2c65cf94705e1df85d8c3649452 *third_party/libdrm/xf86drmMode.c
+0f27787b652a3242c891726bc1731285 *third_party/libdrm/xf86drmMode.h
+4e2c791540f91d249677df5269882cac *third_party/libdrm/xf86drmRandom.c
+fba25c492627e207068c41cf0af53914 *third_party/libdrm/xf86drmRandom.h
+62a7be9f3c9d4bd75e7d96f5f33e8aa0 *third_party/libdrm/xf86drmSL.c

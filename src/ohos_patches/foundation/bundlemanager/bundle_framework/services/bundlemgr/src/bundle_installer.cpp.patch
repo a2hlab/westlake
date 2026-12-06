@@ -1,0 +1,280 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_installer.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_installer.cpp
+@@ -28,6 +28,11 @@
+ #include "ffrt.h"
+ #include "parameter.h"
+ #include "parameters.h"
++#include "scope_guard.h"
++#ifdef OH_ADAPTER_ANDROID
++#include "event_report.h"
++#include "rdb/rdb_data_manager.h"
++#endif
+ 
+ namespace OHOS {
+ namespace AppExecFwk {
+@@ -101,6 +106,22 @@
+ void BundleInstaller::Install(const std::string &bundleFilePath, const InstallParam &installParam)
+ {
+     ErrCode resultCode = ERR_OK;
++    std::string resultMsg;
++    // The client result is delivered after the recovery permit is destroyed.
++    ScopeGuard finish([&] {
++        if (statusReceiver_ != nullptr) {
++            statusReceiver_->OnFinished(resultCode, resultMsg);
++        }
++    });
++#ifdef OH_ADAPTER_ANDROID
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        resultCode = ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++        return;
++    }
++    EventReport::ReportDataPartitionUsageEvent();
++#endif
++    // APK paths take the same BaseBundleInstaller admission as other calls.
+     if (installParam.userId == Constants::ALL_USERID) {
+         auto userInstallParam = installParam;
+         userInstallParam.allUser = true;
+@@ -118,16 +139,25 @@
+             bundleFilePath, installParam, Constants::AppType::THIRD_PARTY_APP);
+         InstallForAllUsers(installParam);
+     }
+-    std::string resultMsg = GetCheckResultMsg();
++    resultMsg = GetCheckResultMsg();
+     SetCheckResultMsg("");
+-    if (statusReceiver_ != nullptr) {
+-        statusReceiver_->OnFinished(resultCode, resultMsg);
+-    }
+ }
+ 
+ void BundleInstaller::Recover(const std::string &bundleName, const InstallParam &installParam)
+ {
+     ErrCode resultCode = ERR_OK;
++    ScopeGuard finish([&] {
++        if (statusReceiver_ != nullptr) {
++            statusReceiver_->OnFinished(resultCode, "");
++        }
++    });
++#ifdef OH_ADAPTER_ANDROID
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        resultCode = ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++        return;
++    }
++#endif
+     if (installParam.userId == Constants::ALL_USERID) {
+         auto userInstallParam = installParam;
+         for (auto userId : GetExistsCommonUserIds()) {
+@@ -140,15 +170,25 @@
+         resultCode = BaseBundleInstaller::Recover(bundleName, installParam);
+         RecoverDriverForAllUsers(bundleName, installParam);
+     }
+-
+-    if (statusReceiver_ != nullptr) {
+-        statusReceiver_->OnFinished(resultCode, "");
+-    }
+ }
+ 
+ void BundleInstaller::Install(const std::vector<std::string> &bundleFilePaths, const InstallParam &installParam)
+ {
+     ErrCode resultCode = ERR_OK;
++    std::string resultMsg;
++    ScopeGuard finish([&] {
++        if (statusReceiver_ != nullptr) {
++            statusReceiver_->OnFinished(resultCode, resultMsg);
++        }
++    });
++#ifdef OH_ADAPTER_ANDROID
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        resultCode = ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++        return;
++    }
++    EventReport::ReportDataPartitionUsageEvent();
++#endif
+     if (installParam.userId == Constants::ALL_USERID) {
+         auto userInstallParam = installParam;
+         userInstallParam.allUser = true;
+@@ -165,33 +205,54 @@
+         resultCode = InstallBundle(bundleFilePaths, installParam, Constants::AppType::THIRD_PARTY_APP);
+         InstallForAllUsers(installParam);
+     }
+-    std::string resultMsg = GetCheckResultMsg();
++    resultMsg = GetCheckResultMsg();
+     SetCheckResultMsg("");
+-    if (statusReceiver_ != nullptr) {
+-        statusReceiver_->OnFinished(resultCode, resultMsg);
+-    }
+ }
+ 
+ void BundleInstaller::InstallByBundleName(const std::string &bundleName, const InstallParam &installParam)
+ {
+-    ErrCode resultCode = InstallBundleByBundleName(bundleName, installParam);
+-    if (statusReceiver_ != nullptr) {
+-        statusReceiver_->OnFinished(resultCode, "");
++    ErrCode resultCode = ERR_OK;
++    ScopeGuard finish([&] {
++        if (statusReceiver_ != nullptr) {
++            statusReceiver_->OnFinished(resultCode, "");
++        }
++    });
++#ifdef OH_ADAPTER_ANDROID
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        resultCode = ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++        return;
+     }
++#endif
++    resultCode = InstallBundleByBundleName(bundleName, installParam);
+ }
+ 
+ void BundleInstaller::Uninstall(const std::string &bundleName, const InstallParam &installParam)
+ {
+     ErrCode resultCode = ERR_OK;
++    ScopeGuard finish([&] {
++        if (statusReceiver_ != nullptr) {
++            statusReceiver_->OnFinished(resultCode, "");
++        }
++    });
++#ifdef OH_ADAPTER_ANDROID
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        resultCode = ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++        return;
++    }
++    // Account removal owns a single user's installed record, including drivers.
++    if (installParam.isRemoveUser) {
++        resultCode = UninstallBundle(bundleName, installParam);
++        return;
++    }
++#endif
+     bool isDriver = IsDriverForAllUser(bundleName);
+     int32_t userId = GetDriverInstallUser(bundleName);
+     if (isDriver && (userId == Constants::DEFAULT_USERID || userId == Constants::U1)) {
+         InstallParam param = installParam;
+         param.userId = userId;
+         resultCode = UninstallBundle(bundleName, param);
+-        if (statusReceiver_ != nullptr) {
+-            statusReceiver_->OnFinished(resultCode, "");
+-        }
+         return;
+     }
+     if (installParam.userId == Constants::ALL_USERID ||
+@@ -219,34 +280,48 @@
+     } else {
+         resultCode = UninstallBundle(bundleName, installParam);
+     }
+-
+-    if (statusReceiver_ != nullptr) {
+-        statusReceiver_->OnFinished(resultCode, "");
+-    }
+ }
+ 
+ void BundleInstaller::Uninstall(const UninstallParam &uninstallParam)
+ {
+     ErrCode resultCode = ERR_OK;
+-    resultCode = UninstallBundleByUninstallParam(uninstallParam);
+-    if (statusReceiver_ != nullptr) {
+-        statusReceiver_->OnFinished(resultCode, "");
++    ScopeGuard finish([&] {
++        if (statusReceiver_ != nullptr) {
++            statusReceiver_->OnFinished(resultCode, "");
++        }
++    });
++#ifdef OH_ADAPTER_ANDROID
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        resultCode = ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++        return;
+     }
++#endif
++    resultCode = UninstallBundleByUninstallParam(uninstallParam);
+ }
+ 
+ void BundleInstaller::Uninstall(
+     const std::string &bundleName, const std::string &modulePackage, const InstallParam &installParam)
+ {
+     ErrCode resultCode = ERR_OK;
++    ScopeGuard finish([&] {
++        if (statusReceiver_ != nullptr) {
++            statusReceiver_->OnFinished(resultCode, "");
++        }
++    });
++#ifdef OH_ADAPTER_ANDROID
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        resultCode = ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++        return;
++    }
++#endif
+     bool isDriver = IsDriverForAllUser(bundleName);
+     int32_t userId = GetDriverInstallUser(bundleName);
+     if (isDriver && (userId == Constants::DEFAULT_USERID || userId == Constants::U1)) {
+         InstallParam param = installParam;
+         param.userId = userId;
+         resultCode = UninstallBundle(bundleName, modulePackage, param);
+-        if (statusReceiver_ != nullptr) {
+-            statusReceiver_->OnFinished(resultCode, "");
+-        }
+         return;
+     }
+     if (installParam.userId == Constants::ALL_USERID || isDriver) {
+@@ -274,10 +349,6 @@
+     } else {
+         resultCode = UninstallBundle(bundleName, modulePackage, installParam);
+     }
+-
+-    if (statusReceiver_ != nullptr) {
+-        statusReceiver_->OnFinished(resultCode, "");
+-    }
+ }
+ 
+ void BundleInstaller::UpdateInstallerState(const InstallerState state)
+@@ -357,14 +428,24 @@
+ void BundleInstaller::UninstallAndRecover(const std::string &bundleName, const InstallParam &installParam)
+ {
+     ErrCode resultCode = ERR_OK;
++    ScopeGuard finish([&] {
++        if (statusReceiver_ != nullptr) {
++            statusReceiver_->OnFinished(resultCode, "");
++        }
++    });
++#ifdef OH_ADAPTER_ANDROID
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        resultCode = ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++        return;
++    }
++#endif
+     std::vector<ErrCode> errCode;
+     auto userInstallParam = installParam;
+     std::vector<int32_t> userIds;
+     if (!installParam.isOTA && !CheckSystemInodeSatisfied(bundleName)) {
+         APP_LOGE("System inode not satisfied for uninstall and recover");
+-        if (statusReceiver_ != nullptr) {
+-            statusReceiver_->OnFinished(ERR_BUNDLE_MANAGER_INSUFFICIENT_NUMBER_OF_SYSTEM_INODES, "");
+-        }
++        resultCode = ERR_BUNDLE_MANAGER_INSUFFICIENT_NUMBER_OF_SYSTEM_INODES;
+         return;
+     }
+     auto dataMgr = DelayedSingleton<BundleMgrService>::GetInstance()->GetDataMgr();
+@@ -397,13 +478,16 @@
+     } else {
+         resultCode = (errCode.size() > 0) ? errCode[0] : ERR_APPEXECFWK_UNINSTALL_MISSING_INSTALLED_BUNDLE;
+     }
+-    if (statusReceiver_ != nullptr) {
+-        statusReceiver_->OnFinished(resultCode, "");
+-    }
+ }
+ 
+ ErrCode BundleInstaller::UninstallNewPreinstalledApps(const std::vector<std::string> &bundleNames, int32_t userId)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        return ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++    }
++#endif
+     auto service = DelayedSingleton<BundleMgrService>::GetInstance();
+     if (service == nullptr) {
+         APP_LOGE("service is nullptr");

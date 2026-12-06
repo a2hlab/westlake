@@ -1,0 +1,37 @@
+# oh-kit/bms patch 0001 - remove the single ffrt dependency of
+# bundle_mgr_proxy.cpp (StopCache 5s-delayed cache clear -> immediate).
+# ffrt is not ported into the Bionic app process (impl plan 6.6 note:
+# ffrt symbols must be handled per use-site).  Losing the delay only makes
+# the GetBundleInfoForSelf cache stop earlier; no correctness impact.
+# NOT a stub: no success is faked; caching is simply disabled sooner.
+diff -ru a/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/src/bundlemgr/bundle_mgr_proxy.cpp b/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/src/bundlemgr/bundle_mgr_proxy.cpp
+# Regenerated 2026-11-02 against OH 7.0.0.39 (OH U4 step 4).
+--- a/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/src/bundlemgr/bundle_mgr_proxy.cpp
++++ b/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/src/bundlemgr/bundle_mgr_proxy.cpp
+@@ -40,7 +40,6 @@
+ #ifdef BUNDLE_FRAMEWORK_DEFAULT_APP
+ #include "default_app_proxy.h"
+ #endif
+-#include "ffrt.h"
+ #include "hitrace_meter.h"
+ #include "json_util.h"
+ #include "local_plugin_installer_proxy.h"
+@@ -573,12 +572,12 @@
+ 
+ void BundleMgrProxy::StopCache()
+ {
+-    auto task = []() {
+-        g_cacheAble = false;
+-        ApiCacheManager::GetInstance().ClearCache();
+-    };
+-    ffrt::submit(task, ffrt::task_attr().delay(std::chrono::duration_cast<std::chrono::microseconds>(
+-        std::chrono::milliseconds(GET_BUNDLE_FOR_SELF_CACHE_TIME)).count()));
++    // [oh-kit/bms patch 0001] ffrt is not ported into the Bionic app process;
++    // this was the only ffrt use in the 6.2 closure.  The 5s-delayed cache
++    // stop becomes an immediate stop: GetBundleInfoForSelf merely stops
++    // caching earlier -- a performance concession, never a correctness one.
++    g_cacheAble = false;
++    ApiCacheManager::GetInstance().ClearCache();
+ }
+ 
+ ErrCode BundleMgrProxy::GetBundleInfoForSelfWithOutCache(int32_t flags, BundleInfo &bundleInfo)

@@ -1,0 +1,73 @@
+# origin.txt — oh-kit/audio_renderer pristine (OH audio_framework renderer/stream client stack)
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# (superseded) Source: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, rk3568). Fetched 2026-09-18.
+# gen/...: IDL-GENERATED sources (idl_tool), regenerated 2026-09-18 with
+#   ninja -C out/rk3568 -w dupbuild=warn gen/foundation/multimedia/audio_framework/services/audio_service/idl/{audio_policy_proxy,ipc_stream_proxy,standard_audio_service_proxy,audio_service_types}.cpp
+#   (+ the iaudio_policy_client.h / iaudio_engine_callback_handle.h / iaudio_process.h edges); treated as pristine source here.
+# Rule: pristine/ read-only baseline; deviations -> patches/*.patch.
+00ae2f7e64d780a1e2e58ec86ff776a8 *foundation/multimedia/audio_framework/frameworks/native/audiorenderer/include/audio_renderer_private.h
+d34546a0f9e388ceecd46c9764c5cad1 *foundation/multimedia/audio_framework/frameworks/native/audiorenderer/include/audio_renderer_proxy_obj.h
+e72f970a59b21125d3f44610609a1ade *foundation/multimedia/audio_framework/frameworks/native/audiorenderer/include/shared_audio_renderer_wrapper.h
+0b1b6ee12c9f5411a7573631c143ea42 *foundation/multimedia/audio_framework/frameworks/native/audiorenderer/src/audio_renderer.cpp
+308afb73bbea4733e67e0475f0c3a51b *foundation/multimedia/audio_framework/frameworks/native/audiorenderer/src/audio_renderer_proxy_obj.cpp
+0cb8bd34b7f5fb9fa170899a542f5f4b *foundation/multimedia/audio_framework/frameworks/native/audiostream/include/fast_audio_stream.h
+33af8155c25b39da4609a7401d80e11c *foundation/multimedia/audio_framework/frameworks/native/audiostream/include/i_audio_stream.h
+1c459101a0bf02159f8935bff05e6985 *foundation/multimedia/audio_framework/frameworks/native/audiostream/include/remote_death_recipient.h
+991827a6113ae785a3f08ee77c3782ef *foundation/multimedia/audio_framework/interfaces/inner_api/native/audiocapturer/include/audio_capturer.h
+fe3bc1d52e379d83b5cde2a683ec13d3 *foundation/multimedia/audio_framework/interfaces/inner_api/native/audiorenderer/include/audio_renderer.h
+53d2dcfe5369f84cd71c8a0d47a71735 *foundation/multimedia/audio_framework/services/audio_service/client/include/audio_manager_listener_stub_impl.h
+e0e65694c8bd2cf30db8ad11a795abba *foundation/multimedia/audio_framework/services/audio_service/client/include/audio_manager_util.h
+8e58b8ad1bcda2f0a79e395a5492f920 *foundation/multimedia/audio_framework/services/audio_service/client/include/audio_process_in_client.h
+76d654b116998cc1c51bc14171440a54 *foundation/multimedia/audio_framework/services/audio_service/client/include/audio_server_death_recipient.h
+0e431a5f86f836046f25eff93e92f408 *foundation/multimedia/audio_framework/services/audio_service/client/include/audio_service_proxy.h
+db83271ecc97650c3605250aa44e5384 *foundation/multimedia/audio_framework/services/audio_service/client/include/audio_spatial_channel_converter.h
+9f5418a74a8c008fde81092cefdd3cb5 *foundation/multimedia/audio_framework/services/audio_service/client/include/audio_timer.h
+d39136780ce245369ab3ab2b581c769d *foundation/multimedia/audio_framework/services/audio_service/client/include/audio_type_convert.h
+8245633f06a24e91458d247263278841 *foundation/multimedia/audio_framework/services/audio_service/client/include/audio_workgroup_callback_impl.h
+09eabd5e2d4bcece9f5659014cc24891 *foundation/multimedia/audio_framework/services/audio_service/client/include/capturer_in_client.h
+2c1cba3aa8bab71f67c636af3af688cd *foundation/multimedia/audio_framework/services/audio_service/client/include/capturer_in_client_inner.h
+ca7a447745790e7210fbad56ead26ca2 *foundation/multimedia/audio_framework/services/audio_service/client/include/core_service_provider_stub.h
+921945ecef9737b19747005b1b7fd91f *foundation/multimedia/audio_framework/services/audio_service/client/include/ipc_stream_listener_impl.h
+2eb30b34a726e7f29f92d86a34d1e8b9 *foundation/multimedia/audio_framework/services/audio_service/client/include/offline_stream_in_client.h
+1cf05ec24e0007de6aa83796cfd53a51 *foundation/multimedia/audio_framework/services/audio_service/client/include/policy_provider_stub.h
+6653ff69d237fe581567913586b43d1c *foundation/multimedia/audio_framework/services/audio_service/client/include/pulseaudio_ipc_interface_code.h
+a80e746246480707ec33df768c8fd76b *foundation/multimedia/audio_framework/services/audio_service/client/include/renderer_in_client.h
+d5b3e8855ac8239cfa82efbae8aa6378 *foundation/multimedia/audio_framework/services/audio_service/client/include/renderer_in_client_private.h
+5b3f4492714da06bd78841d9f09317a2 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_anahs_manager.cpp
+9fd352dd0c0e1033b2388a788f3e6cd4 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_collaborative_manager.cpp
+1ea143dddd54032509a0a06790a8cbbe *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_combine_denoising_manager.cpp
+5ffdd5f32072b8efa17226247942f3b9 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_device_enhance_manager.cpp
+f914f7dc86d4051cd03de933148360f1 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_devices_client_manager.cpp
+8c201904373b57f6d02bfb5fb404c34f *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_effect_manager.cpp
+6b806e4e093defbd9702385e134abbfa *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_filter.cpp
+8246bfadb32457d8532d8ad75811aa15 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_focus_info_change_callback_impl.cpp
+b7ac008a7fc27a1a63c02b19947dfde1 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_group_manager.cpp
+013be1ead416c692af79d70afa308b00 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_interrupt_client_manager.cpp
+cafdc03e2e3a4ed404385278bdfaa610 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_manager_util.cpp
+629e2fd49a979fe2ab16e368bd676fd6 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_process_in_client.cpp
+418bb881cef84a0fdeae2fc5f3848f41 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_routing_client_manager.cpp
+fe9d02f63a90ab556db9ce715f715df2 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_routing_manager.cpp
+b8e53e0fbf597dc726373c3d53a81427 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_sasdk.cpp
+1a998194c3c7662488baba605920baa2 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_session_client_manager.cpp
+a70032532e3cb9218b38ab252008769c *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_session_manager.cpp
+32ea929e70133b5401a67b6d0162e596 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_spatial_channel_converter.cpp
+92825e51424d37fce8978065c6f65a0a *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_spatialization_manager.cpp
+d0480ff6002ab4900f9149db90232051 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_stream_manager.cpp
+b468cac64ef87eb571b80ea4515ff568 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_stream_tracker.cpp
+73a5cc84909429631231c077ba14b388 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_system_client_policy_manager.cpp
+bb737a62d53eac45a680ee1a1e33cac1 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_system_manager.cpp
+1ee8b1f4b58dcf50311fd00913ed62bb *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_type_convert.cpp
+575f6ff4581b518ae39e0e7ae97ee9f8 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_volume_client_manager.cpp
+8f034210d352054c8448046dd4f204e0 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_workgroup_callback_impl.cpp
+08fc71973b4edd87a5f018a8765d8be8 *foundation/multimedia/audio_framework/services/audio_service/client/src/audio_workgroup_client_manager.cpp
+56c8268c9c27c87f496fb82e71f38c58 *foundation/multimedia/audio_framework/services/audio_service/client/src/capturer_in_client.cpp
+17de15b0faa5bb595b015fc525ae9770 *foundation/multimedia/audio_framework/services/audio_service/client/src/core_service_provider_stub.cpp
+f6f4508f5ad7edf340f5f2deb721048d *foundation/multimedia/audio_framework/services/audio_service/client/src/fast_audio_stream.cpp
+1f159ec6ea1c857638798c6db4ce1293 *foundation/multimedia/audio_framework/services/audio_service/client/src/i_audio_stream.cpp
+a98dc0f343c1d1e302bb2962bf9822dc *foundation/multimedia/audio_framework/services/audio_service/client/src/ipc_stream_listener_impl.cpp
+64c6c1a4dc8384e4386dd2e72e90944f *foundation/multimedia/audio_framework/services/audio_service/client/src/microphone_descriptor.cpp
+1d6bd516d53c3b4f2625338526aafbfc *foundation/multimedia/audio_framework/services/audio_service/client/src/offline_stream_in_client.cpp
+b02f89ce6e7646f23fb9e25901728aab *foundation/multimedia/audio_framework/services/audio_service/client/src/policy_provider_stub.cpp
+caf23f8487fc739d0759c2655fb38c55 *foundation/multimedia/audio_framework/services/audio_service/client/src/renderer_in_client.cpp
+3d9b855652c3fe6b24c0900203d7152b *foundation/multimedia/audio_framework/services/audio_service/client/src/renderer_in_client_public.cpp
+7927ac8de77e455502420e9e55730474 *foundation/multimedia/audio_framework/services/audio_service/client/src/resource_manager_adapter.cpp

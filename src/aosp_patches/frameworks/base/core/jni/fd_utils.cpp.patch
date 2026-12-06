@@ -1,0 +1,51 @@
+--- a/frameworks/base/core/jni/fd_utils.cpp
++++ b/frameworks/base/core/jni/fd_utils.cpp
+@@ -44,6 +44,14 @@
+         "/sys/kernel/debug/tracing/trace_marker",
+         "/sys/kernel/tracing/trace_marker",
+         "/system/framework/framework-res.apk",
++        // [adapter] The same objects AOSP already allowlists, at their OH-side
++        // homes: OH init creates the zygote command sockets under
++        // /dev/unix/socket/ (zygote.cfg), and the AOSP tree is rooted at
++        // /system/android/.  Conform to OH path rules; never relocate the
++        // objects onto AOSP-native paths.
++        "/dev/unix/socket/Zygote",
++        "/dev/unix/socket/UsapPoolPrimary",
++        "/system/android/framework/framework-res.apk",
+         "/dev/urandom",
+         "/dev/dri/renderD129", // Fixes b/31172436
+         "/dev/stune/foreground/tasks",
+@@ -81,6 +89,7 @@
+     static const char* kFrameworksPrefix[] = {
+             "/system/framework/",
+             "/system_ext/framework/",
++            "/system/android/framework/", // [adapter] AOSP root on OH
+     };
+ 
+     static const char* kJarSuffix = ".jar";
+@@ -223,7 +232,24 @@
+   // This should never happen; the zygote should always have the right set
+   // of permissions required to stat all its open files.
+   if (TEMP_FAILURE_RETRY(fstat(fd, &f_stat)) == -1) {
+-    fail_fn(android::base::StringPrintf("Unable to stat %d", fd));
++    // [adapter diag] The bare "Unable to stat N" says nothing about WHY.  On
++    // this platform the failure is a race: GetOpenFdsIgnoring() snapshots the
++    // fd set and this loop fstat()s each entry afterwards, so a descriptor
++    // closed in between reports EBADF and the number alone is meaningless -- one
++    // run saw the same number holding three different files.  errno plus the
++    // live readlink target identify it unambiguously.
++    const int stat_errno = errno;
++    char fd_path[64];
++    char link_target[512];
++    snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%d", fd);
++    const ssize_t link_len = readlink(fd_path, link_target, sizeof(link_target) - 1);
++    if (link_len > 0) {
++      link_target[link_len] = 0;
++    } else {
++      snprintf(link_target, sizeof(link_target), "<no longer open>");
++    }
++    fail_fn(android::base::StringPrintf("Unable to stat %d: errno=%d (%s), now: %s",
++                                        fd, stat_errno, strerror(stat_errno), link_target));
+   }
+ 
+   const FileDescriptorAllowlist* allowlist = FileDescriptorAllowlist::Get();

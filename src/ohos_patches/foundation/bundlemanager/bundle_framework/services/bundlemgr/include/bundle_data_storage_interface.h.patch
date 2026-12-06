@@ -1,0 +1,48 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_storage_interface.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_storage_interface.h
+@@ -17,11 +17,29 @@
+ #define FOUNDATION_APPEXECFWK_SERVICES_BUNDLEMGR_INCLUDE_IBUNDLE_DATA_STORAGE_H
+ 
+ #include <map>
++#include <set>
+ 
+ #include "inner_bundle_info.h"
+ 
+ namespace OHOS {
+ namespace AppExecFwk {
++#ifdef OH_ADAPTER_ANDROID
++enum class InstallIdentityStatus { ABSENT, PRESENT, UNKNOWN };
++
++using AccountBundleInventory = std::map<std::string, std::set<int32_t>>;
++
++inline bool GetAccountUninstallCloneIndexes(const InnerBundleUserInfo &userInfo, std::set<int32_t> &indexes)
++{
++    for (const auto &[key, clone] : userInfo.cloneInfos) {
++        if (clone.appIndex <= 0 || key != InnerBundleUserInfo::AppIndexToKey(clone.appIndex) ||
++            !indexes.insert(clone.appIndex).second) {
++            return false;
++        }
++    }
++    return true;
++}
++#endif
++
+ class IBundleDataStorage {
+ public:
+     IBundleDataStorage() = default;
+@@ -53,6 +71,15 @@
+     virtual bool DeleteStorageBundleInfo(const InnerBundleInfo &innerBundleInfo) = 0;
+ 
+     virtual bool ResetKvStore() = 0;
++#ifdef OH_ADAPTER_ANDROID
++    virtual InstallIdentityStatus ReadInstallIdentity(const std::string &, InnerBundleInfo &)
++    {
++        return InstallIdentityStatus::UNKNOWN;
++    }
++    // Verify absence from a completed, read-only storage query.
++    virtual bool VerifyStorageBundleAbsent(const std::string &name) { return false; }
++    virtual bool ReadAccountBundleInventory(int32_t, AccountBundleInventory &) { return false; }
++#endif
+ };
+ }  // namespace AppExecFwk
+ }  // namespace OHOS
