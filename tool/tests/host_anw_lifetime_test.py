@@ -405,6 +405,7 @@ static void* make_shim(const char* name, bool st = false) {   // as oh_anw_wrap 
     new (&a->layerCounted) std::atomic<bool>(false);
     new (&a->bufCacheLock) std::mutex();
     new (&a->eglLock) std::mutex();   // T25 r3 Codex 2: the wrapper's EGL claim lock
+    new (&a->geomLock) std::mutex();  // RC-76: tracked default/user geometry lock
     new (&a->bufCache) std::unordered_map<OHNativeWindowBuffer*, AdapterAnwBuffer*>();
     void* oh = std::malloc(8);
     a->oh = reinterpret_cast<OHNativeWindow*>(oh);

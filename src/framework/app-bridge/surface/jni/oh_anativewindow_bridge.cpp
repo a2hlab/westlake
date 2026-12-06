@@ -198,6 +198,20 @@ struct AdapterAnw {
     // registry -> its entry; the registry never calls back into the bridge.  Same calloc + placement-new lifetime.
     std::mutex                                 eglLock;
     bool                                       eglConnected;
+    // RC-76: tracked default (window/surface) vs user-overridden buffer dimensions
+    // (ANativeWindow_setBuffersGeometry -> NATIVE_WINDOW_SET_BUFFERS_USER_DIMENSIONS).
+    // geomLock serializes geometry state with OH_OP_{GET,SET}_BUFFER_GEOMETRY so
+    // concurrent window resizes (SET_BUFFERS_DIMENSIONS) and user render-scale
+    // overrides (SET_BUFFERS_USER_DIMENSIONS) stay consistent.  Lock order:
+    // oh_cpu::opBegin/opEnd releases owner locks before the switch body, and
+    // geomLock is released before oh_cpu::setRequestedFormat, so geomLock is a
+    // leaf lock relative to the live-shim registry lock, eglLock, bufCacheLock and oh_cpu.
+    // Same calloc + placement-new lifetime as eglLock above.
+    std::mutex                                 geomLock;
+    int32_t                                    defaultWidth;
+    int32_t                                    defaultHeight;
+    int32_t                                    userWidth;
+    int32_t                                    userHeight;
 };
 
 // CLOCK_MONOTONIC in nanoseconds -- the clock AOSP expresses frame-timeline
@@ -545,18 +559,46 @@ int aanw_query(const struct ANativeWindow* w, int what, int* value) {
     }
     if (!value) return -EINVAL;
     switch (what) {
-        case NATIVE_WINDOW_WIDTH:
-        case NATIVE_WINDOW_DEFAULT_WIDTH: {
+        case NATIVE_WINDOW_WIDTH: {
             int32_t hw = 0, ww = 0;
+            std::lock_guard<std::mutex> gl(a->geomLock);
             OH_NativeWindow_NativeWindowHandleOpt(a->oh, OH_OP_GET_BUFFER_GEOMETRY, &hw, &ww);
             *value = ww;
             return 0;
         }
-        case NATIVE_WINDOW_HEIGHT:
-        case NATIVE_WINDOW_DEFAULT_HEIGHT: {
+        case NATIVE_WINDOW_DEFAULT_WIDTH: {
+            int32_t defW = 0;
+            {
+                std::lock_guard<std::mutex> gl(a->geomLock);
+                defW = a->defaultWidth;
+                if (defW <= 0) {
+                    int32_t hw = 0, ww = 0;
+                    OH_NativeWindow_NativeWindowHandleOpt(a->oh, OH_OP_GET_BUFFER_GEOMETRY, &hw, &ww);
+                    defW = ww;
+                }
+            }
+            *value = defW;
+            return 0;
+        }
+        case NATIVE_WINDOW_HEIGHT: {
             int32_t hw = 0, ww = 0;
+            std::lock_guard<std::mutex> gl(a->geomLock);
             OH_NativeWindow_NativeWindowHandleOpt(a->oh, OH_OP_GET_BUFFER_GEOMETRY, &hw, &ww);
             *value = hw;
+            return 0;
+        }
+        case NATIVE_WINDOW_DEFAULT_HEIGHT: {
+            int32_t defH = 0;
+            {
+                std::lock_guard<std::mutex> gl(a->geomLock);
+                defH = a->defaultHeight;
+                if (defH <= 0) {
+                    int32_t hw = 0, ww = 0;
+                    OH_NativeWindow_NativeWindowHandleOpt(a->oh, OH_OP_GET_BUFFER_GEOMETRY, &hw, &ww);
+                    defH = hw;
+                }
+            }
+            *value = defH;
             return 0;
         }
         case NATIVE_WINDOW_FORMAT: {
@@ -729,6 +771,7 @@ int aanw_perform(struct ANativeWindow* w, int op, ...) {
     // T25 (design §1): while a CPU buffer is locked on this OH window, the producer configuration ops answer -EBUSY
     // (a geometry / usage change would reallocate the queue under the mapped buffer).
     const bool producerOp = op == NATIVE_WINDOW_SET_USAGE || op == NATIVE_WINDOW_SET_BUFFERS_DIMENSIONS
+            || op == NATIVE_WINDOW_SET_BUFFERS_USER_DIMENSIONS
             || op == NATIVE_WINDOW_SET_BUFFERS_GEOMETRY || op == NATIVE_WINDOW_SET_BUFFERS_FORMAT
             || op == NATIVE_WINDOW_API_CONNECT || op == NATIVE_WINDOW_CONNECT;
     if (producerOp && oh_cpu::opBegin(a->oh) != 0) {
@@ -745,26 +788,115 @@ int aanw_perform(struct ANativeWindow* w, int op, ...) {
                   (unsigned long long)u64, (unsigned long long)ohUsage, rc);
             break;
         }
-        case NATIVE_WINDOW_SET_BUFFERS_DIMENSIONS:
-        case NATIVE_WINDOW_SET_BUFFERS_GEOMETRY: {
+        case NATIVE_WINDOW_SET_BUFFERS_DIMENSIONS: {
             int32_t width  = va_arg(ap, int);
             int32_t height = va_arg(ap, int);
-            // NATIVE_WINDOW_SET_BUFFERS_GEOMETRY also has a format param
+            std::lock_guard<std::mutex> gl(a->geomLock);
+            if (width > 0 && height > 0) {
+                if (a->userWidth > 0 && a->userHeight > 0) {
+                    // User override (ANativeWindow_setBuffersGeometry) takes precedence over
+                    // default window dimensions until reset to (0, 0).  Record the updated
+                    // default so a later reset restores the latest window size.
+                    a->defaultWidth  = width;
+                    a->defaultHeight = height;
+                    rc = 0;
+                    ALOGI("perform SET_BUFFERS_DIMENSIONS %{public}dx%{public}d "
+                          "deferred (user override %{public}dx%{public}d active)",
+                          width, height, a->userWidth, a->userHeight);
+                } else {
+                    rc = OH_NativeWindow_NativeWindowHandleOpt(
+                        a->oh, OH_OP_SET_BUFFER_GEOMETRY, width, height);
+                    if (rc == 0) {
+                        a->defaultWidth  = width;
+                        a->defaultHeight = height;
+                    }
+                    ALOGI("perform SET_BUFFERS_DIMENSIONS %{public}dx%{public}d rc=%{public}d",
+                          width, height, rc);
+                }
+            } else {
+                // Non-positive dimensions: preserve existing pass-through behavior.
+                rc = OH_NativeWindow_NativeWindowHandleOpt(
+                    a->oh, OH_OP_SET_BUFFER_GEOMETRY, width, height);
+                ALOGI("perform SET_BUFFERS_DIMENSIONS %{public}dx%{public}d rc=%{public}d",
+                      width, height, rc);
+            }
+            break;
+        }
+        case NATIVE_WINDOW_SET_BUFFERS_USER_DIMENSIONS:
+        case NATIVE_WINDOW_SET_BUFFERS_GEOMETRY: {
+            // AOSP libnativewindow ANativeWindow_setBuffersGeometry(w, width, height, fmt)
+            // issues SET_BUFFERS_FORMAT + SET_BUFFERS_USER_DIMENSIONS + SET_SCALING_MODE.
+            // Legacy callers may also invoke SET_BUFFERS_GEOMETRY (width, height, format).
+            int32_t width  = va_arg(ap, int);
+            int32_t height = va_arg(ap, int);
             int32_t format = -1;
             if (op == NATIVE_WINDOW_SET_BUFFERS_GEOMETRY) {
                 format = va_arg(ap, int);
             }
-            rc = OH_NativeWindow_NativeWindowHandleOpt(a->oh, OH_OP_SET_BUFFER_GEOMETRY, width, height);
+            if (width < 0 || height < 0 || ((width == 0) != (height == 0))) {
+                rc = -EINVAL;
+                break;
+            }
+            int32_t defW = 0, defH = 0;
+            {
+                std::lock_guard<std::mutex> gl(a->geomLock);
+                if (width == 0 && height == 0) {
+                    // Reset user override (e.g. eglDestroySurface calls setBuffersGeometry(0,0,0)).
+                    // Never send 0x0 to OH_OP_SET_BUFFER_GEOMETRY (ProducerSurface overwrites
+                    // windowConfig_ to 0x0); restore tracked default dimensions when known.
+                    if (a->defaultWidth > 0 && a->defaultHeight > 0) {
+                        rc = OH_NativeWindow_NativeWindowHandleOpt(
+                            a->oh, OH_OP_SET_BUFFER_GEOMETRY, a->defaultWidth, a->defaultHeight);
+                    } else {
+                        rc = 0;
+                    }
+                    if (rc == 0) {
+                        a->userWidth  = 0;
+                        a->userHeight = 0;
+                    }
+                } else {
+                    int32_t snapW = a->defaultWidth;
+                    int32_t snapH = a->defaultHeight;
+                    if ((snapW <= 0 || snapH <= 0) && a->userWidth <= 0 && a->userHeight <= 0) {
+                        // Snapshot pre-override OH geometry so a later (0, 0) reset can restore it.
+                        // Only snapshot when no user override is active (otherwise OH holds the
+                        // prior user override, not the window default).
+                        // NB: OH_OP_GET_BUFFER_GEOMETRY yields (height, width) -- reverse of SET.
+                        int32_t curH = 0, curW = 0;
+                        int32_t grc = OH_NativeWindow_NativeWindowHandleOpt(
+                            a->oh, OH_OP_GET_BUFFER_GEOMETRY, &curH, &curW);
+                        if (grc == 0 && curW > 0 && curH > 0) {
+                            snapW = curW;
+                            snapH = curH;
+                        }
+                    }
+                    rc = OH_NativeWindow_NativeWindowHandleOpt(
+                        a->oh, OH_OP_SET_BUFFER_GEOMETRY, width, height);
+                    if (rc == 0) {
+                        if (a->defaultWidth <= 0 || a->defaultHeight <= 0) {
+                            a->defaultWidth  = snapW;
+                            a->defaultHeight = snapH;
+                        }
+                        a->userWidth  = width;
+                        a->userHeight = height;
+                    }
+                }
+                defW = a->defaultWidth;
+                defH = a->defaultHeight;
+            }
             int fmtRc = 0;
             int32_t ohFormat = -1;
             if (rc == 0 && format > 0) {
                 oh_cpu::setRequestedFormat(a->oh, format);   // T25: the format a CPU lock serves (design §2.4a)
                 ohFormat = oh_adapter::androidToOHPixelFormat(format);
                 fmtRc = OH_NativeWindow_NativeWindowHandleOpt(a->oh, OH_OP_SET_FORMAT, ohFormat);
+                if (fmtRc != 0) rc = fmtRc;
             }
-            ALOGI("perform SET_BUFFER_GEOMETRY %{public}dx%{public}d "
+            ALOGI("perform %{public}s %{public}dx%{public}d (default %{public}dx%{public}d) "
                   "fmt=%{public}d->oh%{public}d rc=%{public}d fmtRc=%{public}d",
-                  width, height, format, ohFormat, rc, fmtRc);
+                  op == NATIVE_WINDOW_SET_BUFFERS_USER_DIMENSIONS
+                      ? "SET_BUFFERS_USER_DIMENSIONS" : "SET_BUFFERS_GEOMETRY",
+                  width, height, defW, defH, format, ohFormat, rc, fmtRc);
             break;
         }
         case NATIVE_WINDOW_SET_BUFFERS_FORMAT: {
@@ -861,7 +993,6 @@ int aanw_perform(struct ANativeWindow* w, int op, ...) {
             rc = 0;
             break;
         }
-        case NATIVE_WINDOW_SET_BUFFERS_USER_DIMENSIONS:
         case NATIVE_WINDOW_SET_POST_TRANSFORM_CROP:
         case NATIVE_WINDOW_SET_BUFFERS_STICKY_TRANSFORM:
         case NATIVE_WINDOW_SET_CROP:
@@ -1172,6 +1303,11 @@ extern "C" struct ANativeWindow* oh_anw_wrap(OHNativeWindow* oh) {
     new (&a->layerCounted)      std::atomic<bool>(false);
     new (&a->eglLock)           std::mutex();
     a->eglConnected = false;
+    new (&a->geomLock)          std::mutex();
+    a->defaultWidth  = 0;
+    a->defaultHeight = 0;
+    a->userWidth     = 0;
+    a->userHeight    = 0;
     new (&a->bufCacheLock) std::mutex();
     new (&a->bufCache) std::unordered_map<OHNativeWindowBuffer*, AdapterAnwBuffer*>();
     a->oh    = oh;
@@ -1241,6 +1377,7 @@ extern "C" void oh_anw_destroy(struct ANativeWindow* aosp) {
     a->bufCache.~unordered_map();
     a->bufCacheLock.~mutex();
     a->eglLock.~mutex();
+    a->geomLock.~mutex();
     a->refCount.~atomic();
     std::free(a);
 }

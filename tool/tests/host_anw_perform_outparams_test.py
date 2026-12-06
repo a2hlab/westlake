@@ -180,6 +180,7 @@ struct AdapterAnw {
     std::atomic<bool> abandoned; std::mutex eglLock; bool eglConnected; std::atomic<uint64_t> nextFrameId;
     std::atomic<int64_t> lastDequeueStart; std::atomic<int64_t> lastQueueDuration;
     std::mutex bufCacheLock; std::unordered_map<OHNativeWindowBuffer*, AdapterAnwBuffer*> bufCache;
+    std::mutex geomLock; int32_t defaultWidth = 0, defaultHeight = 0, userWidth = 0, userHeight = 0;
 };
 inline AdapterAnw* as_adapter(struct ANativeWindow* w) {
     auto* a = reinterpret_cast<AdapterAnw*>(w);
