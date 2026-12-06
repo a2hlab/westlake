@@ -44,9 +44,11 @@ import adapter.core.AdapterLog;
 
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 // Direct 'implements' kept deliberately: app hook frameworks proxy via
 // getClass().getInterfaces(), which omits interfaces inherited from Stub.
@@ -69,6 +71,16 @@ public final class JobSchedulerAdapter extends IJobScheduler.Stub implements IJo
 
     /** Internal key for the default (null) namespace. */
     private static final String DEFAULT_NS = "";
+
+    /**
+     * L3-BUG-01: Bounded per-process negative cache of (bundleName + "/" + abilityName)
+     * keys rejected by OH WorkScheduler SA 1904 (which only accepts OH
+     * WorkSchedulerExtensionAbility classes and rejects Android JobService
+     * classes with ret=970000503).
+     */
+    static final int MAX_REJECTED_OH_WORK_KEYS = 256;
+    private static final Object sNativeWorkSchedLock = new Object();
+    private static final Set<String> sRejectedOhWorkKeys = new HashSet<>();
 
     private static volatile JobSchedulerAdapter sInstance;
 
@@ -132,6 +144,33 @@ public final class JobSchedulerAdapter extends IJobScheduler.Stub implements IJo
         return b;
     }
 
+    static String ohWorkKey(String bundleName, String abilityName) {
+        return (bundleName != null ? bundleName : "")
+                + "/" + (abilityName != null ? abilityName : "");
+    }
+
+    static boolean isOhWorkKeyRejected(String workKey) {
+        synchronized (sNativeWorkSchedLock) {
+            return sRejectedOhWorkKeys.contains(workKey);
+        }
+    }
+
+    /**
+     * Record an OH WorkScheduler rejection for {@code workKey} if not already
+     * cached and within {@link #MAX_REJECTED_OH_WORK_KEYS}.
+     *
+     * @return {@code true} if {@code workKey} was newly inserted (caller logs once).
+     */
+    static boolean recordRejectedOhWorkKey(String workKey) {
+        synchronized (sNativeWorkSchedLock) {
+            if (sRejectedOhWorkKeys.contains(workKey)
+                    || sRejectedOhWorkKeys.size() >= MAX_REJECTED_OH_WORK_KEYS) {
+                return false;
+            }
+            return sRejectedOhWorkKeys.add(workKey);
+        }
+    }
+
     /**
      * Register a job with OH WorkScheduler + record it in the pending registry.
      * Returns RESULT_SUCCESS/RESULT_FAILURE (JobScheduler constants).
@@ -139,31 +178,41 @@ public final class JobSchedulerAdapter extends IJobScheduler.Stub implements IJo
     private int doSchedule(String namespace, JobInfo job) {
         if (job == null) return android.app.job.JobScheduler.RESULT_FAILURE;
         ComponentName cn = job.getService();
-        String bundleName = cn != null ? cn.getPackageName() : "";
-        String abilityName = cn != null ? cn.getClassName() : "";
+        String bundleName = (cn != null && cn.getPackageName() != null) ? cn.getPackageName() : "";
+        String abilityName = (cn != null && cn.getClassName() != null) ? cn.getClassName() : "";
+        String workKey = ohWorkKey(bundleName, abilityName);
         boolean ok;
-        try {
-            ok = nativeStartWork(job.getId(), bundleName, abilityName,
-                    job.getNetworkType(),
-                    job.isRequireCharging(),
-                    job.isRequireBatteryNotLow(),
-                    job.isRequireStorageNotLow(),
-                    job.isRequireDeviceIdle(),
-                    job.isPeriodic(),
-                    job.isPeriodic() ? job.getIntervalMillis() : 0L,
-                    job.isPersisted());
-        } catch (Throwable t) {
-            // No-Stub rule (2026-08-07): a schedule that never reached OH
-            // WorkScheduler must NOT report success — the old
-            // "registry-only fallback + RESULT_SUCCESS" told the app its job
-            // was scheduled while nothing would ever run it.  Fail loud.
-            AdapterLog.e(TAG, "nativeStartWork unavailable (workschedclient shim not"
-                    + " staged) — schedule FAILS loudly: " + t);
-            return android.app.job.JobScheduler.RESULT_FAILURE;
+        if (isOhWorkKeyRejected(workKey)) {
+            ok = false;
+        } else {
+            try {
+                ok = nativeStartWork(job.getId(), bundleName, abilityName,
+                        job.getNetworkType(),
+                        job.isRequireCharging(),
+                        job.isRequireBatteryNotLow(),
+                        job.isRequireStorageNotLow(),
+                        job.isRequireDeviceIdle(),
+                        job.isPeriodic(),
+                        job.isPeriodic() ? job.getIntervalMillis() : 0L,
+                        job.isPersisted());
+            } catch (Throwable t) {
+                // No-Stub rule (2026-08-07): a schedule that never reached OH
+                // WorkScheduler must NOT report success — the old
+                // "registry-only fallback + RESULT_SUCCESS" told the app its job
+                // was scheduled while nothing would ever run it.  Fail loud.
+                AdapterLog.e(TAG, "nativeStartWork unavailable (workschedclient shim not"
+                        + " staged) — schedule FAILS loudly: " + t);
+                return android.app.job.JobScheduler.RESULT_FAILURE;
+            }
+            if (!ok && recordRejectedOhWorkKey(workKey)) {
+                AdapterLog.w(TAG, "OH WorkScheduler rejected " + workKey
+                        + "; suppressing subsequent nativeStartWork mirror IPCs for this"
+                        + " non-OH JobService class in this process");
+            }
         }
         bucket(namespace, true).put(job.getId(), job);
         AdapterLog.i(TAG, "schedule ns=" + namespace + " jobId=" + job.getId()
-                + " -> " + bundleName + "/" + abilityName + " ok=" + ok);
+                + " -> " + workKey + " ok=" + ok);
         return ok ? android.app.job.JobScheduler.RESULT_SUCCESS
                   : android.app.job.JobScheduler.RESULT_FAILURE;
     }
