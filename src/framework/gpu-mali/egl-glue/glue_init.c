@@ -53,6 +53,7 @@
 
 #include "glue_slots.h"
 #include "glue_diag.h"
+#include "glue_adreno_quirk.h"
 
 // The musl-side struct definitions libmc was built against, used by the D5
 // cross-check below.  Taking them from libmc's own header rather than
@@ -545,6 +546,11 @@ static int glue_abi_crosscheck(void)
     return failures == 0 ? 0 : -1;
 }
 
+static void glue_adreno_warn(const char *msg)
+{
+    glue_mark(GLUE_LV_WARN, "%s", msg);
+}
+
 // ===========================================================================
 // Steps 1-6.  Returns 0 on success; on failure says which step and returns -1
 // with the slots still holding the trap.
@@ -633,6 +639,12 @@ static int glue_bootstrap(void)
                   GLUE_OHCXX_PATH, GLUE_MALI_NS_NAME, g_dl_err);
         return -1;
     }
+
+    // ---- step 4b: RC-74 Adreno 650 Freedreno Mesa notile quirk -------------
+    // Must execute before step 5 dlopen() so Mesa reads FD_MESA_DEBUG=notile
+    // during initialization.  No-op on Adreno 630, Mali/non-MSM GPUs, or when
+    // FD_MESA_DEBUG is already set in the environment.
+    (void)glue_apply_adreno650_mesa_quirk(glue_adreno_warn);
 
     // ---- step 5: the blob ---------------------------------------------------
     glue_step_begin(5, "dlopen " GLUE_BLOB_PATH " (40 MB Mali blob)");
