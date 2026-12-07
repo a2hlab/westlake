@@ -53,6 +53,11 @@
 typedef EGLDisplay (*fn_getDisplay_t)(EGLNativeDisplayType);
 typedef const char *(*fn_queryString_t)(EGLDisplay, EGLint);
 typedef __eglMustCastToProperFunctionPointerType (*fn_getProcAddress_t)(const char *);
+typedef EGLBoolean (*fn_chooseConfig_t)(EGLDisplay, const EGLint *, EGLConfig *, EGLint, EGLint *);
+typedef EGLBoolean (*fn_getConfigs_t)(EGLDisplay, EGLConfig *, EGLint, EGLint *);
+typedef EGLBoolean (*fn_getConfigAttrib_t)(EGLDisplay, EGLConfig, EGLint, EGLint *);
+typedef EGLContext (*fn_createContext_t)(EGLDisplay, EGLConfig, EGLContext, const EGLint *);
+typedef EGLSurface (*fn_createPbufferSurface_t)(EGLDisplay, EGLConfig, const EGLint *);
 
 // ---------------------------------------------------------------------------
 // eglGetDisplay -- the one real display path.
@@ -112,6 +117,233 @@ EGLAPI EGLDisplay EGLAPIENTRY eglGetPlatformDisplayEXT(EGLenum platform, void *n
 }
 
 // ---------------------------------------------------------------------------
+// RC-53: Promote uncompositable low-bit-depth (< 8-8-8, e.g. RGB_565) window
+// EGLConfigs cleanly for BOTH:
+//   (a) apps picking configs[0] from eglChooseConfig/eglGetConfigs (Unity,
+//       Pikmin, NDK): reorder compositable >= 8-8-8 configs BEFORE < 8-8-8
+//       window configs while keeping < 8-8-8 configs in the tail so callers
+//       like Android's GLSurfaceView$ComponentSizeChooser(5,6,5,0,...) that
+//       assert exact r==5&&g==6&&b==5 still find a matching config instead of
+//       throwing IllegalArgumentException("No config chosen").
+//   (b) apps that explicitly select a < 8-8-8 window config and pass it to
+//       eglCreateContext / eglCreateWindowSurface / eglCreatePbufferSurface:
+//       deterministically remap it via glue_promote_config() to a matching
+//       compositable 8-8-8 EGLConfig (same depth/stencil/samples/renderable)
+//       so Mesa allocates RGBA_8888/RGBX_8888 buffers that GbmAllocMem and
+//       render_service Mesa EGL composite cleanly (zero format_0xe drops).
+// ---------------------------------------------------------------------------
+#define GLUE_MAX_CONFIGS 256
+
+static int glue_is_uncompositable_lowbit_window_config(EGLDisplay dpy, EGLConfig cfg)
+{
+    fn_getConfigAttrib_t get_attr =
+            (fn_getConfigAttrib_t)g_mali_slots[GLUE_SLOT_eglGetConfigAttrib];
+    EGLint r = 0, g = 0, b = 0, st = 0;
+    if (get_attr == NULL || dpy == EGL_NO_DISPLAY || cfg == NULL) {
+        return 0;
+    }
+    if (!get_attr(dpy, cfg, EGL_SURFACE_TYPE, &st)) {
+        return 0;
+    }
+    if ((st & EGL_WINDOW_BIT) == 0) {
+        return 0;
+    }
+    if (!get_attr(dpy, cfg, EGL_RED_SIZE, &r) ||
+        !get_attr(dpy, cfg, EGL_GREEN_SIZE, &g) ||
+        !get_attr(dpy, cfg, EGL_BLUE_SIZE, &b)) {
+        return 0;
+    }
+    return (r > 0 && r < 8 && g > 0 && g < 8 && b > 0 && b < 8);
+}
+
+// Hidden helper shared with glue_window.c: deterministically remaps a < 8-8-8
+// window EGLConfig to a matching compositable 8-8-8 EGLConfig on the same display.
+__attribute__((visibility("hidden")))
+EGLConfig glue_promote_config(EGLDisplay dpy, EGLConfig cfg)
+{
+    fn_getConfigAttrib_t get_attr =
+            (fn_getConfigAttrib_t)g_mali_slots[GLUE_SLOT_eglGetConfigAttrib];
+    fn_chooseConfig_t choose =
+            (fn_chooseConfig_t)g_mali_slots[GLUE_SLOT_eglChooseConfig];
+    EGLint a = 0, depth = 0, stencil = 0, samples = 0, sb = 0, rt = 0, st = 0;
+    EGLConfig out = NULL;
+    EGLint n = 0;
+
+    if (!glue_is_uncompositable_lowbit_window_config(dpy, cfg) || choose == NULL) {
+        return cfg;
+    }
+    (void)get_attr(dpy, cfg, EGL_ALPHA_SIZE, &a);
+    (void)get_attr(dpy, cfg, EGL_DEPTH_SIZE, &depth);
+    (void)get_attr(dpy, cfg, EGL_STENCIL_SIZE, &stencil);
+    (void)get_attr(dpy, cfg, EGL_SAMPLES, &samples);
+    (void)get_attr(dpy, cfg, EGL_SAMPLE_BUFFERS, &sb);
+    (void)get_attr(dpy, cfg, EGL_RENDERABLE_TYPE, &rt);
+    (void)get_attr(dpy, cfg, EGL_SURFACE_TYPE, &st);
+
+    // Prefer exact alpha class (RGBX_8888 if a==0, RGBA_8888 if a>0), then relax alpha/samples.
+    {
+        const EGLint attribs_strict[] = {
+            EGL_RED_SIZE, 8,
+            EGL_GREEN_SIZE, 8,
+            EGL_BLUE_SIZE, 8,
+            EGL_ALPHA_SIZE, (a > 0) ? 8 : 0,
+            EGL_DEPTH_SIZE, depth,
+            EGL_STENCIL_SIZE, stencil,
+            EGL_SAMPLE_BUFFERS, sb,
+            EGL_SAMPLES, samples,
+            EGL_RENDERABLE_TYPE, rt,
+            EGL_SURFACE_TYPE, st,
+            EGL_NONE
+        };
+        if (choose(dpy, attribs_strict, &out, 1, &n) && n > 0 && out != NULL) {
+            GLUE_LOGW("RC-53: promoted low-bit config %p -> %p (d=%d s=%d a=%d)",
+                      cfg, out, (int)depth, (int)stencil, (int)a);
+            return out;
+        }
+    }
+    {
+        const EGLint attribs_rgba[] = {
+            EGL_RED_SIZE, 8,
+            EGL_GREEN_SIZE, 8,
+            EGL_BLUE_SIZE, 8,
+            EGL_ALPHA_SIZE, 8,
+            EGL_DEPTH_SIZE, depth,
+            EGL_STENCIL_SIZE, stencil,
+            EGL_RENDERABLE_TYPE, rt,
+            EGL_SURFACE_TYPE, EGL_WINDOW_BIT,
+            EGL_NONE
+        };
+        if (choose(dpy, attribs_rgba, &out, 1, &n) && n > 0 && out != NULL) {
+            GLUE_LOGW("RC-53: promoted low-bit config %p -> %p (fallback RGBA8888 d=%d s=%d)",
+                      cfg, out, (int)depth, (int)stencil);
+            return out;
+        }
+    }
+    return cfg;
+}
+
+static int glue_attribs_exclude_window(const EGLint *attrib_list)
+{
+    size_t i;
+    if (attrib_list == NULL) {
+        return 0;
+    }
+    for (i = 0; i < 128 && attrib_list[i] != EGL_NONE; i += 2) {
+        if (attrib_list[i] == EGL_SURFACE_TYPE) {
+            EGLint val = attrib_list[i + 1];
+            if (val != EGL_DONT_CARE && (val & EGL_WINDOW_BIT) == 0) {
+                return 1;
+            }
+            return 0;
+        }
+    }
+    return 0;
+}
+
+static EGLBoolean glue_reorder_configs_out(EGLDisplay dpy, const EGLConfig *all, EGLint total,
+                                           EGLConfig *configs, EGLint config_size,
+                                           EGLint *num_config)
+{
+    EGLConfig ordered[GLUE_MAX_CONFIGS];
+    EGLint n_hi = 0;
+    EGLint n_tot = 0;
+    EGLint i;
+
+    if (total > GLUE_MAX_CONFIGS) {
+        total = GLUE_MAX_CONFIGS;
+    }
+    // Pass 1: all compositable (>= 8-8-8 or non-window) configs in original EGL order.
+    for (i = 0; i < total; i++) {
+        if (!glue_is_uncompositable_lowbit_window_config(dpy, all[i])) {
+            ordered[n_tot++] = all[i];
+        }
+    }
+    n_hi = n_tot;
+    // Pass 2: keep < 8-8-8 configs at the tail so exact-match choosers (GLSurfaceView
+    // ComponentSizeChooser(5,6,5,0,...)) still find a match instead of throwing.
+    // Any use of those configs is promoted cleanly in eglCreateContext/Surface.
+    for (i = 0; i < total; i++) {
+        if (glue_is_uncompositable_lowbit_window_config(dpy, all[i])) {
+            ordered[n_tot++] = all[i];
+        }
+    }
+    (void)n_hi;
+    if (configs == NULL) {
+        *num_config = n_tot;
+        return EGL_TRUE;
+    }
+    if (config_size <= 0) {
+        *num_config = 0;
+        return EGL_TRUE;
+    }
+    if (n_tot > config_size) {
+        n_tot = config_size;
+    }
+    memcpy(configs, ordered, (size_t)n_tot * sizeof(EGLConfig));
+    *num_config = n_tot;
+    return EGL_TRUE;
+}
+
+EGLAPI EGLBoolean EGLAPIENTRY eglChooseConfig(EGLDisplay dpy, const EGLint *attrib_list,
+                                              EGLConfig *configs, EGLint config_size,
+                                              EGLint *num_config)
+{
+    fn_chooseConfig_t fn = (fn_chooseConfig_t)g_mali_slots[GLUE_SLOT_eglChooseConfig];
+    EGLConfig all[GLUE_MAX_CONFIGS];
+    EGLint total = 0;
+
+    if (num_config == NULL || glue_attribs_exclude_window(attrib_list)) {
+        return fn(dpy, attrib_list, configs, config_size, num_config);
+    }
+    if (!fn(dpy, attrib_list, all, GLUE_MAX_CONFIGS, &total)) {
+        return EGL_FALSE;
+    }
+    if (total <= 0) {
+        *num_config = 0;
+        return EGL_TRUE;
+    }
+    return glue_reorder_configs_out(dpy, all, total, configs, config_size, num_config);
+}
+
+EGLAPI EGLBoolean EGLAPIENTRY eglGetConfigs(EGLDisplay dpy, EGLConfig *configs,
+                                            EGLint config_size, EGLint *num_config)
+{
+    fn_getConfigs_t fn = (fn_getConfigs_t)g_mali_slots[GLUE_SLOT_eglGetConfigs];
+    EGLConfig all[GLUE_MAX_CONFIGS];
+    EGLint total = 0;
+
+    if (num_config == NULL) {
+        return fn(dpy, configs, config_size, num_config);
+    }
+    if (!fn(dpy, all, GLUE_MAX_CONFIGS, &total)) {
+        return EGL_FALSE;
+    }
+    if (total <= 0) {
+        *num_config = 0;
+        return EGL_TRUE;
+    }
+    return glue_reorder_configs_out(dpy, all, total, configs, config_size, num_config);
+}
+
+EGLAPI EGLContext EGLAPIENTRY eglCreateContext(EGLDisplay dpy, EGLConfig config,
+                                               EGLContext share_context,
+                                               const EGLint *attrib_list)
+{
+    fn_createContext_t fn = (fn_createContext_t)g_mali_slots[GLUE_SLOT_eglCreateContext];
+    EGLConfig use_cfg = glue_promote_config(dpy, config);
+    return fn(dpy, use_cfg, share_context, attrib_list);
+}
+
+EGLAPI EGLSurface EGLAPIENTRY eglCreatePbufferSurface(EGLDisplay dpy, EGLConfig config,
+                                                      const EGLint *attrib_list)
+{
+    fn_createPbufferSurface_t fn =
+            (fn_createPbufferSurface_t)g_mali_slots[GLUE_SLOT_eglCreatePbufferSurface];
+    EGLConfig use_cfg = glue_promote_config(dpy, config);
+    return fn(dpy, use_cfg, attrib_list);
+}
+
+// ---------------------------------------------------------------------------
 // eglQueryString -- pass-through (see the file header for why).
 // ---------------------------------------------------------------------------
 EGLAPI const char *EGLAPIENTRY eglQueryString(EGLDisplay dpy, EGLint name)
@@ -148,7 +380,11 @@ static const struct glue_named_entry k_glue_entries[] = {
     { "eglGetDisplay",                    (__eglMustCastToProperFunctionPointerType)eglGetDisplay },
     { "eglQueryString",                   (__eglMustCastToProperFunctionPointerType)eglQueryString },
     { "eglGetProcAddress",                (__eglMustCastToProperFunctionPointerType)eglGetProcAddress },
+    { "eglChooseConfig",                  (__eglMustCastToProperFunctionPointerType)eglChooseConfig },
+    { "eglGetConfigs",                    (__eglMustCastToProperFunctionPointerType)eglGetConfigs },
+    { "eglCreateContext",                 (__eglMustCastToProperFunctionPointerType)eglCreateContext },
     { "eglCreateWindowSurface",           (__eglMustCastToProperFunctionPointerType)eglCreateWindowSurface },
+    { "eglCreatePbufferSurface",          (__eglMustCastToProperFunctionPointerType)eglCreatePbufferSurface },
     { "eglDestroySurface",                (__eglMustCastToProperFunctionPointerType)eglDestroySurface },
     { "eglGetError",                      (__eglMustCastToProperFunctionPointerType)eglGetError },
     // synthesised: not exported by the blob at all

@@ -1130,6 +1130,58 @@ public class AppSchedulerBridge {
             int aFlags = restoreAndroidIntentFlags(w.optInt("flags", 0), paramsObj);
             if (aFlags != 0) intent.setFlags(aFlags);
 
+            // RC-57: restore custom Android Intent action (one with no OH Want
+            // action equivalent, e.g. GMS ASSISTED_SIGNIN or third-party app actions)
+            // carried via __android_action when resolved to an explicit Android ability.
+            if (paramsObj != null && (intent.getAction() == null || intent.getAction().isEmpty())) {
+                String carriedAction = paramsObj.optString(WANT_PARAM_ANDROID_ACTION, null);
+                if (carriedAction != null && !carriedAction.isEmpty()) {
+                    intent.setAction(carriedAction);
+                }
+            }
+
+            // RC-62: OH launcher & `aa start` launch Android MAIN+LAUNCHER entries
+            // either with empty action/entities or with action.system.home +
+            // entity.system.home (written by apk_bundle_parser for CATEGORY_LAUNCHER,
+            // which mapOhEntityToAndroid maps to CATEGORY_HOME). On AOSP, launching a
+            // MAIN+LAUNCHER activity from the launcher always delivers ACTION_MAIN +
+            // CATEGORY_LAUNCHER (and not CATEGORY_HOME unless declared). Chromium
+            // browsers (e.g. Microsoft Edge ChromeTabbedActivity via com.microsoft.ruby.Main)
+            // check getIntent() for ACTION_MAIN + CATEGORY_LAUNCHER and finish() if absent.
+            boolean isAdapterCallerForMain = paramsObj != null
+                    && paramsObj.optBoolean(WANT_PARAM_ANDROID_ADAPTER_APP, false);
+            String actAfterMap = intent.getAction();
+            if (!isAdapterCallerForMain
+                    && (uri == null || uri.isEmpty())
+                    && (type == null || type.isEmpty())
+                    && (actAfterMap == null || actAfterMap.isEmpty()
+                        || Intent.ACTION_MAIN.equals(actAfterMap))) {
+                int lf = adapter.packagemanager.AndroidPackageResolver.queryActivityLauncherFlags(bundle, fqn);
+                if (lf == 0 && defaultClassName != null && !defaultClassName.equals(fqn)) {
+                    lf = adapter.packagemanager.AndroidPackageResolver.queryActivityLauncherFlags(
+                            bundle, defaultClassName);
+                }
+                boolean isMainLauncher =
+                        (lf & adapter.packagemanager.AndroidPackageResolver.LAUNCHER_FLAG_MAIN_LAUNCHER) != 0;
+                boolean isHome =
+                        (lf & adapter.packagemanager.AndroidPackageResolver.LAUNCHER_FLAG_HOME) != 0;
+                if (isMainLauncher) {
+                    if (actAfterMap == null || actAfterMap.isEmpty()) {
+                        intent.setAction(Intent.ACTION_MAIN);
+                    }
+                    if (!intent.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+                        intent.addCategory(Intent.CATEGORY_LAUNCHER);
+                    }
+                    if (!isHome && intent.hasCategory(Intent.CATEGORY_HOME)) {
+                        intent.removeCategory(Intent.CATEGORY_HOME);
+                    }
+                    if ((intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) == 0) {
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                                | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                    }
+                }
+            }
+
             if (paramsObj != null) {
                 // Extras as the app would see them on AOSP: only what the caller
                 // put in.  An adapter caller (Android startActivity) packs its
@@ -1235,6 +1287,8 @@ public class AppSchedulerBridge {
      */
     /** Want param carrying the caller's Android Intent flags (adapter callers only). */
     static final String WANT_PARAM_ANDROID_LAUNCH_FLAGS = "__android_launch_flags";
+    /** Want param carrying a custom Android Intent action with no OH equivalent (RC-57). */
+    static final String WANT_PARAM_ANDROID_ACTION = "__android_action";
     /** Want param marking an adapter-originated start (adapter callers only). */
     static final String WANT_PARAM_ANDROID_ADAPTER_APP = "__android_adapter_app";
     /** Want param holding an adapter caller's packed Intent extras. */

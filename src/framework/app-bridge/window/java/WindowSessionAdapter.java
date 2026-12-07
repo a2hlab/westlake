@@ -77,6 +77,9 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<Integer, WindowSessionRecord> mBySession =
             new java.util.concurrent.ConcurrentHashMap<>();
+    /** Per-window IWindowId tokens returned by getWindowId(IBinder) (RC-21). */
+    private final Map<IBinder, WindowIdImpl> mWindowIds =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     // Phase A-0 (2026-08-24, Input design ch8.5): SHADOW frame computation.
     // Runs AOSP's own android.view.WindowLayout.computeFrames (the code WMS and
@@ -322,6 +325,14 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
      */
     private final Map<IBinder, Integer> mTaskRootWindows =
             new java.util.concurrent.ConcurrentHashMap<>();
+
+    // RC-54: OH root sessions that have already received DrawingCompleted +
+    // RemoveStartingWindow.  When a trampoline root Activity (e.g. SplashActivity)
+    // starts an in-process Activity before drawing its own first frame, the first
+    // drawn extra task window triggers nativeNotifyDrawingCompleted(taskSessionId)
+    // once so SceneBoard's StartingWindow does not stay permanently over the task.
+    private final java.util.Set<Integer> mNotifiedDrawingSessions =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
 
     /**
      * Creates a new WindowSessionAdapter.
@@ -837,21 +848,35 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             if (existing > 0) {
                 AdapterLog.i(TAG, "addToDisplay: reusing existing OH main SceneSession id="
                         + existing + " (skipping CreateAndConnect)");
-                // A reused sessionId may carry bookkeeping left by the window that
-                // held it before (insets hold-back state, last viewVisibility, ...).
-                // Start clean, or the new window skips the insets hold-back and the
-                // hidden->visible surface edge.
+                adapter.core.OhTokenRegistry.setMainSessionId(attrs.token, -1);
                 // A reused sessionId must not inherit the previous window's state:
                 // a fresh record replaces whatever the old window left behind.
                 int[] reuseInfo = new int[] { existing, -1, layerStackId, width, height, 0 };
-                indexSession(new WindowSessionRecord(window.asBinder(), reuseInfo));
+                WindowSessionRecord reuseRec = new WindowSessionRecord(window.asBinder(), reuseInfo);
+                reuseRec.activityToken = attrs.token;
+                reuseRec.requestedVisibleTypes = requestedVisibleTypes;
+                if (adapter.activity.AdapterTaskManager.getInstance().taskOf(attrs.token) != null) {
+                    reuseRec.taskSessionId = existing;
+                    reuseRec.taskRootWindow = true;
+                    mTaskRootWindows.put(window.asBinder(), existing);
+                }
+                indexSession(reuseRec);
+                rememberAttrs(existing, attrs);
+                WindowCallbackBridge.rebindSessionWindow(existing, window.asBinder());
+                applySystemBarRequest(existing, windowType, requestedVisibleTypes, "add-reuse");
+                updateInputTruth(existing,
+                        android.view.WindowLayout.UNSPECIFIED_LENGTH,
+                        android.view.WindowLayout.UNSPECIFIED_LENGTH);
                 if (outInputChannel != null) {
                     InputChannel clientChannel = InputEventBridge.getInstance()
                             .createInputChannelPair(window.asBinder(), existing, windowName);
                     clientChannel.copyTo(outInputChannel);
                 }
                 if (insetsState != null) insetsState.set(buildBarInsetsState(existing, "add-reuse"));
-                if (outResult != null) outResult.frames.compatScale = 1.0f;
+                if (outResult != null) {
+                    outResult.frames.compatScale = 1.0f;
+                    outResult.frames.attachedFrame = new Rect(0, 0, width, height);
+                }
                 return buildAddDisplayFlags(attrs);  // ADD_FLAG_APP_VISIBLE | IN_TOUCH_MODE
             }
         }
@@ -962,6 +987,9 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
         {
             WindowSessionRecord newRec = mBySession.get(sessionInfo[0]);
             if (newRec != null) newRec.requestedVisibleTypes = requestedVisibleTypes;
+            if (newRec != null && isMainAppWindow(windowType) && attrs.token != null) {
+                newRec.activityToken = attrs.token;
+            }
             if (newRec != null && isAppSubSessionType(windowType)) newRec.parentSessionId = parentWindowId;
             // Android task root window (design 5.4): record the task binding.
             // Bookkeeping only while the task has not gone in-process.
@@ -1218,6 +1246,9 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
 
         InputEventBridge.getInstance().destroyInputChannel(windowBinder);
 
+        WindowIdImpl wid = mWindowIds.remove(windowBinder);
+        if (wid != null) wid.onRemoved();
+
         WindowSessionRecord rec = mByWindow.remove(windowBinder);
         if (rec == null) {
             AdapterLog.w(TAG, "remove: no session found for window");
@@ -1267,7 +1298,33 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             AdapterLog.i(TAG, "task root window removed, session kept: id=" + rec.sessionId);
             return;
         }
+        // RC-56: Activity relaunch (preserveWindow=false) removes the old
+        // DecorView before attaching the replacement Activity's DecorView with
+        // the SAME ActivityToken & OH AbilityRecord.  Keep the OH SceneSession
+        // connected so addToDisplayAsUser reuses it instead of calling
+        // ConnectInner on an already-connected session (wsErr=1005).
+        boolean isMainApp = rec.lastAttrs != null && isMainAppWindow(rec.lastAttrs.type);
+        if (isMainApp && rec.activityToken != null
+                && adapter.core.OhTokenRegistry.findOhToken(rec.activityToken) != null
+                && !adapter.core.OhTokenRegistry.isDestroying(rec.activityToken)) {
+            if (rec.taskRootWindow) mTaskRootWindows.remove(windowBinder);
+            mNotifiedDrawingSessions.remove(rec.sessionId);
+            mBySession.remove(rec.sessionId, rec);
+            disarmToastHideTimeout(rec);
+            nativeDestroyOHSurface(rec.sessionId);
+            SurfaceControl rsc = rec.surfaceControl;
+            if (rsc != null && rsc.isValid()) {
+                rsc.release();
+            }
+            adapter.core.OhTokenRegistry.setMainSessionId(rec.activityToken, rec.sessionId);
+            WindowCallbackBridge.rememberRebindOrigin(rec.sessionId, windowBinder);
+            AdapterLog.i(TAG, "RC-56: main window removed for non-destroying activity; "
+                    + "preserving OH session id=" + rec.sessionId + " for relaunch reuse");
+            return;
+        }
         if (rec.taskRootWindow) mTaskRootWindows.remove(windowBinder);
+        WindowCallbackBridge.clearRebindForSession(rec.sessionId);
+        mNotifiedDrawingSessions.remove(rec.sessionId);
         mBySession.remove(rec.sessionId, rec);
         disarmToastHideTimeout(rec);
         // Destroy order unchanged: surface first, then the OH session.  Neither
@@ -1510,6 +1567,44 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
         }
     }
 
+    /**
+     * RC-47: Terminate a SceneBoard main session allocated by OH AMS (present in
+     * OhSessionRegistry) for a root Activity that called finish() before adding
+     * any Android window (e.g. Theme.NoDisplay trampolines such as Play Games'
+     * GamesSignInActivity).  Calling AMS TerminateAbility alone leaves the
+     * SceneBoard launch placeholder session stuck foreground over the caller;
+     * connecting and immediately issuing ISession::TerminateSession lets
+     * SceneBoard dismiss the session cleanly and restore focus to the caller.
+     */
+    public static int terminateUnconnectedSession(long ohTokenAddr, String bundleName,
+            String abilityName, int resultCode) {
+        if (ohTokenAddr == 0L) return Integer.MIN_VALUE;
+        int pid = persistentIdForOhToken(ohTokenAddr);
+        if (pid <= 0) return Integer.MIN_VALUE;
+        String b = (bundleName != null && !bundleName.isEmpty()) ? bundleName : "android";
+        String a = (abilityName != null && !abilityName.isEmpty()) ? abilityName : "MainAbility";
+        try {
+            int[] info = nativeCreateSession(null, b, a, "entry", "HeadlessFinish",
+                    WindowManager.LayoutParams.TYPE_BASE_APPLICATION, 0, 1, 1,
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                    0, ohTokenAddr, -1);
+            if (info == null || info.length < 6 || info[0] <= 0) {
+                AdapterLog.w(TAG, "terminateUnconnectedSession: connect failed ohToken=0x"
+                        + Long.toHexString(ohTokenAddr) + " persistentId=" + pid);
+                return Integer.MIN_VALUE;
+            }
+            int sessionId = info[0];
+            int rc = nativeTerminateSession(sessionId, resultCode);
+            AdapterLog.i(TAG, "terminateUnconnectedSession: connected & terminated persistentId="
+                    + sessionId + " code=" + resultCode + " rc=" + rc);
+            return rc;
+        } catch (Throwable t) {
+            AdapterLog.e(TAG, "terminateUnconnectedSession failed for ohToken=0x"
+                    + Long.toHexString(ohTokenAddr), t);
+            return Integer.MIN_VALUE;
+        }
+    }
+
     public static int persistentIdForOhToken(long ohTokenAddr) {
         if (ohTokenAddr == 0L) return -1;
         try {
@@ -1528,6 +1623,7 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
         WindowSessionAdapter self = sInstance;
         if (self != null) {
             self.mTaskRootWindows.values().removeIf(v -> v.intValue() == sessionId);
+            self.mNotifiedDrawingSessions.remove(sessionId);
         }
         if (sessionId <= 0) return;
         nativeDestroySession(sessionId);
@@ -3156,9 +3252,19 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             // Flush RSUIDirector::SendMessages() to commit render instructions to RenderService
             nativeNotifySurfaceDrawingCompleted(sessionId);
             if (fdRec.taskSessionId > 0 && !fdRec.taskRootWindow) {
-                // Extra task window: the session's DrawingCompleted / starting
-                // window chain belongs to the root's first frame only (design 5.3).
+                // RC-54: Extra task window.  Normally the root window's first frame
+                // dismisses SceneBoard's starting window, but a trampoline root
+                // Activity (e.g. SplashActivity launching Login/Auth/Signup in
+                // onCreate) may never draw its own first frame.  Notify the root
+                // OH session once on the first drawn task window so the starting
+                // window is dismissed cleanly.
+                if (mNotifiedDrawingSessions.add(fdRec.taskSessionId)) {
+                    AdapterLog.i(TAG, "finishDrawing: extra task window " + sessionId
+                            + " dismissing starting window on root session=" + fdRec.taskSessionId);
+                    nativeNotifyDrawingCompleted(fdRec.taskSessionId);
+                }
             } else {
+                mNotifiedDrawingSessions.add(sessionId);
                 // Notify OH ISession that drawing is completed
                 nativeNotifyDrawingCompleted(sessionId);
             }
@@ -3715,13 +3821,54 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
         AdapterLog.deferred(TAG, "onRectangleOnScreenRequested - no OH accessibility bridge -> dropped");
     }
 
+    private static final class WindowIdImpl extends IWindowId.Stub {
+        private final java.util.concurrent.CopyOnWriteArrayList<android.view.IWindowFocusObserver> mObservers =
+                new java.util.concurrent.CopyOnWriteArrayList<>();
+        private volatile boolean mFocused = true;
+        private volatile boolean mRemoved = false;
+
+        @Override
+        public void registerFocusObserver(android.view.IWindowFocusObserver observer) {
+            if (observer == null || mRemoved) return;
+            IBinder target = observer.asBinder();
+            for (android.view.IWindowFocusObserver existing : mObservers) {
+                if (existing.asBinder() == target) return;
+            }
+            mObservers.add(observer);
+        }
+
+        @Override
+        public void unregisterFocusObserver(android.view.IWindowFocusObserver observer) {
+            if (observer == null) return;
+            IBinder target = observer.asBinder();
+            for (android.view.IWindowFocusObserver existing : mObservers) {
+                if (existing.asBinder() == target) {
+                    mObservers.remove(existing);
+                }
+            }
+        }
+
+        @Override
+        public boolean isFocused() {
+            return !mRemoved && mFocused;
+        }
+
+        void onRemoved() {
+            mRemoved = true;
+            mFocused = false;
+            mObservers.clear();
+        }
+    }
+
     /**
-     * [STUB] getWindowId - OH accessibility window ID
+     * [BRIDGED] getWindowId - stable per-window IWindowId token.
+     * View.getWindowId() wraps this binder; androidx.transition.WindowIdApi18.equals()
+     * relies on a non-null WindowId whose token equality matches window identity.
      */
     @Override
     public IWindowId getWindowId(IBinder window) throws RemoteException {
-        logStub("getWindowId", "OH accessibility window ID not mapped");
-        return null;
+        if (window == null) return null;
+        return mWindowIds.computeIfAbsent(window, k -> new WindowIdImpl());
     }
 
     /**

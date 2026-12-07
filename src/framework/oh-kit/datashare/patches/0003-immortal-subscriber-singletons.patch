@@ -1,0 +1,45 @@
+diff --git a/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/proxy_data_subscriber_manager.cpp b/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/proxy_data_subscriber_manager.cpp
+--- a/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/proxy_data_subscriber_manager.cpp
++++ b/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/proxy_data_subscriber_manager.cpp
+@@ -184,8 +184,9 @@
+ 
+ ProxyDataSubscriberManager &ProxyDataSubscriberManager::GetInstance()
+ {
+-    static ProxyDataSubscriberManager manager;
+-    return manager;
++    // RC-30: immortal singleton prevents __cxa_finalize reverse-DSO mutex use-after-destroy.
++    static ProxyDataSubscriberManager *manager = new ProxyDataSubscriberManager();
++    return *manager;
+ }
+ 
+ ProxyDataSubscriberManager::ProxyDataSubscriberManager()
+diff --git a/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/published_data_subscriber_manager.cpp b/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/published_data_subscriber_manager.cpp
+--- a/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/published_data_subscriber_manager.cpp
++++ b/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/published_data_subscriber_manager.cpp
+@@ -297,8 +297,9 @@
+ 
+ PublishedDataSubscriberManager &PublishedDataSubscriberManager::GetInstance()
+ {
+-    static PublishedDataSubscriberManager manager;
+-    return manager;
++    // RC-30: immortal singleton prevents __cxa_finalize reverse-DSO mutex use-after-destroy.
++    static PublishedDataSubscriberManager *manager = new PublishedDataSubscriberManager();
++    return *manager;
+ }
+ 
+ PublishedDataSubscriberManager::PublishedDataSubscriberManager()
+diff --git a/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/rdb_subscriber_manager.cpp b/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/rdb_subscriber_manager.cpp
+--- a/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/rdb_subscriber_manager.cpp
++++ b/foundation/distributeddatamgr/data_share/frameworks/native/proxy/src/rdb_subscriber_manager.cpp
+@@ -27,8 +27,9 @@
+ 
+ RdbSubscriberManager &RdbSubscriberManager::GetInstance()
+ {
+-    static RdbSubscriberManager manager;
+-    return manager;
++    // RC-30: immortal singleton prevents __cxa_finalize reverse-DSO mutex use-after-destroy.
++    static RdbSubscriberManager *manager = new RdbSubscriberManager();
++    return *manager;
+ }
+ 
+ RdbSubscriberManager::RdbSubscriberManager()

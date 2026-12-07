@@ -366,6 +366,23 @@ public class IntentWantConverter {
                 AdapterLog.w(TAG, "APPLICATION_DETAILS_SETTINGS without package: uri "
                         + data + " -> Settings app list");
             }
+        } else if (Intent.ACTION_VIEW.equals(a) && intent.getPackage() == null) {
+            // OH stock browser (ohos.samples.browser1/MainAbility) declares only
+            // action.system.home in its skills, so implicit ohos.want.action.viewData
+            // queries miss it and throw ActivityNotFoundException on web links (RC-25).
+            Uri data = intent.getData();
+            String scheme = data != null ? data.getScheme() : null;
+            if (scheme != null && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))) {
+                params.bundleName = "ohos.samples.browser1";
+                params.abilityName = "MainAbility";
+                params.action = null;
+                params.uri = data.toString();
+            }
+        } else if (Intent.ACTION_OPEN_DOCUMENT.equals(a) || Intent.ACTION_CREATE_DOCUMENT.equals(a)) {
+            // OH system FilePicker (com.ohos.filepicker/MainAbility) declares
+            // ohos.want.action.OPEN_FILE and ohos.want.action.CREATE_FILE.
+            params.bundleName = "com.ohos.filepicker";
+            params.abilityName = "MainAbility";
         }
     }
 

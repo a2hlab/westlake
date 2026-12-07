@@ -159,6 +159,9 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
             logBridged("startActivity", "REQUEST_PERMISSIONS -> OH user-grant dialog");
             return PermissionRequestBridge.request(resultTo, resultWho, requestCode, intent);
         }
+        int special = tryHandleSystemDialogIntent(callingPackage, intent, resolvedType,
+                resultTo, resultWho, requestCode, options);
+        if (special != InProcessActivityStarter.NOT_HANDLED) return special;
         int inProc = tryStartInProcess(callingPackage, intent, resolvedType, resultTo,
                 resultWho, requestCode, options);
         if (inProc != InProcessActivityStarter.NOT_HANDLED) return inProc;
@@ -200,6 +203,105 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
     private static boolean isRequestPermissions(Intent intent) {
         return intent != null && android.content.pm.PackageManager.ACTION_REQUEST_PERMISSIONS
                 .equals(intent.getAction());
+    }
+
+    /**
+     * Handles framework system-dialog intents that have no standalone Android
+     * system APK on OpenHarmony:
+     *   1. Intent.ACTION_CHOOSER — unwraps EXTRA_INTENT; if matching targets
+     *      exist launches/shows chooser, otherwise displays Android's standard
+     *      empty-chooser dialog ("No apps can perform this action.") instead
+     *      of throwing ActivityNotFoundException.
+     *   2. com.android.vpndialogs/.ConfirmDialog (returned by VpnService.prepare)
+     *      — returns START_SUCCESS and delivers RESULT_CANCELED when no Android
+     *      VPN consent dialog APK is installed.
+     */
+    private int tryHandleSystemDialogIntent(String callingPackage, Intent intent,
+            String resolvedType, IBinder resultTo, String resultWho, int requestCode,
+            Bundle options) {
+        if (intent == null) return InProcessActivityStarter.NOT_HANDLED;
+        final String action = intent.getAction();
+        if (Intent.ACTION_CHOOSER.equals(action)) {
+            Intent target = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            CharSequence titleCs = intent.getCharSequenceExtra(Intent.EXTRA_TITLE);
+            final String title = (titleCs != null && titleCs.length() > 0)
+                    ? titleCs.toString() : "Open with";
+            if (target != null) {
+                try {
+                    android.content.pm.IPackageManager pm =
+                            android.app.ActivityThread.getPackageManager();
+                    if (pm != null) {
+                        android.content.pm.ParceledListSlice<android.content.pm.ResolveInfo> slice =
+                                pm.queryIntentActivities(target, target.getType(), 0L, 0);
+                        List<android.content.pm.ResolveInfo> matches =
+                                (slice != null) ? slice.getList() : null;
+                        if (matches != null && !matches.isEmpty()) {
+                            android.content.pm.ResolveInfo first = matches.get(0);
+                            if (first.activityInfo != null) {
+                                Intent launch = new Intent(target);
+                                launch.setClassName(first.activityInfo.packageName,
+                                        first.activityInfo.name);
+                                int inProc = tryStartInProcess(callingPackage, launch,
+                                        launch.getType(), resultTo, resultWho, requestCode,
+                                        options);
+                                if (inProc != InProcessActivityStarter.NOT_HANDLED) return inProc;
+                                return startViaOh("chooser", launch, resultTo);
+                            }
+                        }
+                    }
+                } catch (Throwable t) {
+                    AdapterLog.w(TAG, "ACTION_CHOOSER query failed: " + t);
+                }
+            }
+            logBridged("startActivity", "ACTION_CHOOSER (0 targets) -> empty chooser dialog");
+            final IBinder callerToken = resultTo;
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                try {
+                    android.app.Activity host = null;
+                    android.app.ActivityThread at = android.app.ActivityThread.currentActivityThread();
+                    if (at != null && callerToken != null) {
+                        host = at.getActivity(callerToken);
+                    }
+                    if (host == null && at != null) {
+                        IBinder fg = LifecycleAdapter.getForegroundToken();
+                        if (fg != null) host = at.getActivity(fg);
+                    }
+                    if (host != null && !host.isFinishing() && !host.isDestroyed()) {
+                        new android.app.AlertDialog.Builder(host)
+                                .setTitle(title)
+                                .setMessage("No apps can perform this action.")
+                                .setPositiveButton(android.R.string.ok, null)
+                                .show();
+                    }
+                } catch (Throwable t) {
+                    AdapterLog.w(TAG, "ACTION_CHOOSER empty dialog failed: " + t);
+                }
+            });
+            return ActivityManager.START_SUCCESS;
+        }
+        ComponentName cn = intent.getComponent();
+        if (cn != null && "com.android.vpndialogs".equals(cn.getPackageName())) {
+            logBridged("startActivity", "com.android.vpndialogs -> truthful RESULT_CANCELED");
+            if (resultTo != null && requestCode >= 0) {
+                final IBinder tok = resultTo;
+                final String who = resultWho;
+                final int req = requestCode;
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    try {
+                        android.app.ActivityThread at =
+                                android.app.ActivityThread.currentActivityThread();
+                        if (at != null) {
+                            at.sendActivityResult(tok, who, req,
+                                    android.app.Activity.RESULT_CANCELED, null);
+                        }
+                    } catch (Throwable t) {
+                        AdapterLog.d(TAG, "vpndialogs result delivery skipped: " + t);
+                    }
+                });
+            }
+            return ActivityManager.START_SUCCESS;
+        }
+        return InProcessActivityStarter.NOT_HANDLED;
     }
 
     /**
@@ -273,6 +375,9 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
             logBridged("startActivityAsUser", "REQUEST_PERMISSIONS -> OH user-grant dialog");
             return PermissionRequestBridge.request(resultTo, resultWho, requestCode, intent);
         }
+        int special = tryHandleSystemDialogIntent(callingPackage, intent, resolvedType,
+                resultTo, resultWho, requestCode, options);
+        if (special != InProcessActivityStarter.NOT_HANDLED) return special;
         int inProc = tryStartInProcess(callingPackage, intent, resolvedType, resultTo,
                 resultWho, requestCode, options);
         if (inProc != InProcessActivityStarter.NOT_HANDLED) return inProc;
@@ -1221,6 +1326,34 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
         IntentWantConverter.WantParams want = IntentWantConverter.intentToWant(intent);
         boolean explicit = want.bundleName != null && !want.bundleName.isEmpty();
         if (!explicit && (want.action == null || want.action.isEmpty())) {
+            // RC-57: Implicit Android Intents whose custom action has no OH Want
+            // action equivalent can still resolve against installed Android APKs
+            // via PackageManagerAdapter (real PackageParser intent-filter matching).
+            // Promote a match to its explicit (bundleName, abilityName) target and
+            // preserve the original Android action via __android_action; OH AMS
+            // still enforces ability visibility / export boundaries on StartAbility.
+            try {
+                android.content.pm.IPackageManager pm =
+                        android.app.ActivityThread.getPackageManager();
+                android.content.pm.ResolveInfo ri = pm != null
+                        ? pm.resolveIntent(intent, intent.getType(), 0, 0) : null;
+                if (ri != null && ri.activityInfo != null
+                        && ri.activityInfo.packageName != null
+                        && !ri.activityInfo.packageName.isEmpty()
+                        && ri.activityInfo.name != null
+                        && !ri.activityInfo.name.isEmpty()) {
+                    want.bundleName = ri.activityInfo.packageName;
+                    want.abilityName = ri.activityInfo.name;
+                    explicit = true;
+                    AdapterLog.i(TAG, "bridgeStartAbility [RC-57]: resolved implicit action="
+                            + intent.getAction() + " -> " + want.bundleName
+                            + "/" + want.abilityName);
+                }
+            } catch (Throwable t) {
+                AdapterLog.w(TAG, "bridgeStartAbility [RC-57]: resolveIntent threw: " + t);
+            }
+        }
+        if (!explicit && (want.action == null || want.action.isEmpty())) {
             // No component and no OH action to match on: nothing on OH can
             // resolve this.  Report it the way Android does (the App's
             // ActivityNotFoundException path) instead of sending a Want that
@@ -1228,6 +1361,18 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
             AdapterLog.w(TAG, "bridgeStartAbility: implicit Intent " + intent.getAction()
                     + " has no OH target -> START_INTENT_NOT_RESOLVED");
             return ActivityManager.START_INTENT_NOT_RESOLVED;
+        }
+        if (explicit && (want.action == null || want.action.isEmpty())) {
+            String origAction = intent.getAction();
+            if (origAction != null && !origAction.isEmpty()) {
+                String[] orig = want.ohParams;
+                int n = orig != null ? orig.length : 0;
+                String[] merged = new String[n + 2];
+                if (n > 0) System.arraycopy(orig, 0, merged, 0, n);
+                merged[n] = AppSchedulerBridge.WANT_PARAM_ANDROID_ACTION;
+                merged[n + 1] = origAction;
+                want.ohParams = merged;
+            }
         }
         long callerOhTokenAddr = 0L;
         if (resultTo != null) {

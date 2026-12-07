@@ -106,6 +106,37 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
 
     private static native int nativeAbilityTransitionDone(long ohTokenAddr, int ohState);
 
+    // RC-05: Track per-token FOREGROUND acknowledgement for the current OH foreground
+    // transition cycle so an off-main-thread watchdog can satisfy OH AMS's 5s
+    // LIFECYCLE_TIMEOUT (2.5s LIFECYCLE_HALF_TIMEOUT) on heavy cold-start Android apps
+    // whose Application.onCreate()/Activity.onCreate() legitimately runs >2.5s on main,
+    // without sending duplicate AbilityTransitionDone(FOREGROUND) IPCs once onDraw runs.
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Boolean> sFgAckedCycle =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void clearOhFgAck(long ohTokenAddr) {
+        if (ohTokenAddr != 0L) {
+            sFgAckedCycle.remove(ohTokenAddr);
+        }
+    }
+
+    static boolean tryClaimOhFgAck(long ohTokenAddr) {
+        return ohTokenAddr != 0L && sFgAckedCycle.putIfAbsent(ohTokenAddr, Boolean.TRUE) == null;
+    }
+
+    static void ackOhForegroundFromWatchdog(long ohTokenAddr) {
+        if (ohTokenAddr == 0L) return;
+        if (adapter.core.OhTokenRegistry.isLaunchFailed(ohTokenAddr)) return;
+        if (!tryClaimOhFgAck(ohTokenAddr)) return;
+        try {
+            int rc = nativeAbilityTransitionDone(ohTokenAddr, OH_STATE_FOREGROUND);
+            AdapterLog.i(TAG, "[RC-05] watchdog OH AbilityTransitionDone(token=0x"
+                    + Long.toHexString(ohTokenAddr) + ", state=FOREGROUND=9) rc=" + rc);
+        } catch (Throwable t) {
+            AdapterLog.e(TAG, "[RC-05] watchdog foreground ack failed", t);
+        }
+    }
+
     // G2.14ah reportOnCreateDone(...) REMOVED 2026-05-09 (R-fix root cause).
     // See AppSchedulerBridge.nativeOnScheduleLaunchAbility for full rationale.
     // Short version: it crashed main thread (SIGSEGV at 0x86c in sptr ctor),
@@ -187,6 +218,15 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
     static int ohTransitionDoneForTask(long rootOhTokenAddr, int ohState) {
         if (rootOhTokenAddr == 0L) return -1;
         try {
+            if (ohState == OH_STATE_FOREGROUND) {
+                if (!tryClaimOhFgAck(rootOhTokenAddr)) {
+                    AdapterLog.i(TAG, "ohTransitionDoneForTask: FOREGROUND already acked for token=0x"
+                            + Long.toHexString(rootOhTokenAddr));
+                    return 0;
+                }
+            } else if (ohState == OH_STATE_BACKGROUND || ohState == OH_STATE_INITIAL) {
+                clearOhFgAck(rootOhTokenAddr);
+            }
             return nativeAbilityTransitionDone(rootOhTokenAddr, ohState);
         } catch (Throwable t) {
             AdapterLog.e(TAG, "ohTransitionDoneForTask(state=" + ohState + ") failed", t);
@@ -237,6 +277,15 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
         try {
             Long ohAddr = adapter.core.OhTokenRegistry.findOhToken(token);
             if (ohAddr != null && ohAddr != 0L) {
+                if (ohState == OH_STATE_FOREGROUND) {
+                    if (!tryClaimOhFgAck(ohAddr)) {
+                        AdapterLog.i(TAG, tag + ": OH FOREGROUND already acked for token=0x"
+                                + Long.toHexString(ohAddr));
+                        return;
+                    }
+                } else if (ohState == OH_STATE_BACKGROUND || ohState == OH_STATE_INITIAL) {
+                    clearOhFgAck(ohAddr);
+                }
                 int rc = nativeAbilityTransitionDone(ohAddr, ohState);
                 AdapterLog.i(TAG, tag + ": OH AbilityTransitionDone(token=0x"
                         + Long.toHexString(ohAddr) + ", state=" + ohState + ") rc=" + rc);

@@ -82,6 +82,31 @@ public final class OhTokenRegistry {
 
     private OhTokenRegistry() {}
 
+    /**
+     * Activity token implementing {@link IBinder} without extending
+     * {@link Binder}. AOSP {@code ActivityThread.scheduleRelaunchActivityIfPossible}
+     * short-circuits with {@code if (r.token instanceof Binder) return;} assuming
+     * real Activity tokens arrive as {@code BinderProxy}; using a non-Binder
+     * {@link IBinder} lets {@link android.app.Activity#recreate()} execute
+     * {@code handleRelaunchActivityLocally} normally (RC-08a).
+     */
+    private static final class ActivityToken implements IBinder {
+        private static final String DESCRIPTOR = "adapter.core.ActivityToken";
+        @Override public String getInterfaceDescriptor() { return DESCRIPTOR; }
+        @Override public boolean pingBinder() { return true; }
+        @Override public boolean isBinderAlive() { return true; }
+        @Override public android.os.IInterface queryLocalInterface(String descriptor) { return null; }
+        @Override public void dump(java.io.FileDescriptor fd, String[] args) {}
+        @Override public void dumpAsync(java.io.FileDescriptor fd, String[] args) {}
+        @Override public boolean transact(int code, android.os.Parcel data,
+                android.os.Parcel reply, int flags) { return false; }
+        @Override public void linkToDeath(DeathRecipient recipient, int flags) {}
+        @Override public boolean unlinkToDeath(DeathRecipient recipient, int flags) { return true; }
+        @Override public void shellCommand(java.io.FileDescriptor in, java.io.FileDescriptor out,
+                java.io.FileDescriptor err, String[] args, android.os.ShellCallback shellCallback,
+                android.os.ResultReceiver resultReceiver) {}
+    }
+
     // ==================== record lookup / creation ====================
 
     /**
@@ -98,12 +123,12 @@ public final class OhTokenRegistry {
         // cannot publish a replacement for a cleaned failed launch (T112).
         synchronized (sCreateLock) {
             if (sCleanedFailedLaunches.contains(ohTokenAddr)) {
-                ActivitySessionRecord detached = new ActivitySessionRecord(ohTokenAddr, new Binder(), -1);
+                ActivitySessionRecord detached = new ActivitySessionRecord(ohTokenAddr, new ActivityToken(), -1);
                 detached.removed = true;     // never published; work queued on it never runs
                 return detached;
             }
             ActivitySessionRecord created = sByOhToken.computeIfAbsent(ohTokenAddr,
-                    k -> new ActivitySessionRecord(k.longValue(), new Binder(), -1));
+                    k -> new ActivitySessionRecord(k.longValue(), new ActivityToken(), -1));
             // Publish the secondary index for whichever record actually won the race.
             sByAndroidToken.put(created.androidToken, created);
             return created;
@@ -131,7 +156,7 @@ public final class OhTokenRegistry {
         }
         // No OH token: mint a session reachable by Android token only.
         // findOhToken() must keep returning null for it.
-        ActivitySessionRecord r = new ActivitySessionRecord(0L, new Binder(), abilityRecordId);
+        ActivitySessionRecord r = new ActivitySessionRecord(0L, new ActivityToken(), abilityRecordId);
         sByAndroidToken.put(r.androidToken, r);
         return r.androidToken;
     }
@@ -313,6 +338,22 @@ public final class OhTokenRegistry {
         ActivitySessionRecord r = sByOhToken.get(ohTokenAddr);
         if (r != null) {
             r.mainSessionId = persistentId;
+        }
+    }
+
+    /**
+     * RC-56: Store or clear (persistentId <= 0) a preserved main SceneSession id
+     * keyed by the Activity's Android token, so ActivityRelaunchItem
+     * (preserveWindow=false) reuses the live OH session instead of calling
+     * ConnectInner on an already-connected session (wsErr=1005).
+     */
+    public static void setMainSessionId(IBinder androidBinder, int persistentId) {
+        if (androidBinder == null) {
+            return;
+        }
+        ActivitySessionRecord r = sByAndroidToken.get(androidBinder);
+        if (r != null) {
+            r.mainSessionId = persistentId > 0 ? persistentId : -1;
         }
     }
 

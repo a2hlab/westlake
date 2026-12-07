@@ -656,6 +656,7 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         AdapterLog.i(TAG, "onPackageChanged " + action + " " + bundleName);
         try {
             AndroidPackageResolver.invalidate(bundleName);
+            AndroidPackageResolver.invalidateAuxiliary(bundleName);
         } catch (Throwable t) {
             AdapterLog.w(TAG, "onPackageChanged(" + bundleName + "): " + t);
         }
@@ -1002,27 +1003,38 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
             view.requireSnapshotCurrent();return new android.content.pm.PackageInfoList(result);
         }
         logBridged("getInstalledPackages", "flags=" + flags);
+        boolean systemOnly = (flags & android.content.pm.PackageManager.MATCH_SYSTEM_ONLY) != 0;
+        java.util.LinkedHashMap<String, PackageInfo> byPkg = new java.util.LinkedHashMap<>();
         String json = nativeGetAllBundleInfos((int) flags);
-        List<PackageInfo> result = new ArrayList<>();
-        if (json == null || json.isEmpty()) {
-            return new android.content.pm.PackageInfoList(result);
-        }
-
-        try {
-            org.json.JSONArray array = new org.json.JSONArray(json);
-            for (int i = 0; i < array.length(); i++) {
-                String bundleJson = array.getString(i);
-                String name = new org.json.JSONObject(bundleJson).optString("name", "");
-                PackageInfo pi = AndroidPackageResolver.canResolve(name)
-                        ? AndroidPackageResolver.getPackageInfo(name, (int) flags)
-                        : PackageInfoBuilder.fromBundleInfo(bundleJson);
-                if (pi != null) result.add(withGmsSharedUser(pi));
+        if (json != null && !json.isEmpty()) {
+            try {
+                org.json.JSONArray array = new org.json.JSONArray(json);
+                for (int i = 0; i < array.length(); i++) {
+                    String bundleJson = array.getString(i);
+                    String name = new org.json.JSONObject(bundleJson).optString("name", "");
+                    if (name.isEmpty()) continue;
+                    PackageInfo pi = AndroidPackageResolver.canResolve(name)
+                            ? AndroidPackageResolver.getPackageInfo(name, (int) flags)
+                            : PackageInfoBuilder.fromBundleInfo(bundleJson);
+                    if (pi != null && (!systemOnly || (pi.applicationInfo != null
+                            && (pi.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0))) {
+                        byPkg.put(name, withGmsSharedUser(pi));
+                    }
+                }
+            } catch (org.json.JSONException e) {
+                AdapterLog.e(TAG, "getInstalledPackages: JSON parse error", e);
             }
-        } catch (org.json.JSONException e) {
-            AdapterLog.e(TAG, "getInstalledPackages: JSON parse error", e);
+        }
+        for (String name : AndroidPackageResolver.visibleInstalledPackageNames()) {
+            if (byPkg.containsKey(name)) continue;
+            PackageInfo pi = AndroidPackageResolver.getPackageInfo(name, (int) flags);
+            if (pi != null && (!systemOnly || (pi.applicationInfo != null
+                    && (pi.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0))) {
+                byPkg.put(name, withGmsSharedUser(pi));
+            }
         }
 
-        return new android.content.pm.PackageInfoList(result);
+        return new android.content.pm.PackageInfoList(new ArrayList<>(byPkg.values()));
     }
 
     // ========================================================================
@@ -1241,14 +1253,59 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
             logBridged("checkPermission", permName + " for " + pkgName + " -> GRANTED (requested normal permission)");
             return android.content.pm.PackageManager.PERMISSION_GRANTED;
         }
-        logBridged("checkPermission", permName + " for " + pkgName);
-        // GRANTED only when every OH permission the Android one needs is granted
-        // (e.g. legacy READ_EXTERNAL_STORAGE = READ_IMAGEVIDEO + READ_AUDIO).
-        for (String ohPermission : PermissionMapper.mapToOHAll(permName)) {
-            int r = nativeCheckPermission(pkgName, ohPermission);
-            if (r != android.content.pm.PackageManager.PERMISSION_GRANTED) return r;
+        if (permName == null) {
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
         }
-        return android.content.pm.PackageManager.PERMISSION_GRANTED;
+        logBridged("checkPermission", permName + " for " + pkgName);
+        String[] ohPerms = PermissionMapper.mapToOHAll(permName);
+        if (ohPerms == null || ohPerms.length == 0) {
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+        // RC-06b: OHBundleMgrClient::checkPermission (nativeCheckPermission) hardcodes
+        // return 0 after OH V7 removed IBundleMgr::VerifyPermission. Returning GRANTED
+        // for ungranted dangerous permissions contradicts ActivityManagerAdapter.checkPermission
+        // (AccessTokenKit::VerifyAccessToken -> DENIED) and causes AOSP 17
+        // Activity.requestPermissions (permission_request_short_circuit_enabled) to skip
+        // PermissionRequestBridge and loop onRequestPermissionsResult() at 100% CPU.
+        String ownPkg = android.app.ActivityThread.currentPackageName();
+        int uid;
+        if (pkgName.equals(ownPkg)) {
+            uid = android.os.Process.myUid();
+        } else {
+            uid = nativeGetUidByBundleName(pkgName);
+            if (uid < 0) {
+                android.content.pm.ApplicationInfo ai = AndroidPackageResolver.getApplicationInfo(pkgName, 0);
+                if (ai != null && ai.uid >= 0) uid = ai.uid;
+            }
+        }
+        if (uid < 0) {
+            logBridged("checkPermission", permName + " for unknown package " + pkgName + " -> DENIED");
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+        // GRANTED only when every OH permission the Android one needs is granted by
+        // OH AccessTokenKit (matching ActivityManagerAdapter.checkPermission).
+        try {
+            for (String ohPermission : ohPerms) {
+                int r = adapter.appops.AppOpsManagerAdapter.verifyOhPermission(uid, pkgName, ohPermission);
+                if (r == 0) continue;           // OH PERMISSION_GRANTED
+                if (r == -1) {                  // OH PERMISSION_DENIED
+                    logBridged("checkPermission", permName + " for " + pkgName
+                            + " (" + ohPermission + ") -> DENIED");
+                    return android.content.pm.PackageManager.PERMISSION_DENIED;
+                }
+                logPartial("checkPermission", permName + " for " + pkgName
+                        + " (" + ohPermission + ") -> treated GRANTED (token unknown, r=" + r + ")");
+            }
+            return android.content.pm.PackageManager.PERMISSION_GRANTED;
+        } catch (Throwable t) {
+            logPartial("checkPermission", permName + " for " + pkgName
+                    + " -> fallback (accesstoken unavailable: " + t + ")");
+            for (String ohPermission : ohPerms) {
+                int r = nativeCheckPermission(pkgName, ohPermission);
+                if (r != android.content.pm.PackageManager.PERMISSION_GRANTED) return r;
+            }
+            return android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
     }
 
     /** checkPermission: a failure of the normal-permission policy has been logged once. */
@@ -1570,6 +1627,7 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         if (AndroidPackageResolver.canResolve(pkg)) {
             android.content.pm.ServiceInfo si = AndroidPackageResolver.getServiceInfo(arg0, (int) arg1);
             if (si != null) {
+                AndroidPackageResolver.applyNativeServiceFlag(si);
                 logBridged("getServiceInfo", arg0.flattenToShortString());
                 return si;
             }
@@ -1844,9 +1902,30 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
 
 
     @Override
-    public android.content.pm.ParceledListSlice queryIntentActivityOptions(android.content.ComponentName arg0, android.content.Intent[] arg1, java.lang.String[] arg2, android.content.Intent arg3, java.lang.String arg4, long arg5, int arg6) throws android.os.RemoteException {
-        logStub("queryIntentActivityOptions", "");
-        return null;
+    public android.content.pm.ParceledListSlice queryIntentActivityOptions(
+            android.content.ComponentName caller, android.content.Intent[] specifics,
+            java.lang.String[] specificTypes, android.content.Intent intent,
+            java.lang.String resolvedType, long flags, int userId) throws android.os.RemoteException {
+        List<ResolveInfo> out = new ArrayList<>();
+        if (specifics != null) {
+            for (int i = 0; i < specifics.length; i++) {
+                Intent s = specifics[i];
+                if (s == null) continue;
+                String st = (specificTypes != null && i < specificTypes.length) ? specificTypes[i] : null;
+                ParceledListSlice<ResolveInfo> sub = queryIntentActivities(s, st, flags, userId);
+                if (sub != null && sub.getList() != null) {
+                    out.addAll(sub.getList());
+                }
+            }
+        }
+        if (intent != null) {
+            ParceledListSlice<ResolveInfo> main = queryIntentActivities(intent, resolvedType, flags, userId);
+            if (main != null && main.getList() != null) {
+                out.addAll(main.getList());
+            }
+        }
+        AdapterLog.d(TAG, "[BRIDGED] queryIntentActivityOptions -> " + out.size());
+        return new ParceledListSlice<>(out);
     }
 
 
@@ -1887,6 +1966,11 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         List<ResolveInfo> parsed = AndroidPackageResolver.queryServices(arg0, arg1, arg2);
         if (parsed != null
                 && (!parsed.isEmpty() || AndroidPackageResolver.targetsResolvable(arg0))) {
+            for (ResolveInfo ri : parsed) {
+                if (ri != null && ri.serviceInfo != null) {
+                    AndroidPackageResolver.applyNativeServiceFlag(ri.serviceInfo);
+                }
+            }
             AdapterLog.d(TAG, "[BRIDGED-manifest] queryIntentServices -> " + parsed.size());
             return new ParceledListSlice<>(parsed);
         }
@@ -1946,9 +2030,33 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
 
 
     @Override
-    public android.content.pm.ParceledListSlice getPackagesHoldingPermissions(java.lang.String[] arg0, long arg1, int arg2) throws android.os.RemoteException {
-        logStub("getPackagesHoldingPermissions", "");
-        return null;
+    public android.content.pm.ParceledListSlice getPackagesHoldingPermissions(
+            java.lang.String[] permissions, long flags, int userId) throws android.os.RemoteException {
+        if (!sUsers.admitPackageQuery(flags, userId, "get packages holding permissions")) {
+            return new android.content.pm.ParceledListSlice<>(new ArrayList<>());
+        }
+        logBridged("getPackagesHoldingPermissions",
+                "perms=" + (permissions == null ? 0 : permissions.length) + " flags=" + flags);
+        List<PackageInfo> out = new ArrayList<>();
+        if (permissions == null || permissions.length == 0) {
+            return new android.content.pm.ParceledListSlice<>(out);
+        }
+        android.content.pm.PackageInfoList all = getInstalledPackages(flags, userId);
+        if (all != null && all.getList() != null) {
+            for (PackageInfo pi : all.getList()) {
+                if (pi == null || pi.packageName == null) continue;
+                boolean holdsAll = true;
+                for (String perm : permissions) {
+                    if (perm == null || checkPermission(perm, pi.packageName, userId)
+                            != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        holdsAll = false;
+                        break;
+                    }
+                }
+                if (holdsAll) out.add(pi);
+            }
+        }
+        return new android.content.pm.ParceledListSlice<>(out);
     }
 
 
@@ -2049,41 +2157,68 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
             java.lang.String processName, int uid, long flags, java.lang.String metaDataKey)
             throws android.os.RemoteException {
         logBridged("queryContentProviders",
-                "process=" + processName + " uid=" + uid + " flags=" + flags);
+                "process=" + processName + " uid=" + uid + " flags=" + flags
+                        + " meta=" + metaDataKey);
         java.util.List<android.content.pm.ProviderInfo> result = new java.util.ArrayList<>();
         try {
-            // Resolve packageName from UID. The caller may pass uid or processName;
-            // we walk all installed packages and pick by uid match.
-            String packageName = null;
-            String allBundlesJson = nativeGetAllBundleInfos(0);
-            if (allBundlesJson != null && !allBundlesJson.isEmpty()) {
-                org.json.JSONArray arr = new org.json.JSONArray(allBundlesJson);
-                for (int i = 0; i < arr.length(); i++) {
-                    String bundleJson = arr.getString(i);
-                    org.json.JSONObject obj = new org.json.JSONObject(bundleJson);
-                    int bundleUid = obj.optInt("uid", -1);
-                    String name = obj.optString("name", "");
-                    if (bundleUid == uid && !name.isEmpty()) {
-                        packageName = name;
-                        break;
+            int queryFlags = (int) flags;
+            if (metaDataKey != null && !metaDataKey.isEmpty()) {
+                queryFlags |= android.content.pm.PackageManager.GET_META_DATA;
+            }
+            java.util.LinkedHashSet<String> candidatePkgs = new java.util.LinkedHashSet<>();
+            boolean allProcesses = (processName == null || processName.isEmpty());
+            if (allProcesses) {
+                candidatePkgs.addAll(AndroidPackageResolver.visibleInstalledPackageNames());
+            } else {
+                String[] uidPkgs = getPackagesForUid(uid);
+                if (uidPkgs != null) {
+                    for (String p : uidPkgs) {
+                        if (p != null && !p.isEmpty()) candidatePkgs.add(p);
+                    }
+                }
+                if (uid == android.os.Process.myUid()) {
+                    String self = android.app.ActivityThread.currentPackageName();
+                    if (self != null && !self.isEmpty()) candidatePkgs.add(self);
+                }
+                if (candidatePkgs.isEmpty()) {
+                    String baseName = processName.contains(":")
+                            ? processName.substring(0, processName.indexOf(':')) : processName;
+                    if (AndroidPackageResolver.canResolve(baseName)) {
+                        ApplicationInfo ai = AndroidPackageResolver.getApplicationInfo(baseName, 0);
+                        if (ai != null && (uid <= 0 || ai.uid == uid)) {
+                            candidatePkgs.add(baseName);
+                        }
+                    }
+                }
+                if (candidatePkgs.isEmpty()) {
+                    String allBundlesJson = nativeGetAllBundleInfos(0);
+                    if (allBundlesJson != null && !allBundlesJson.isEmpty()) {
+                        org.json.JSONArray arr = new org.json.JSONArray(allBundlesJson);
+                        for (int i = 0; i < arr.length(); i++) {
+                            org.json.JSONObject obj = new org.json.JSONObject(arr.getString(i));
+                            if (obj.optInt("uid", -1) == uid) {
+                                String name = obj.optString("name", "");
+                                if (!name.isEmpty()) candidatePkgs.add(name);
+                            }
+                        }
                     }
                 }
             }
-            if (packageName == null) {
-                AdapterLog.d(TAG, "queryContentProviders: no package found for uid=" + uid);
-                return new android.content.pm.ParceledListSlice<>(result);
-            }
-            // NC-P1: host package via real AOSP PackageParser; else BMS+manifest.
-            List<android.content.pm.ProviderInfo> rp = AndroidPackageResolver.canResolve(packageName)
-                    ? AndroidPackageResolver.getProvidersForPackage(packageName, (int) flags) : null;
-            if (rp != null) {
+            for (String pkg : candidatePkgs) {
+                if (!AndroidPackageResolver.canResolve(pkg)) continue;
+                List<android.content.pm.ProviderInfo> rp = AndroidPackageResolver.getProvidersForProcess(
+                        pkg, allProcesses ? null : processName, queryFlags);
+                if (rp == null) continue;
                 for (android.content.pm.ProviderInfo pi : rp) {
-                    if (processName == null || processName.isEmpty()
-                            || processName.equals(pi.processName)) {
-                        result.add(pi);
+                    if (metaDataKey != null && !metaDataKey.isEmpty()) {
+                        if (pi.metaData == null || !pi.metaData.containsKey(metaDataKey)) {
+                            continue;
+                        }
                     }
+                    result.add(pi);
                 }
             }
+            result.sort((p1, p2) -> Integer.compare(p2.initOrder, p1.initOrder));
         } catch (Throwable t) {
             AdapterLog.e(TAG, "queryContentProviders failed", t);
         }
@@ -3025,6 +3160,7 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         BmsInstallationIdentity identity=d2InstalledIdentity(packageName);
         if(identity.uid!=android.os.Process.myUid())throw new SecurityException("Not this process owner");
         AndroidPackageResolver.invalidate(packageName);
+        AndroidPackageResolver.invalidateAuxiliary(packageName);
     }
 
     private static native String nativeGetInstalledIdentity();

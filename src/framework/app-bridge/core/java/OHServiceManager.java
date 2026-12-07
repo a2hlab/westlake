@@ -202,6 +202,14 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // See doc/design/sub-service/JobScheduler_Adapter_design.html.
             case "jobscheduler":
                 return getAdapterBinder("adapter.jobscheduler.JobSchedulerAdapter");
+            case "auth":
+                return getAdapterBinder("adapter.biometrics.AuthServiceAdapter");
+            case "biometric":
+                return getAdapterBinder("adapter.biometrics.BiometricServiceAdapter");
+            case "media_metrics":
+                return getAdapterBinder("adapter.media.MediaMetricsManagerAdapter");
+            case "vpn_management":
+                return getAdapterBinder("adapter.connectivity.VpnManagerAdapter");
             // 2026-07-02: appops ("appops") real-routed via AppOpsManagerAdapter.
             // SystemServiceRegistry's APP_OPS_SERVICE fetcher (SystemServiceRegistry
             // .java:813-819) resolves the binder via getServiceOrThrow("appops");
@@ -218,6 +226,8 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // (audio_adapter_design_v2.html 2.2 / 5.4).
             case "audio":
                 return getAdapterBinder("adapter.audio.AudioServiceAdapter");
+            case "bluetooth_manager":
+                return getAdapterBinder("adapter.bluetooth.BluetoothManagerAdapter");
             // 2026-09-23 camera C-1: "media.camera" -> CameraServiceAdapter.
             // camera2 is reachable from here at all because its whole service
             // face is a JAVA binder: CameraManagerGlobal looks the name up via
@@ -538,6 +548,27 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // (doc/design/sub-service/wifi_adapter_design_v3.html 4.2; per-method table tool/tests/wifi_methods.tsv).
             case "wifi":
                 return getAdapterBinder("adapter.wifi.WifiManagerAdapter");
+            // RC-49: Context.USB_SERVICE. SystemServiceRegistry builds UsbManager via
+            // getServiceOrThrow("usb"); unrouted, getSystemService(USB_SERVICE) returned null
+            // and Kotlin apps casting `as UsbManager` crashed at startup (e.g. Insta360).
+            case "usb":
+                return getAdapterBinder("adapter.usb.UsbManagerAdapter");
+            // RC-59: Context.SEARCH_SERVICE. Activity.ensureSearchManager() builds SearchManager
+            // via ServiceManager.getServiceOrThrow("search"); unrouted, any Activity using
+            // SearchView in onCreateOptionsMenu crashed (e.g. tw.com.gamer.android.animad).
+            case "search":
+                return getAdapterBinder("adapter.search.SearchManagerAdapter");
+            // RC-60: Context.STATUS_BAR_SERVICE. StatusBarManager.requestTileServiceListeningState()
+            // (called by TileService.requestListeningState() in VPN/utility apps like ExpressVPN)
+            // dereferences IStatusBarService unchecked and NPEd while "statusbar" was unrouted.
+            case "statusbar":
+                return getAdapterBinder("adapter.statusbar.StatusBarServiceAdapter");
+            // RC-63: Context.NSD_SERVICE ("servicediscovery"). ConnectivityFrameworkInitializerTiramisu
+            // resolves INsdManager via getServiceOrThrow("servicediscovery"); unrouted,
+            // getSystemService(NSD_SERVICE) returned null and microG CastMediaRouteProvider /
+            // smart-TV remote apps NPEd in NsdManager.discoverServices().
+            case "servicediscovery":
+                return getAdapterBinder("adapter.nsd.NsdServiceAdapter");
             // Explicit stub-null whitelist (feedback.txt line 12): services
             // for which OH has no analog and HelloWorld path tolerates null.
             case "network_management":

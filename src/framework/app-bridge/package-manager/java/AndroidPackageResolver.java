@@ -97,6 +97,9 @@ public final class AndroidPackageResolver {
     /** packageName -> device paths (uid/dataDir/nativeLib/abi), computed once. */
     private static final ConcurrentHashMap<String, DevicePaths> sDevicePaths =
             new ConcurrentHashMap<>();
+    /** Cross-UID lookup cache populated via kernel el2 stat fallback. */
+    private static final ConcurrentHashMap<Integer, String> sUidToPkgCache =
+            new ConcurrentHashMap<>();
     /**
      * #131 part B: install dir -> the isolated-split wiring derived for it, so
      * a package's splits are cluster-parsed once, not on every generated
@@ -733,6 +736,159 @@ public final class AndroidPackageResolver {
         return true;
     }
 
+    /** Invalidate auxiliary RC-50/RC-65 caches alongside {@link #invalidate(String)}. */
+    static void invalidateAuxiliary(String pkgName) {
+        if (pkgName == null || pkgName.isEmpty()) {
+            sUidToPkgCache.clear();
+            sNativeServices.clear();
+            return;
+        }
+        sNativeServices.remove(pkgName);
+        sUidToPkgCache.values().removeIf(pkgName::equals);
+    }
+
+    /**
+     * RC-50: Fast zero-IPC discovery of every installed Android package on device.
+     * Checks /data/app/el1/bundle/public/<pkg>/android directly with local stat()
+     * so we NEVER burn 100+ OH BMS IPCs probing OH-native system bundles.
+     */
+    public static List<String> listInstalledPackageNames() {
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        try {
+            String self = android.app.ActivityThread.currentPackageName();
+            if (self != null && !self.isEmpty() && canResolve(self)) {
+                names.add(self);
+            }
+        } catch (Throwable ignored) {}
+        if (canResolve(PLATFORM_PACKAGE)) {
+            names.add(PLATFORM_PACKAGE);
+        }
+        if (canResolve(adapter.webview.PreinstalledApkInfoBuilder.PROVIDER_PACKAGE)) {
+            names.add(adapter.webview.PreinstalledApkInfoBuilder.PROVIDER_PACKAGE);
+        }
+        try {
+            java.io.File pubDir = new java.io.File("/data/app/el1/bundle/public");
+            java.io.File[] dirs = pubDir.listFiles();
+            if (dirs != null) {
+                for (java.io.File d : dirs) {
+                    if (!d.isDirectory()) continue;
+                    String pkg = d.getName();
+                    if (names.contains(pkg)) continue;
+                    String cached = sApkPathByPkg.get(pkg);
+                    if (cached != null) {
+                        names.add(pkg);
+                        continue;
+                    }
+                    java.io.File androidDir = new java.io.File(d, "android");
+                    if (!androidDir.isDirectory()) continue;
+                    String apk = resolveBaseApkPath(androidDir.getAbsolutePath(), pkg);
+                    if (apk != null && new java.io.File(apk).isFile()) {
+                        sApkPathByPkg.put(pkg, apk);
+                        names.add(pkg);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "listInstalledPackageNames scan note: " + t);
+        }
+        for (String keyPkg : new String[] { "com.google.android.gms", "com.android.vending" }) {
+            if (!names.contains(keyPkg) && canResolve(keyPkg)) {
+                names.add(keyPkg);
+            }
+        }
+        return new ArrayList<>(names);
+    }
+
+    private static volatile java.util.Set<String> sCachedSelfQueriesPkgs;
+    private static volatile String sCachedSelfQueriesOwner;
+
+    private static java.util.Set<String> readQueriesPackages(String selfPkg) {
+        if (selfPkg == null || selfPkg.isEmpty()) return java.util.Collections.emptySet();
+        if (selfPkg.equals(sCachedSelfQueriesOwner) && sCachedSelfQueriesPkgs != null) {
+            return sCachedSelfQueriesPkgs;
+        }
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
+        String apkPath = locateApk(selfPkg);
+        if (apkPath != null && !FRAMEWORK_RES.equals(apkPath)) {
+            try {
+                final android.content.res.ApkAssets assets = android.content.res.ApkAssets.loadFromPath(apkPath);
+                try (android.content.res.XmlResourceParser p = assets.openXml("AndroidManifest.xml")) {
+                    boolean inQueries = false;
+                    for (int t = p.next(); t != org.xmlpull.v1.XmlPullParser.END_DOCUMENT; t = p.next()) {
+                        if (t == org.xmlpull.v1.XmlPullParser.START_TAG) {
+                            if (p.getDepth() == 2 && "queries".equals(p.getName())) {
+                                inQueries = true;
+                            } else if (inQueries && p.getDepth() == 3 && "package".equals(p.getName())) {
+                                String qPkg = p.getAttributeValue(
+                                        "http://schemas.android.com/apk/res/android", "name");
+                                if (qPkg != null && !qPkg.isEmpty()) out.add(qPkg);
+                            }
+                        } else if (t == org.xmlpull.v1.XmlPullParser.END_TAG
+                                && p.getDepth() == 2 && "queries".equals(p.getName())) {
+                            inQueries = false;
+                        }
+                    }
+                } finally {
+                    assets.close();
+                }
+            } catch (Throwable ignored) {}
+        }
+        java.util.Set<String> unmod = java.util.Collections.unmodifiableSet(out);
+        sCachedSelfQueriesPkgs = unmod;
+        sCachedSelfQueriesOwner = selfPkg;
+        return unmod;
+    }
+
+    /**
+     * RC-50 (AOSP API 30+ package visibility + startup perf):
+     * Return installed packages visible to the calling process without forcing
+     * synchronous PackageParser parses of unrelated giant third-party APKs.
+     */
+    public static List<String> visibleInstalledPackageNames() {
+        String self = null;
+        try {
+            self = android.app.ActivityThread.currentPackageName();
+        } catch (Throwable ignored) {}
+        if (self == null || self.isEmpty()
+                || PLATFORM_PACKAGE.equals(self)
+                || "com.google.android.gms".equals(self)
+                || "com.android.vending".equals(self)
+                || "com.google.android.gsf".equals(self)) {
+            return listInstalledPackageNames();
+        }
+        PackageParser.Package selfParsed = getParsedPackage(self);
+        boolean seeAll = false;
+        if (selfParsed != null) {
+            if (selfParsed.applicationInfo != null
+                    && (selfParsed.applicationInfo.targetSdkVersion < 30
+                        || (selfParsed.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0)) {
+                seeAll = true;
+            } else if (selfParsed.requestedPermissions != null
+                    && selfParsed.requestedPermissions.contains("android.permission.QUERY_ALL_PACKAGES")) {
+                seeAll = true;
+            }
+        }
+        if (seeAll) {
+            return listInstalledPackageNames();
+        }
+        java.util.LinkedHashSet<String> visible = new java.util.LinkedHashSet<>();
+        if (canResolve(self)) visible.add(self);
+        for (String core : new String[] {
+                PLATFORM_PACKAGE,
+                adapter.webview.PreinstalledApkInfoBuilder.PROVIDER_PACKAGE,
+                "com.google.android.gms",
+                "com.android.vending",
+                "com.google.android.gsf" }) {
+            if (canResolve(core)) visible.add(core);
+        }
+        for (String qPkg : readQueriesPackages(self)) {
+            if (!visible.contains(qPkg) && canResolve(qPkg)) {
+                visible.add(qPkg);
+            }
+        }
+        return new ArrayList<>(visible);
+    }
+
     /**
      * Parsed packages for implicit lookups (intent filters, content authorities): framework-res is left out.  Its
      * components run in system_server, never in an app process.  Since B2 framework-res never reaches the legacy
@@ -910,7 +1066,39 @@ public final class AndroidPackageResolver {
     public static String packageNameForUid(int uid) {
         if (uid < 0) return null;
         for (java.util.Map.Entry<String, DevicePaths> e : sDevicePaths.entrySet()) {
-            if (e.getValue() != null && e.getValue().uid == uid) return e.getKey();
+            if (e.getValue() != null && e.getValue().uid == uid) {
+                String k = e.getKey();
+                if (uid < 20000000 || new File("/data/app/el1/bundle/public/" + k).isDirectory()) {
+                    return k;
+                }
+            }
+        }
+        String cached = sUidToPkgCache.get(uid);
+        if (cached != null) {
+            if (uid < 20000000 || new File("/data/app/el1/bundle/public/" + cached).isDirectory()) {
+                return cached;
+            }
+            sUidToPkgCache.remove(uid, cached);
+        }
+        if (uid >= 20000000) {
+            try {
+                File pubDir = new File("/data/app/el1/bundle/public");
+                File[] dirs = pubDir.listFiles();
+                if (dirs != null) {
+                    for (File d : dirs) {
+                        if (!d.isDirectory()) continue;
+                        String name = d.getName();
+                        try {
+                            android.system.StructStat st = android.system.Os.stat(
+                                    "/data/app/el2/100/base/" + name);
+                            if (st != null && st.st_uid >= 20000000) {
+                                sUidToPkgCache.put(st.st_uid, name);
+                                if (st.st_uid == uid) return name;
+                            }
+                        } catch (Throwable ignored) {}
+                    }
+                }
+            } catch (Throwable ignored) {}
         }
         return null;
     }
@@ -1019,6 +1207,17 @@ public final class AndroidPackageResolver {
             if (installed != null && apkPath.equals(resolveBaseApkPath(installed.codePath(), pkgName))) {
                 d.uid = installed.uid();
             }
+        }
+        if (!preinstalled && d.uid < 0) {
+            // Authoritative kernel fallback when OH BMS denies cross-package GetApplicationInfo
+            // or lags on a freshly installed bundle.
+            try {
+                android.system.StructStat st = android.system.Os.stat(
+                        "/data/app/el2/100/base/" + pkgName);
+                if (st != null && st.st_uid >= 20000000) {
+                    d.uid = st.st_uid;
+                }
+            } catch (Throwable ignored) {}
         }
         final String apkDir = new File(apkPath).getParent();
         String abiSource = "bms";
@@ -1372,6 +1571,85 @@ public final class AndroidPackageResolver {
             return null;
         } finally {
             assets.close();
+        }
+    }
+
+    /** AOSP 17 ServiceInfo.FLAG_NATIVE_SERVICE (android:nativeService="true", attr 0x010106ae). */
+    public static final int SERVICE_FLAG_NATIVE_SERVICE = 0x20;
+    private static final int ATTR_NATIVE_SERVICE = 0x010106ae;
+    private static final ConcurrentHashMap<String, Set<String>> sNativeServices = new ConcurrentHashMap<>();
+
+    /**
+     * RC-65: Legacy PackageParser.parseService() does not parse AOSP 17's
+     * android:nativeService="true" (0x010106ae) attribute, leaving ServiceInfo.FLAG_NATIVE_SERVICE
+     * unset. Scan AndroidManifest.xml once per package (cached & invalidated with package state)
+     * so both PackageManager.getServiceInfo() and ActivityManager service dispatch observe
+     * FLAG_NATIVE_SERVICE accurately.
+     */
+    private static Set<String> getDeclaredNativeServices(String pkgName) {
+        if (pkgName == null || pkgName.isEmpty() || PLATFORM_PACKAGE.equals(pkgName)) {
+            return java.util.Collections.emptySet();
+        }
+        Set<String> cached = sNativeServices.get(pkgName);
+        if (cached != null) return cached;
+        String apkPath = locateApk(pkgName);
+        if (apkPath == null || FRAMEWORK_RES.equals(apkPath)) {
+            sNativeServices.put(pkgName, java.util.Collections.emptySet());
+            return java.util.Collections.emptySet();
+        }
+        Set<String> found = null;
+        try {
+            final android.content.res.ApkAssets assets = android.content.res.ApkAssets.loadFromPath(apkPath);
+            try (android.content.res.XmlResourceParser p = assets.openXml("AndroidManifest.xml")) {
+                for (int t = p.next(); t != org.xmlpull.v1.XmlPullParser.END_DOCUMENT; t = p.next()) {
+                    if (t == org.xmlpull.v1.XmlPullParser.START_TAG && "service".equals(p.getName())) {
+                        boolean isNative = false;
+                        String svcName = null;
+                        int nAttr = p.getAttributeCount();
+                        for (int i = 0; i < nAttr; i++) {
+                            int resId = p.getAttributeNameResource(i);
+                            String attrName = p.getAttributeName(i);
+                            if (resId == ATTR_NATIVE_SERVICE
+                                    || ("nativeService".equals(attrName)
+                                            && "http://schemas.android.com/apk/res/android".equals(p.getAttributeNamespace(i)))) {
+                                isNative = p.getAttributeBooleanValue(i, false);
+                            } else if (resId == android.R.attr.name
+                                    || ("name".equals(attrName)
+                                            && "http://schemas.android.com/apk/res/android".equals(p.getAttributeNamespace(i)))) {
+                                svcName = p.getAttributeValue(i);
+                            }
+                        }
+                        if (isNative && svcName != null && !svcName.isEmpty()) {
+                            String fq = svcName.startsWith(".")
+                                    ? (pkgName + svcName)
+                                    : (svcName.indexOf('.') < 0 ? (pkgName + "." + svcName) : svcName);
+                            if (found == null) found = new java.util.HashSet<>();
+                            found.add(fq);
+                        }
+                    }
+                }
+            } finally {
+                assets.close();
+            }
+        } catch (Throwable ignored) {}
+        Set<String> result = (found == null) ? java.util.Collections.emptySet() : java.util.Collections.unmodifiableSet(found);
+        sNativeServices.put(pkgName, result);
+        return result;
+    }
+
+    /** RC-65: True if the service is declared android:nativeService="true" (AOSP 17 pure-native service). */
+    public static boolean isNativeService(ServiceInfo si) {
+        if (si == null) return false;
+        if ((si.flags & SERVICE_FLAG_NATIVE_SERVICE) != 0) return true;
+        if (si.packageName == null || si.name == null) return false;
+        return getDeclaredNativeServices(si.packageName).contains(si.name);
+    }
+
+    /** RC-65: Apply SERVICE_FLAG_NATIVE_SERVICE to a generated ServiceInfo when declared in manifest. */
+    public static void applyNativeServiceFlag(ServiceInfo si) {
+        if (si == null || si.packageName == null || si.name == null) return;
+        if (getDeclaredNativeServices(si.packageName).contains(si.name)) {
+            si.flags |= SERVICE_FLAG_NATIVE_SERVICE;
         }
     }
 
@@ -1757,6 +2035,42 @@ public final class AndroidPackageResolver {
         }
         out.addAll(implicitCandidates());
         return out;
+    }
+
+    /** Bitmask flags returned by {@link #queryActivityLauncherFlags(String, String)} (RC-62). */
+    public static final int LAUNCHER_FLAG_MAIN_LAUNCHER = 1;
+    public static final int LAUNCHER_FLAG_HOME = 2;
+
+    /**
+     * RC-62: Inspect the locally parsed manifest for an activity (or activity-alias)
+     * and return bitmask flags indicating whether it declares an ACTION_MAIN +
+     * CATEGORY_LAUNCHER filter and/or a CATEGORY_HOME filter.
+     */
+    public static int queryActivityLauncherFlags(String pkgName, String className) {
+        if (pkgName == null || pkgName.isEmpty() || className == null || className.isEmpty()) {
+            return 0;
+        }
+        PackageParser.Package pkg = getParsedPackage(pkgName);
+        if (pkg == null || pkg.activities == null) return 0;
+        String resolvedCls = className.startsWith(".") ? (pkgName + className) : className;
+        int flags = 0;
+        for (PackageParser.Activity a : pkg.activities) {
+            if (a == null) continue;
+            String aName = a.className;
+            String infoName = (a.info != null) ? a.info.name : null;
+            if (!resolvedCls.equals(aName) && !resolvedCls.equals(infoName)) continue;
+            if (a.intents == null) continue;
+            for (PackageParser.ActivityIntentInfo f : a.intents) {
+                if (f == null) continue;
+                if (f.hasAction(Intent.ACTION_MAIN) && f.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+                    flags |= LAUNCHER_FLAG_MAIN_LAUNCHER;
+                }
+                if (f.hasCategory(Intent.CATEGORY_HOME)) {
+                    flags |= LAUNCHER_FLAG_HOME;
+                }
+            }
+        }
+        return flags;
     }
 
     /** null = no parsable package involved (caller uses the OH route); else the matches. */

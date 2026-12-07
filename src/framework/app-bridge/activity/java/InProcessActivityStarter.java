@@ -585,9 +585,24 @@ public final class InProcessActivityStarter {
             int rc = ActivityTaskManagerAdapter.startTaskRootAbility(task, caller,
                     "start " + target.name);
             if (rc != ActivityManager.START_SUCCESS) {
-                AdapterLog.e(TAG, "startActivity " + target.name + " (" + how + "): bringing task "
-                        + taskId + " to the front failed rc=" + rc + " -> start not performed");
-                return rc;
+                if (rc == ActivityManager.START_PERMISSION_DENIED) {
+                    // RC-43: OH AMS returns 2097177 (START_ABILITIES_FROM_BACKGROUND) when a
+                    // permission dialog or overlay momentarily covers our own task. On AOSP,
+                    // an app starting its own Activity inside its own existing task never throws
+                    // SecurityException from BAL: A_FRONT returns START_ABORTED, while stack
+                    // transitions enqueue pending until OH delivers FOREGROUND when the overlay closes.
+                    AdapterLog.w(TAG, "startActivity " + target.name + " (" + how + "): bringing own task "
+                            + taskId + " to front deferred (OH background start denied); "
+                            + (action == A_FRONT ? "returning START_ABORTED" : "queueing pending for FOREGROUND"));
+                    if (action == A_FRONT) {
+                        return ActivityManager.START_ABORTED;
+                    }
+                    toFront = false;
+                } else {
+                    AdapterLog.e(TAG, "startActivity " + target.name + " (" + how + "): bringing task "
+                            + taskId + " to the front failed rc=" + rc + " -> start not performed");
+                    return rc;
+                }
             }
         }
         int notAdded = toFront ? ActivityManager.START_TASK_TO_FRONT

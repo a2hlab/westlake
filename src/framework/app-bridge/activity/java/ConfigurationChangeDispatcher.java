@@ -186,6 +186,14 @@ public final class ConfigurationChangeDispatcher {
                 ActivityState s = e.getValue();
                 ActivityThread.ActivityClientRecord r = at.getActivityClient(token);
                 if (r == null || s.lastReported == null) continue;
+                // RC-68: Match AOSP ActivityRecord.ensureActivityConfiguration() — never schedule
+                // ActivityRelaunchItem or ActivityConfigurationChangeItem for a finishing/destroyed
+                // activity, whose DestroyActivityItem may already be queued ahead of this transaction
+                // (fixes ESET StartupSetupActivity crash: "Activity client record must not be null").
+                android.app.Activity act = at.getActivity(token);
+                if (act != null && (act.isFinishing() || act.isDestroyed())) {
+                    continue;
+                }
                 int state = r.getLifecycleState();
                 if (state != ActivityLifecycleItem.ON_START && state != ActivityLifecycleItem.ON_RESUME
                         && state != ActivityLifecycleItem.ON_PAUSE) {
@@ -233,6 +241,10 @@ public final class ConfigurationChangeDispatcher {
             s.pending = false;
             ActivityThread.ActivityClientRecord r = at.getActivityClient(token);
             if (r == null || s.lastReported == null) return;
+            android.app.Activity act = at.getActivity(token);
+            if (act != null && (act.isFinishing() || act.isDestroyed())) {
+                return;
+            }
             Configuration global = AppSchedulerBridge.currentConfiguration();
             if (s.lastReported.diff(global) == 0) return;
             addActivityItemLocked(t, token, s, r, global, false /* lifecycle item added by caller */);

@@ -163,9 +163,23 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
      * reports that).  Returns the number of receivers reached.
      */
     public int deliverToOwnReceivers(Intent intent) {
+        if (intent == null) return 0;
+        // RC-24: AOSP ActivityManagerService.broadcastIntentLocked delivers an explicit
+        // component broadcast only to that manifest <receiver>, never to dynamically
+        // registered IntentFilter receivers (which can match a null action and NPE).
+        if (intent.getComponent() != null) return 0;
+        String targetPkg = intent.getPackage();
+        String ownPkg = android.app.ActivityThread.currentPackageName();
+        if (targetPkg != null && !targetPkg.isEmpty()
+                && ownPkg != null && !targetPkg.equals(ownPkg)) {
+            return 0;
+        }
         int reached = 0;
         for (java.util.Map.Entry<Integer, IntentFilter> e : mSubscriptionFilters.entrySet()) {
-            if (e.getValue().match(null, intent, false, TAG) < 0) continue;
+            IntentFilter filter = e.getValue();
+            if (filter == null) continue;
+            if (intent.getAction() == null && filter.countActions() == 0) continue;
+            if (filter.match(null, intent, false, TAG) < 0) continue;
             IIntentReceiver r = adapter.broadcast.CommonEventReceiverBridge.receiverFor(e.getKey());
             if (r == null) continue;
             try {
@@ -426,6 +440,12 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         if (service == null) return null;
         ServiceTargetClassifier.Target target =
                 ServiceTargetClassifier.classify(service, resolvedType);
+        if (target.serviceInfo != null
+                && adapter.packagemanager.AndroidPackageResolver.isNativeService(target.serviceInfo)) {
+            AdapterLog.i(TAG, "[RC-65] startService: android:nativeService=true unsupported "
+                    + "(no native_service daemon): " + target);
+            return null;
+        }
         switch (target.kind) {
             case LOCAL_ANDROID:
                 logBridged("startService", "in-process " + target);
@@ -511,6 +531,12 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         if (service == null || connection == null) return 0;
         ServiceTargetClassifier.Target target =
                 ServiceTargetClassifier.classify(service, resolvedType);
+        if (target.serviceInfo != null
+                && adapter.packagemanager.AndroidPackageResolver.isNativeService(target.serviceInfo)) {
+            AdapterLog.i(TAG, "[RC-65] " + api + ": android:nativeService=true unsupported "
+                    + "(no native_service daemon): " + target);
+            return 0;
+        }
         switch (target.kind) {
             case LOCAL_ANDROID:
                 logBridged(api, "in-process " + target);

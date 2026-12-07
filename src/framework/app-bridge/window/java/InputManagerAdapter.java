@@ -219,6 +219,10 @@ public final class InputManagerAdapter implements IInputManager {
      * Android's API contract.
      */
     private static InputDevice wrapAsVirtualKeyboard(InputDevice ohDevice) {
+        KeyCharacterMap kcm = ohDevice.getKeyCharacterMap();
+        if (kcm == null || kcm.get(android.view.KeyEvent.KEYCODE_A, 0) == 0) {
+            kcm = buildVirtualKeyCharacterMap();
+        }
         return new InputDevice.Builder()
                 .setId(KeyCharacterMap.VIRTUAL_KEYBOARD)
                 .setName(ohDevice.getName())
@@ -226,15 +230,115 @@ public final class InputManagerAdapter implements IInputManager {
                 .setVendorId(ohDevice.getVendorId())
                 .setProductId(ohDevice.getProductId())
                 .setSources(ohDevice.getSources())
-                .setKeyboardType(ohDevice.getKeyboardType())
-                .setKeyCharacterMap(ohDevice.getKeyCharacterMap())
+                .setKeyboardType(InputDevice.KEYBOARD_TYPE_ALPHABETIC)
+                .setKeyCharacterMap(kcm)
                 .build();
     }
 
     /**
+     * Standard AOSP QWERTY overlay KCM applied to the virtual keyboard map via
+     * libinput's KeyCharacterMap::loadContents() (nativeObtainMapWithOverlay),
+     * so KeyCharacterMap.load(VIRTUAL_KEYBOARD).get(KEYCODE_A, 0) and
+     * getEvents("ab") return genuine character & KeyEvent mappings.
+     */
+    private static final String VIRTUAL_QWERTY_KCM = buildVirtualQwertyKcmString();
+
+    private static String buildVirtualQwertyKcmString() {
+        StringBuilder sb = new StringBuilder(4096);
+        sb.append("type OVERLAY\n");
+        final String[][] digits = {
+                {"0", "0", ")"}, {"1", "1", "!"}, {"2", "2", "@"}, {"3", "3", "#"}, {"4", "4", "$"},
+                {"5", "5", "%"}, {"6", "6", "^"}, {"7", "7", "&"}, {"8", "8", "*"}, {"9", "9", "("}
+        };
+        for (String[] d : digits) {
+            sb.append("key ").append(d[0]).append(" {\n")
+              .append("    label: '").append(d[1]).append("'\n")
+              .append("    base: '").append(d[1]).append("'\n")
+              .append("    shift: '").append(d[2]).append("'\n")
+              .append("}\n");
+        }
+        for (char c = 'A'; c <= 'Z'; c++) {
+            char lo = (char) (c + ('a' - 'A'));
+            sb.append("key ").append(c).append(" {\n")
+              .append("    label: '").append(c).append("'\n")
+              .append("    base: '").append(lo).append("'\n")
+              .append("    shift, capslock: '").append(c).append("'\n")
+              .append("}\n");
+        }
+        sb.append("key SPACE {\n    label: ' '\n    base: ' '\n}\n")
+          .append("key ENTER {\n    label: '\\n'\n    base: '\\n'\n}\n")
+          .append("key TAB {\n    label: '\\t'\n    base: '\\t'\n}\n")
+          .append("key COMMA {\n    label: ','\n    base: ','\n    shift: '<'\n}\n")
+          .append("key PERIOD {\n    label: '.'\n    base: '.'\n    shift: '>'\n}\n")
+          .append("key MINUS {\n    label: '-'\n    base: '-'\n    shift: '_'\n}\n")
+          .append("key EQUALS {\n    label: '='\n    base: '='\n    shift: '+'\n}\n")
+          .append("key LEFT_BRACKET {\n    label: '['\n    base: '['\n    shift: '{'\n}\n")
+          .append("key RIGHT_BRACKET {\n    label: ']'\n    base: ']'\n    shift: '}'\n}\n")
+          .append("key BACKSLASH {\n    label: '\\\\'\n    base: '\\\\'\n    shift: '|'\n}\n")
+          .append("key SEMICOLON {\n    label: ';'\n    base: ';'\n    shift: ':'\n}\n")
+          .append("key APOSTROPHE {\n    label: '\\''\n    base: '\\''\n    shift: '\"'\n}\n")
+          .append("key SLASH {\n    label: '/'\n    base: '/'\n    shift: '?'\n}\n")
+          .append("key GRAVE {\n    label: '`'\n    base: '`'\n    shift: '~'\n}\n");
+        return sb.toString();
+    }
+
+    private static KeyCharacterMap buildVirtualKeyCharacterMap() {
+        KeyCharacterMap base = createNonNullBaseKeyCharacterMap();
+        if (base != null) {
+            try {
+                java.lang.reflect.Field fPtr = KeyCharacterMap.class.getDeclaredField("mPtr");
+                fPtr.setAccessible(true);
+                long ptr = fPtr.getLong(base);
+                java.lang.reflect.Method mOverlay = KeyCharacterMap.class.getDeclaredMethod(
+                        "nativeObtainMapWithOverlay", long.class, String.class, String.class);
+                mOverlay.setAccessible(true);
+                KeyCharacterMap populated = (KeyCharacterMap) mOverlay.invoke(
+                        null, ptr, "Virtual.kcm", VIRTUAL_QWERTY_KCM);
+                if (populated != null && populated.get(KeyEvent.KEYCODE_A, 0) != 0) {
+                    return populated;
+                }
+                AdapterLog.w(TAG, "buildVirtualKeyCharacterMap overlay returned "
+                        + (populated == null ? "null" : ("empty(A=" + populated.get(KeyEvent.KEYCODE_A, 0) + ")")));
+            } catch (Throwable t) {
+                AdapterLog.w(TAG, "buildVirtualKeyCharacterMap overlay failed: " + t);
+            }
+            return base;
+        }
+        return KeyCharacterMap.obtainEmptyMap(KeyCharacterMap.VIRTUAL_KEYBOARD);
+    }
+
+    /**
+     * KeyCharacterMap.obtainEmptyMap(-1) allocates a NativeKeyCharacterMap with
+     * mMap == nullptr, which causes nativeObtainMapWithOverlay() to return null.
+     * Unparceling a zero-key FULL map creates a real non-null C++ KeyCharacterMap
+     * (with mLayoutOverlayApplied=false) that combine() can populate cleanly via
+     * libinput's KeyCharacterMap::loadContents().
+     */
+    private static KeyCharacterMap createNonNullBaseKeyCharacterMap() {
+        android.os.Parcel p = android.os.Parcel.obtain();
+        try {
+            p.writeInt(KeyCharacterMap.VIRTUAL_KEYBOARD);
+            p.writeBoolean(true);                 // hasMap = true
+            p.writeString8("Virtual.kcm");        // mLoadFileName
+            p.writeInt(KeyCharacterMap.FULL);     // mType = FULL
+            p.writeBoolean(false);                // mLayoutOverlayApplied = false
+            p.writeInt(0);                        // numKeys
+            p.writeInt(0);                        // numKeysByScanCode
+            p.writeInt(0);                        // numKeysByUsageCode
+            p.writeInt(0);                        // numKeyRemapping
+            p.setDataPosition(0);
+            return KeyCharacterMap.CREATOR.createFromParcel(p);
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "createNonNullBaseKeyCharacterMap failed: " + t);
+            return null;
+        } finally {
+            p.recycle();
+        }
+    }
+
+    /**
      * Local minimal virtual keyboard for when OH has no virtual+keyboard
-     * device.  Per design §5.3 B-tier "OH 无对应概念，本地构造 identity"
-     * and §6.4 mKeyCharacterMap field-level lacuna.
+     * device, populated with a real libinput QWERTY KeyCharacterMap.
      */
     private static InputDevice buildLocalVirtualKeyboard() {
         return new InputDevice.Builder()
@@ -242,9 +346,8 @@ public final class InputManagerAdapter implements IInputManager {
                 .setName("Virtual")
                 .setDescriptor("virtual-keyboard")
                 .setSources(InputDevice.SOURCE_KEYBOARD)
-                .setKeyboardType(InputDevice.KEYBOARD_TYPE_NON_ALPHABETIC)
-                .setKeyCharacterMap(KeyCharacterMap.obtainEmptyMap(
-                        KeyCharacterMap.VIRTUAL_KEYBOARD))
+                .setKeyboardType(InputDevice.KEYBOARD_TYPE_ALPHABETIC)
+                .setKeyCharacterMap(buildVirtualKeyCharacterMap())
                 .build();
     }
 

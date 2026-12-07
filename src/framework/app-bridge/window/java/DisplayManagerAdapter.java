@@ -253,6 +253,12 @@ public final class DisplayManagerAdapter extends IDisplayManager.Stub implements
             }
             info.supportedColorModes = colorSpaces;
             info.colorMode           = Display.COLOR_MODE_DEFAULT;
+            // RC-51: AOSP Display.getHdrCapabilities() returns non-null HdrCapabilities
+            // (empty supportedHdrTypes on SDR displays); leaving hdrCapabilities null
+            // causes NPE in Display.getHdrCapabilities().getSupportedHdrTypes() (Amazon Prime Video).
+            info.hdrCapabilities      = new Display.HdrCapabilities();
+            info.hdrSdrRatio          = 1.0f;
+            info.userDisabledHdrTypes = new int[0];
 
             info.logicalDensityDpi   = dpi;
             info.physicalXDpi        = (xDpi > 0f) ? xDpi : (float) dpi;

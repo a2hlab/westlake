@@ -247,9 +247,13 @@ public final class PowerManagerAdapter extends IPowerManager.Stub implements IPo
             remaining = mLocks.size();
         }
         if (handle == null) {
-            // AOSP PowerManagerService throws IllegalArgumentException for an
-            // unknown token (design doc ch6, invariant 2).
-            throw new IllegalArgumentException("releaseWakeLock: token not held");
+            // RC-66: Match real AOSP PowerManagerService.releaseWakeLockInternal() —
+            // an unheld/already-released token (or one whose OH CreateRunningLock was
+            // denied due to missing ohos.permission.RUNNING_LOCK) logs a warning and
+            // returns cleanly instead of crashing the app's onPause() with IAE.
+            AdapterLog.w(TAG, "releaseWakeLock: token not held (already released or OH "
+                    + "RUNNING_LOCK unavailable); ignoring per AOSP PowerManagerService");
+            return;
         }
         boolean ok = nativeReleaseRunningLock(handle.longValue());
         logBridged("releaseWakeLock -> OH UnLock ok=" + ok + " held=" + remaining);

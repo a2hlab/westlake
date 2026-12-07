@@ -70,6 +70,8 @@
 
 typedef EGLBoolean (*fn_destroySurface_t)(EGLDisplay, EGLSurface);
 typedef EGLint (*fn_getError_t)(void);
+typedef EGLBoolean (*fn_getConfigAttrib_t)(EGLDisplay, EGLConfig, EGLint, EGLint *);
+__attribute__((visibility("hidden"))) extern EGLConfig glue_promote_config(EGLDisplay dpy, EGLConfig cfg);
 
 // The glue's own EGL error, per thread (T37; see eglGetError below).  ELF TLS: every thread starts from the
 // initialiser, EGL_SUCCESS, whether or not the glue ever ran on it, so a thread with no refusal is transparent.  The
@@ -287,11 +289,38 @@ static void glue_owner_release(void *ohwin)
 // ---------------------------------------------------------------------------
 // Complete the properties the blob needs but the AOSP path does not supply.
 // ---------------------------------------------------------------------------
-static void glue_prepare_window(OHNativeWindow *ohwin, struct ANativeWindow *aospwin)
+static void glue_prepare_window(OHNativeWindow *ohwin, struct ANativeWindow *aospwin,
+                                EGLDisplay dpy, EGLConfig config)
 {
     uint64_t usage = 0;
+    int32_t oh_fmt = 0;
     int32_t oh_w = 0, oh_h = 0;
     int rc;
+
+    // ---- RC-53: promote uncompositable 565/RGB888 OHNativeWindow format -----
+    // Apps (Cocos2d-x / Unity / SurfaceView) may call SurfaceHolder.setFormat(RGB_565)
+    // before eglCreateWindowSurface.  OH display_buffer_vendor rejects RGB_565 (3)
+    // and render_service Mesa EGL rejects fallback BGR_565 (14=0xe), producing
+    // permanently black or blurred frames.  Promote to RGBA_8888 (12) or
+    // RGBX_8888 (11) matching the chosen 8-8-8 EGLConfig's alpha presence.
+    rc = NativeWindowHandleOpt(ohwin, GET_FORMAT, &oh_fmt);
+    if (rc == 0 && (oh_fmt == 3 /* RGB_565 */ || oh_fmt == 14 /* BGR_565 */ || oh_fmt == 13 /* RGB_888 */)) {
+        EGLint alpha_size = 8;
+        EGLint visual_id = 0;
+        fn_getConfigAttrib_t get_attr =
+                (fn_getConfigAttrib_t)g_mali_slots[GLUE_SLOT_eglGetConfigAttrib];
+        if (get_attr != NULL && dpy != EGL_NO_DISPLAY && config != NULL) {
+            (void)get_attr(dpy, config, EGL_ALPHA_SIZE, &alpha_size);
+            (void)get_attr(dpy, config, EGL_NATIVE_VISUAL_ID, &visual_id);
+        }
+        int32_t promoted = (visual_id == 11 || visual_id == 12 || visual_id == 20)
+                ? (int32_t)visual_id
+                : ((alpha_size > 0) ? 12 /* OH_PIXEL_FMT_RGBA_8888 */
+                                    : 11 /* OH_PIXEL_FMT_RGBX_8888 */);
+        int frc = NativeWindowHandleOpt(ohwin, SET_FORMAT, promoted);
+        GLUE_LOGW("RC-53: promoted uncompositable OH window format %d -> %d (vis=%d alpha=%d rc=%d)",
+                  oh_fmt, promoted, (int)visual_id, (int)alpha_size, frc);
+    }
 
     // ---- usage: OR the GPU bits in, never replace ---------------------------
     // SET_USAGE overwrites, so read-modify-write is the only way to add the GPU
@@ -545,6 +574,7 @@ EGLAPI EGLSurface EGLAPIENTRY eglCreateWindowSurface(EGLDisplay dpy, EGLConfig c
     void *pass;
 
     g_glue_error = EGL_SUCCESS;                  // a new glue call: an older refusal is no longer the last error
+    config = glue_promote_config(dpy, config);
     if (get_oh != NULL && aospwin != NULL) {
         ohwin = get_oh(aospwin);
     }
@@ -557,7 +587,7 @@ EGLAPI EGLSurface EGLAPIENTRY eglCreateWindowSurface(EGLDisplay dpy, EGLConfig c
                       (void *)ohwin);
             return glue_refuse(EGL_BAD_NATIVE_WINDOW);
         }
-        glue_prepare_window(ohwin, aospwin);
+        glue_prepare_window(ohwin, aospwin, dpy, config);
         pass = (void *)ohwin;
     } else if (get_oh != NULL && glue_is_aosp_anw(aospwin)) {
         // T37: an AOSP ANativeWindow that is not an AdapterAnw -- an in-process libgui Surface (ImageReader's

@@ -8,6 +8,7 @@ out	src
 out/config/assets/etc/hosts	src/framework/assets/etc/hosts
 out/config/assets/etc/permissions/platform.xml	src/framework/assets/etc/permissions/platform.xml
 out/config/assets/etc/permissions/org.apache.http.legacy.xml	src/framework/assets/etc/permissions/org.apache.http.legacy.xml
+out/config/assets/etc/permissions/com.android.location.provider.xml	src/framework/assets/etc/permissions/com.android.location.provider.xml
 out/config/assets/etc/public.libraries.txt	src/framework/assets/etc/public.libraries.txt
 out/config/assets/etc/security/cacerts/01419da9.0	src/framework/assets/etc/security/cacerts/01419da9.0
 out/config/assets/etc/security/cacerts/04f60c28.0	src/framework/assets/etc/security/cacerts/04f60c28.0

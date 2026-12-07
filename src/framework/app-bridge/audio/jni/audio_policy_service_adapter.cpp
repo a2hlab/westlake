@@ -45,16 +45,45 @@ Status AudioPolicyServiceAdapter::setAudioVolumeGroupCallbacksEnabled(bool enabl
     return Status::ok();
 }
 
-// Empty-but-convergent: stops the freeze (loop already broke at registerClient).
-// updateAudioPortCache (AudioManager.java:7262) converges on a stable generation.
-// A1.5 populates ports from OH AudioSystemManager::GetDevices (SA 3009).
+// RC-07: Populate AudioPortFw entries from live OH AudioSystemManager::GetDevices (SA 3009).
 Status AudioPolicyServiceAdapter::listAudioPorts(
         ::android::media::AudioPortRole /*role*/, ::android::media::AudioPortType /*type*/,
         ::std::vector<::android::media::AudioPortFw>* ports, int32_t* _aidl_return) {
     // AOSP 17 dropped the in/out count: the vector size is the count.
-    if (ports) ports->clear();
+    if (ports) {
+        ports->clear();
+        auto ohDevs = adapter::audio::oh_audio_sys::GetDevices(3 /* ALL_DEVICES_FLAG */);
+        int32_t nextId = 1;
+        for (const auto& d : ohDevs) {
+            if (d.deviceType <= 0) continue;
+            ::android::media::AudioPortFw p{};
+            p.hal.id = (d.deviceId > 0) ? d.deviceId : nextId;
+            nextId++;
+            p.hal.name = d.name.empty() ? (d.deviceRole == 1 ? "Microphone" : "Speaker") : d.name;
+            p.sys.role = (d.deviceRole == 1)
+                ? ::android::media::AudioPortRole::SOURCE
+                : ::android::media::AudioPortRole::SINK;
+            p.sys.type = ::android::media::AudioPortType::DEVICE;
+            ::android::media::audio::common::AudioPortDeviceExt devExt{};
+            using DevType = ::android::media::audio::common::AudioDeviceType;
+            if (d.deviceRole == 1) {
+                devExt.device.type.type = (d.deviceType == 3)
+                    ? DevType::IN_HEADSET : DevType::IN_MICROPHONE;
+            } else {
+                switch (d.deviceType) {
+                    case 1:  devExt.device.type.type = DevType::OUT_SPEAKER_EARPIECE; break;
+                    case 3:  devExt.device.type.type = DevType::OUT_HEADSET; break;
+                    case 4:  devExt.device.type.type = DevType::OUT_HEADPHONE; break;
+                    case 8:  devExt.device.type.type = DevType::OUT_DEVICE; break;
+                    default: devExt.device.type.type = DevType::OUT_SPEAKER; break;
+                }
+            }
+            p.hal.ext.set<::android::media::audio::common::AudioPortExt::device>(devExt);
+            ports->push_back(std::move(p));
+        }
+        ALOGI("listAudioPorts: %zu OH audio device ports", ports->size());
+    }
     if (_aidl_return) *_aidl_return = 1;  // stable generation
-    ALOGI("listAudioPorts: 0 ports (A1 transitional; A1.5 -> OH GetDevices)");
     return Status::ok();
 }
 

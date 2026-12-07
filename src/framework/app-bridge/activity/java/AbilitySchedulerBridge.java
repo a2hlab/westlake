@@ -89,6 +89,35 @@ public class AbilitySchedulerBridge {
      * method drives Activity.onResume / onPause / onStop / onDestroy from AMS state
      * machine.
      */
+    private static final long OH_FG_WATCHDOG_DELAY_MS = 1800L;
+    private static final java.util.concurrent.ScheduledExecutorService sFgWatchdogExec =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "OH-FgWatchdog");
+                t.setDaemon(true);
+                return t;
+            });
+    private static final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.ScheduledFuture<?>>
+            sFgWatchdogs = new java.util.concurrent.ConcurrentHashMap<>();
+
+    private static void armFgWatchdog(final long tokenAddr) {
+        if (tokenAddr == 0L) return;
+        ActivityClientControllerAdapter.clearOhFgAck(tokenAddr);
+        java.util.concurrent.ScheduledFuture<?> prev = sFgWatchdogs.remove(tokenAddr);
+        if (prev != null) prev.cancel(false);
+        java.util.concurrent.ScheduledFuture<?> fut = sFgWatchdogExec.schedule(() -> {
+            sFgWatchdogs.remove(tokenAddr);
+            ActivityClientControllerAdapter.ackOhForegroundFromWatchdog(tokenAddr);
+        }, OH_FG_WATCHDOG_DELAY_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        sFgWatchdogs.put(tokenAddr, fut);
+    }
+
+    private static void cancelFgWatchdog(final long tokenAddr) {
+        if (tokenAddr == 0L) return;
+        java.util.concurrent.ScheduledFuture<?> prev = sFgWatchdogs.remove(tokenAddr);
+        if (prev != null) prev.cancel(false);
+        ActivityClientControllerAdapter.clearOhFgAck(tokenAddr);
+    }
+
     public void onScheduleAbilityTransaction(long tokenAddr, String wantJson,
                                               int targetState, boolean isNewWant,
                                               int missionId, String bundleName) {
@@ -97,6 +126,12 @@ public class AbilitySchedulerBridge {
                 + " state=" + targetState + " missionId=" + missionId
                 + " bundle=" + bundleName + ")",
                 "-> IApplicationThread.scheduleTransaction(" + androidItem + ")");
+        if (targetState == OH_ABILITY_STATE_FOREGROUND_NEW) {
+            armFgWatchdog(tokenAddr);
+        } else if (targetState == OH_ABILITY_STATE_BACKGROUND_NEW
+                || targetState == OH_ABILITY_STATE_INITIAL) {
+            cancelFgWatchdog(tokenAddr);
+        }
 
         // 2026-05-25 1D: client-side mission population removed.  Task grouping is
         // now decided server-side by OH MissionListManager::StartAbility

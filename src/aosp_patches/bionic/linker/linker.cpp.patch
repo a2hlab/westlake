@@ -40,25 +40,19 @@
    nullptr
  };
  
-@@ -1051,6 +1065,65 @@
+@@ -1051,6 +1065,83 @@
    return -1;
  }
  
-+// OH-Adapter direction 2 [N4]: absolute-path dlopen of Bionic core libraries.
-+// On Android /system/lib64/{libc,libm,libdl}.so are Bionic and libOpenSLES.so is
-+// the NDK library.  On OH the same paths belong to the OH (musl) rootfs:
-+// /system/lib64/libc.so is the musl loader (-> ../lib/ld-musl-aarch64.so.1),
-+// libOpenSLES.so is OH's own build, and libm.so / libdl.so do not exist.  Apps
-+// that dlopen these by absolute path -- integrity SDKs fetching pristine libc
-+// stubs, e.g. Alibaba SecurityGuard libsgmainso: dlopen("/system/lib64/libc.so",
-+// RTLD_NOW) -- would map OH musl into this Bionic process and crash in its
-+// constructor (__musl_socket_initialize -> __get_vdso_info).  Exactly these
-+// paths are opened from the Bionic tree instead; load_library() then finds the
-+// library already loaded by inode and returns it, as Android does.  The remap
-+// sits in open_library's slash branch, so it covers every absolute name that
-+// reaches it: dlopen, absolute DT_NEEDED entries and LD_PRELOAD paths alike.
-+// Any other path is opened as given.  Each remap is logged once per process.
-+// Design: compat/bionic_customize_impl_design_v3.html 4.3.
++// OH-Adapter direction 2 [N4]: absolute-path dlopen of Bionic/NDK libraries.
++// On Android /system/lib64/*.so are Bionic/NDK libraries. On OH /system/lib64/
++// belongs to the OH (musl) rootfs: /system/lib64/libc.so is the musl loader,
++// libOpenSLES.so is OH's own build, and NDK libraries like /system/lib64/libandroid.so
++// (dlopen'd by WeChat libwechatnormsg.so) or libEGL.so/libvulkan.so/liblog.so do not
++// exist under /system/lib64/ at all. Remap both /apex/.../lib64/ and any single-segment
++// /system/lib64/<name>.so (excluding OH *.z.so) whose Bionic counterpart exists under
++// /system/android/lib64/<name>.so so load_library() resolves the Bionic library cleanly.
++// Design: compat/bionic_customize_impl_design_v3.html 4.3, Wave-9 RC-39.
 +struct OhBionicPathRemap {
 +  const char* from;
 +  const char* to;
@@ -70,14 +64,16 @@
 +  {"/system/lib64/libm.so",                          "/system/android/lib64/libm.so"},
 +  {"/system/lib64/libdl.so",                         "/system/android/lib64/libdl.so"},
 +  {"/system/lib64/libOpenSLES.so",                   "/system/android/lib64/libOpenSLES.so"},
++  {"/system/lib64/libandroid.so",                    "/system/android/lib64/libandroid.so"},
 +  {"/apex/com.android.runtime/lib64/bionic/libc.so", "/system/android/lib64/libc.so"},
 +  {"/apex/com.android.runtime/lib64/bionic/libm.so", "/system/android/lib64/libm.so"},
-+  {"/apex/com.android.runtime/lib64/bionic/libdl.so", "/system/android/lib64/libdl.so"},
++  {"/apex/com.android.runtime/lib64/bionic/libdl.so","/system/android/lib64/libdl.so"},
 +#else
 +  {"/system/lib/libc.so",                            "/system/android/lib/libc.so"},
 +  {"/system/lib/libm.so",                            "/system/android/lib/libm.so"},
 +  {"/system/lib/libdl.so",                           "/system/android/lib/libdl.so"},
 +  {"/system/lib/libOpenSLES.so",                     "/system/android/lib/libOpenSLES.so"},
++  {"/system/lib/libandroid.so",                      "/system/android/lib/libandroid.so"},
 +  {"/apex/com.android.runtime/lib/bionic/libc.so",   "/system/android/lib/libc.so"},
 +  {"/apex/com.android.runtime/lib/bionic/libm.so",   "/system/android/lib/libm.so"},
 +  {"/apex/com.android.runtime/lib/bionic/libdl.so",  "/system/android/lib/libdl.so"},
@@ -100,13 +96,35 @@
 +      return kOhBionicPathRemaps[i].to;
 +    }
 +  }
++#if defined(__LP64__)
++  static constexpr const char kSysPrefix[] = "/system/lib64/";
++  static constexpr const char kAndroidPrefix[] = "/system/android/lib64/";
++#else
++  static constexpr const char kSysPrefix[] = "/system/lib/";
++  static constexpr const char kAndroidPrefix[] = "/system/android/lib/";
++#endif
++  static constexpr size_t kSysPrefixLen = sizeof(kSysPrefix) - 1;
++  if (strncmp(name, kSysPrefix, kSysPrefixLen) == 0) {
++    const char* base = name + kSysPrefixLen;
++    size_t blen = strlen(base);
++    // Exclude subdirectories and OH musl *.z.so libraries.
++    if (blen > 3 && strchr(base, '/') == nullptr &&
++        !(blen >= 5 && strcmp(base + blen - 5, ".z.so") == 0)) {
++      static std::string g_remapped_buf;
++      g_remapped_buf.assign(kAndroidPrefix);
++      g_remapped_buf.append(base, blen);
++      if (access(g_remapped_buf.c_str(), R_OK) == 0) {
++        return g_remapped_buf.c_str();
++      }
++    }
++  }
 +  return name;
 +}
 +
  static int open_library(android_namespace_t* ns,
                          ZipArchiveCache* zip_archive_cache,
                          const char* name, soinfo *needed_by,
-@@ -1059,7 +1132,7 @@
+@@ -1059,7 +1150,7 @@
  
    // If the name contains a slash, we should attempt to open it directly and not search the paths.
    if (strchr(name, '/') != nullptr) {

@@ -21,7 +21,19 @@
 # Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1, design SceneBoard_Window_Bridge_P1 4.3).
 --- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
 +++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
-@@ -269,7 +269,7 @@
+@@ -140,8 +140,9 @@
+         ROSEN_LOGI("token_ is deleted");
+         return;
+     }
+-    ROSEN_LOGI("RSRenderServiceConnectHub::RefCount: token_:%{public}d, conn_:%{public}d, renderConn_:%{public}d",
+-        token_->GetSptrRefCount(), conn_->GetSptrRefCount(), renderConn_->GetSptrRefCount());
++    ROSEN_LOGI("RSRenderServiceConnectHub::RefCount: token_:%{public}d, conn_:%{public}d, renderConn_:%{public}d",
++        token_->GetSptrRefCount(), conn_ ? conn_->GetSptrRefCount() : -1,
++        renderConn_ ? renderConn_->GetSptrRefCount() : -1);
+     ExecuteAndClearDiedCallbacks();
+     while (token_->GetSptrRefCount() != TOKEN_STRONG_REF_COUNT) {
+         token_->DecStrongRef(this);
+@@ -269,7 +270,7 @@
      RSRenderServiceConnectHub::GetRenderServiceConnection()
  {
      std::lock_guard<std::mutex> lock(mutex_);

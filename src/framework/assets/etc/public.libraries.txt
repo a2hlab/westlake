@@ -12,10 +12,10 @@
 #
 # Removed pending the corresponding port — ADD EACH ONE BACK as it lands, or
 # apps will not be able to dlopen it even once the file exists:
-#   libamidi.so libOpenMAXAL.so   audio / media NDK (libOpenSLES.so landed
-#                       2026-09-16 with the media playback port, libaaudio.so
-#                       2026-11-17 with WebView S1; both are listed below).
-#   libcamera2ndk.so    camera NDK.
+#   libamidi.so         audio / media NDK (libOpenSLES.so landed 2026-09-16,
+#                       libaaudio.so landed 2026-11-17, libOpenMAXAL.so landed
+#                       2026-12-03 over libwilhelm.so; all listed below).
+#   libcamera2ndk.so    camera NDK (landed 2026-12-03 backed by OH SA 3008).
 #   libneuralnetworks.so  NNAPI (was nopreload upstream).
 #   libRS.so            RenderScript (deprecated upstream).
 #   libwebviewchromium_plat_support.so   WebView support.
@@ -43,8 +43,12 @@ libsync.so
 libvulkan.so
 libz.so
 libOpenSLES.so
+libOpenMAXAL.so
 # 2026-11-17: the real AOSP libaaudio (ndk group).  Output streams run on the
 # legacy path (AudioTrack -> in-process media.audio_flinger -> OH AudioRenderer);
 # input streams fail to open until the recording chain exists (createRecord is a
 # defined error) -- audio_adapter_design_v3.html 8.2.
 libaaudio.so
+# 2026-12-03: real OH SA 3008 backed libcamera2ndk.so. Marked nopreload so
+# zygote never pulls liboh_kit_ipc/samgr FDs into the pre-fork FD table.
+libcamera2ndk.so nopreload

@@ -753,8 +753,11 @@ void OHDataShareClient::unregisterObserver(const std::string& uri, long observer
 // ==================== OHDataShareClientManager ====================
 
 OHDataShareClientManager& OHDataShareClientManager::getInstance() {
-    static OHDataShareClientManager instance;
-    return instance;
+    // Immortal singleton (RC-30): avoids __cxa_finalize reverse-DSO destruction
+    // calling ~DataShareHelperImpl() after liboh_kit_datashare's static
+    // SubscriberManager recursive_mutex has already been destroyed.
+    static OHDataShareClientManager* instance = new OHDataShareClientManager();
+    return *instance;
 }
 
 long OHDataShareClientManager::createClient(const std::string& bundleName) {

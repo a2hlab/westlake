@@ -274,15 +274,19 @@ public final class AdapterTaskManager {
     }
 
     /**
-     * The original OH root of {@code token}'s task is finishing or gone, so it
-     * will never connect the task's session (the splash-finishes-in-onCreate
-     * case): the next main window of the task may connect it instead.
+     * The original OH root of {@code token}'s task is finishing, gone, or already
+     * superseded on top of the task before connecting its session (e.g. a launcher
+     * / trampoline Activity that called {@code startActivity()} in {@code onCreate}
+     * without immediately calling {@code finish()}, RC-08b): allow the current top
+     * window of the task to connect the task's OH session using {@code rootOhToken}
+     * instead of failing with {@code ADD_INVALID_DISPLAY}.
      */
     public boolean rootWillNotConnect(IBinder token) {
         TaskRecord t = taskOf(token);
         if (t == null || t.sessionId > 0) return false;
         TaskActivityRecord root = recordOf(t.originalRootToken);
-        return root == null || !root.isLive();
+        if (root == null || !root.isLive()) return true;
+        return t.originalRootToken != token && isTaskTop(token);
     }
 
     /** {@code token} is its task's top live Activity (true when it has no task). */

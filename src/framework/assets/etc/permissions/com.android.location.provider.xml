@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wave-8: AOSP frameworks/base/location/lib shared library declaration (AOSP installs this as
+     /system/etc/permissions/com.android.location.provider.xml naming /system/framework/com.android.location.provider.jar).
+     Required by both Official GMS (GeofenceProvider / GeocodeProvider / ActivityRecognitionProvider)
+     and microG (LocationProviderBase / GeocodeProvider). Read by AndroidPackageResolver.libraries(). -->
+<permissions>
+    <library name="com.android.location.provider"
+            file="/system/android/framework/com.android.location.provider.jar" />
+</permissions>

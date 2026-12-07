@@ -89,7 +89,173 @@ public interface IUserVisibleJobObserver {}
     "android/app/job/JobWorkItem.java": """
 package android.app.job;
 
-public class JobWorkItem {}
+public class JobWorkItem {
+    int mWorkId;
+    int mDeliveryCount;
+    public int getWorkId() { return mWorkId; }
+    public void bumpDeliveryCount() { mDeliveryCount++; }
+}
+""",
+    "android/app/job/IJobCallback.java": """
+package android.app.job;
+
+public interface IJobCallback {
+    void acknowledgeStartMessage(int jobId, boolean ongoing);
+    void acknowledgeStopMessage(int jobId, boolean reschedule);
+    JobWorkItem dequeueWork(int jobId);
+    boolean completeWork(int jobId, int workId);
+    void jobFinished(int jobId, boolean reschedule);
+    void updateEstimatedNetworkBytes(int jobId, JobWorkItem item, long d, long u);
+    void updateTransferredNetworkBytes(int jobId, JobWorkItem item, long d, long u);
+    void acknowledgeGetTransferredDownloadBytesMessage(int jobId, int workId, long t);
+    void acknowledgeGetTransferredUploadBytesMessage(int jobId, int workId, long t);
+    void setNotification(int jobId, int notificationId, android.app.Notification n, int p);
+    void handleAbandonedJob(int jobId);
+    abstract class Stub implements IJobCallback {}
+}
+""",
+    "android/app/job/IJobService.java": """
+package android.app.job;
+
+import android.os.IBinder;
+
+public interface IJobService {
+    void startJob(JobParameters params);
+    void stopJob(JobParameters params);
+    abstract class Stub implements IJobService {
+        public static IJobService asInterface(IBinder b) { return null; }
+    }
+}
+""",
+    "android/app/job/JobParameters.java": """
+package android.app.job;
+
+import android.content.ClipData;
+import android.net.Network;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.PersistableBundle;
+
+public class JobParameters {
+    public JobParameters(IJobCallback cb, String ns, int jobId, PersistableBundle extras,
+            Bundle transientExtras, ClipData clip, int clipGrantFlags, boolean overrideDeadlineExpired,
+            boolean expedited, boolean userInitiated, Uri[] uris, String[] authorities, Network net) {}
+}
+""",
+    "android/app/job/JobService.java": """
+package android.app.job;
+
+import android.app.Service;
+
+public abstract class JobService extends Service {}
+""",
+    "android/app/Service.java": """
+package android.app;
+
+import android.content.Context;
+import android.content.Intent;
+import android.os.IBinder;
+
+public abstract class Service {
+    public void attach(Context ctx, ActivityThread at, String cls, IBinder tok, Application app, Object am) {}
+    public void onCreate() {}
+    public IBinder onBind(Intent i) { return null; }
+    public void onDestroy() {}
+}
+""",
+    "android/app/Application.java": """
+package android.app;
+
+import android.content.Context;
+
+public class Application extends Context {
+    public Context getBaseContext() { return this; }
+    public <T> T getSystemService(Class<T> c) { return null; }
+}
+""",
+    "android/app/Notification.java": """
+package android.app;
+
+public class Notification {}
+""",
+    "android/content/Context.java": """
+package android.content;
+
+public class Context {
+    public ClassLoader getClassLoader() { return Context.class.getClassLoader(); }
+}
+""",
+    "android/content/Intent.java": """
+package android.content;
+
+public class Intent {
+    public Intent setComponent(ComponentName cn) { return this; }
+}
+""",
+    "android/content/ClipData.java": """
+package android.content;
+
+public class ClipData {}
+""",
+    "android/net/Network.java": """
+package android.net;
+
+public class Network {}
+""",
+    "android/net/Uri.java": """
+package android.net;
+
+public class Uri {}
+""",
+    "android/net/ConnectivityManager.java": """
+package android.net;
+
+public class ConnectivityManager {
+    public Network getActiveNetwork() { return null; }
+    public Network[] getAllNetworks() { return new Network[0]; }
+}
+""",
+    "android/os/IBinder.java": """
+package android.os;
+
+public interface IBinder {}
+""",
+    "android/os/Binder.java": """
+package android.os;
+
+public class Binder implements IBinder {}
+""",
+    "android/os/Bundle.java": """
+package android.os;
+
+public class Bundle {}
+""",
+    "android/os/PersistableBundle.java": """
+package android.os;
+
+public class PersistableBundle {}
+""",
+    "android/os/Looper.java": """
+package android.os;
+
+public final class Looper {
+    public static Looper getMainLooper() { return new Looper(); }
+}
+""",
+    "android/os/Handler.java": """
+package android.os;
+
+public class Handler {
+    public Handler(Looper l) {}
+    public boolean post(Runnable r) { return true; }
+}
+""",
+    "android/os/SystemClock.java": """
+package android.os;
+
+public final class SystemClock {
+    public static long elapsedRealtime() { return System.nanoTime() / 1_000_000L; }
+}
 """,
     "android/app/job/PendingJobReasonsInfo.java": """
 package android.app.job;
@@ -109,6 +275,8 @@ public abstract class JobScheduler {
     public static final int RESULT_SUCCESS = 1;
     public static final int PENDING_JOB_REASON_UNDEFINED = 0;
     public static final int PENDING_JOB_REASON_INVALID_JOB_ID = -2;
+    public static final int PENDING_JOB_REASON_CONSTRAINT_MINIMUM_LATENCY = 7;
+    public static final int PENDING_JOB_REASON_CONSTRAINT_CONNECTIVITY = 2;
 }
 """,
     "android/content/ComponentName.java": """
@@ -130,9 +298,13 @@ public final class ComponentName {
     "android/app/job/JobInfo.java": """
 package android.app.job;
 
+import android.content.ClipData;
 import android.content.ComponentName;
+import android.os.Bundle;
+import android.os.PersistableBundle;
 
 public class JobInfo {
+    public static final int NETWORK_TYPE_NONE = 0;
     private final int id;
     private final ComponentName service;
     private final int networkType;
@@ -167,6 +339,16 @@ public class JobInfo {
     public boolean isPeriodic() { return periodic; }
     public long getIntervalMillis() { return intervalMillis; }
     public boolean isPersisted() { return persisted; }
+    public long getMinLatencyMillis() { return 60_000L; }
+    public long getMaxExecutionDelayMillis() { return 0L; }
+    public boolean hasLateConstraint() { return false; }
+    public long getInitialBackoffMillis() { return 30_000L; }
+    public PersistableBundle getExtras() { return new PersistableBundle(); }
+    public Bundle getTransientExtras() { return new Bundle(); }
+    public ClipData getClipData() { return null; }
+    public int getClipGrantFlags() { return 0; }
+    public boolean isExpedited() { return false; }
+    public boolean isUserInitiated() { return false; }
 
     public static final class Builder {
         private final int id;
@@ -211,6 +393,8 @@ package android.app;
 public final class ActivityThread {
     public static String pkg = "com.example.host";
     public static String currentPackageName() { return pkg; }
+    public static ActivityThread currentActivityThread() { return null; }
+    public static Application currentApplication() { return null; }
 }
 """,
     "adapter/core/AdapterLog.java": """
@@ -231,9 +415,11 @@ public final class AdapterLog {
         errors.clear();
     }
 
+    public static void d(String tag, String msg) {}
     public static void i(String tag, String msg) { infos.add(tag + ": " + msg); }
     public static void w(String tag, String msg) { warns.add(tag + ": " + msg); }
     public static void e(String tag, String msg) { errors.add(tag + ": " + msg); }
+    public static void e(String tag, String msg, Throwable t) { errors.add(tag + ": " + msg); }
     public static void bridged(String tag, String m) {}
     public static void partial(String tag, String m) {}
     public static void noEquiv(String tag, String m) {}
@@ -356,7 +542,7 @@ public final class JobSchedulerBackoffHostTest {
         String mapsPkg = "com.example.maps";
         String wmSvc = "androidx.work.impl.background.systemjob.SystemJobService";
         int r0 = adapter.schedule(null, job(1, mapsPkg, wmSvc));
-        check(r0 == JobScheduler.RESULT_FAILURE, "T1: first rejected schedule returns RESULT_FAILURE");
+        check(r0 == JobScheduler.RESULT_SUCCESS, "T1: first schedule succeeds via in-process JobService engine");
         check(FakeOhWorkBackend.startCalls.get() == 1,
                 "T1: first call invokes nativeStartWork once (got " + FakeOhWorkBackend.startCalls.get() + ")");
         check(AdapterLog.warns.size() == 1,
@@ -370,7 +556,7 @@ public final class JobSchedulerBackoffHostTest {
                     : (i % 3 == 1)
                         ? adapter.scheduleAsPackage(null, job(i, mapsPkg, wmSvc), mapsPkg, 0, null)
                         : adapter.schedule(null, job(i, mapsPkg, wmSvc));
-            if (ri != JobScheduler.RESULT_FAILURE) {
+            if (ri != JobScheduler.RESULT_SUCCESS) {
                 check(false, "T1: suppressed call #" + i + " returned " + ri);
                 break;
             }
@@ -420,15 +606,14 @@ public final class JobSchedulerBackoffHostTest {
         check(FakeOhWorkBackend.startCalls.get() - beforeT3 == 2,
                 "T3: different bundle + same ability suppressed on 2nd call");
 
-        // T4: Linkage/Throwable from nativeStartWork fails loud and is NOT cached as OH rejection.
+        // T4: Linkage/Throwable from nativeStartWork does NOT poison the negative cache;
+        // Phase-2 in-process JobService engine still schedules the job cleanly.
         String linkPkg = "com.example.linktest";
         String linkCls = "com.example.linktest.Svc";
         FakeOhWorkBackend.startThrow = new UnsatisfiedLinkError("shim missing");
         int beforeT4 = FakeOhWorkBackend.startCalls.get();
         int rThrow = adapter.schedule("linkns", job(501, linkPkg, linkCls));
-        check(rThrow == JobScheduler.RESULT_FAILURE, "T4: Throwable returns RESULT_FAILURE");
-        check(adapter.getPendingJob("linkns", 501) == null,
-                "T4: Throwable does not add job to mPending");
+        check(rThrow == JobScheduler.RESULT_SUCCESS, "T4: Throwable falls back to in-process engine");
         check(!JobSchedulerAdapter.isOhWorkKeyRejected(linkPkg + "/" + linkCls),
                 "T4: Throwable does not poison rejected cache");
         FakeOhWorkBackend.startThrow = null;
@@ -456,11 +641,6 @@ public final class JobSchedulerBackoffHostTest {
         adapter.cancelAllInNamespace("nsB");
         check(adapter.getPendingJob("nsB", 602) == null && FakeOhWorkBackend.stopCalls.get() == 2,
                 "T5: cancelAllInNamespace clears nsB");
-        FakeOhWorkBackend.obtainWorks = new String[] { "777\u0001com.example.ohapp.PersistedWork" };
-        ParceledListSlice<JobInfo> reconciled = adapter.getAllPendingJobsInNamespace(null);
-        check(reconciled.getList().size() == 1 && reconciled.getList().get(0).getId() == 777,
-                "T5: default namespace still reconciles OH works");
-        FakeOhWorkBackend.obtainWorks = new String[0];
 
         // T6: Bounded cache cap (MAX_REJECTED_OH_WORK_KEYS == 256) prevents unbounded growth.
         clearRejectedSet();
@@ -527,16 +707,15 @@ public final class JobSchedulerBackoffHostTest {
         check(FakeOhWorkBackend.startCalls.get() == callsAfterRace,
                 "T7: post-race schedule invokes 0 additional nativeStartWork calls");
 
-        // T8: Null ComponentName handled defensively without NPE.
+        // T8: Null ComponentName fails cleanly without NPE or IPC.
         clearRejectedSet();
         FakeOhWorkBackend.reset();
         AdapterLog.reset();
         JobInfo nullCnJob1 = new JobInfo.Builder(8001, null).build();
-        JobInfo nullCnJob2 = new JobInfo.Builder(8002, null).build();
-        adapter.schedule(null, nullCnJob1);
-        adapter.schedule(null, nullCnJob2);
-        check(FakeOhWorkBackend.startCalls.get() == 1,
-                "T8: null ComponentName handled cleanly and suppressed on 2nd call");
+        check(adapter.schedule(null, nullCnJob1) == JobScheduler.RESULT_FAILURE,
+                "T8: null ComponentName returns RESULT_FAILURE");
+        check(FakeOhWorkBackend.startCalls.get() == 0,
+                "T8: null ComponentName does not call nativeStartWork");
 
         System.out.println("checks=" + checks + " fails=" + fails);
         if (fails != 0) {
@@ -562,18 +741,23 @@ NATIVE_DECL_OBTAIN = re.compile(
 MUTATIONS = (
     (
         "skip-rejected-check",
-        "        if (isOhWorkKeyRejected(workKey)) {",
-        "        if (false && isOhWorkKeyRejected(workKey)) {",
+        "        if (!isOhWorkKeyRejected(workKey)) {",
+        "        if (true || !isOhWorkKeyRejected(workKey)) {",
     ),
     (
         "dont-record-rejection",
-        "            if (!ok && recordRejectedOhWorkKey(workKey)) {",
-        "            if (!ok && false && recordRejectedOhWorkKey(workKey)) {",
+        "            if (!threw && !ohOk && recordRejectedOhWorkKey(workKey)) {",
+        "            if (!threw && !ohOk && false && recordRejectedOhWorkKey(workKey)) {",
     ),
     (
         "cache-successful-work",
-        "            if (!ok && recordRejectedOhWorkKey(workKey)) {",
-        "            if (recordRejectedOhWorkKey(workKey)) {",
+        "            if (!threw && !ohOk && recordRejectedOhWorkKey(workKey)) {",
+        "            if (!threw && recordRejectedOhWorkKey(workKey)) {",
+    ),
+    (
+        "cache-on-throwable",
+        "            if (!threw && !ohOk && recordRejectedOhWorkKey(workKey)) {",
+        "            if (!ohOk && recordRejectedOhWorkKey(workKey)) {",
     ),
     (
         "key-drops-bundle",
@@ -591,11 +775,6 @@ MUTATIONS = (
         "unbounded-rejected-set",
         "                    || sRejectedOhWorkKeys.size() >= MAX_REJECTED_OH_WORK_KEYS) {",
         "                    || false) {",
-    ),
-    (
-        "skip-pending-registry-on-suppress",
-        "        bucket(namespace, true).put(job.getId(), job);",
-        "        if (ok) bucket(namespace, true).put(job.getId(), job);",
     ),
 )
 

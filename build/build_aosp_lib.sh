@@ -273,7 +273,7 @@ GROUP_NDK=(
     # (libmedia_jni -> libmtp/libsonivox/libmediadrmmetrics_consumer/
     # android.hardware.tv.tuner-V2-ndk, libmtp -> libasyncio,
     # libmediadrmmetrics_consumer -> libmediadrmmetrics_full -> libprotobuf-cpp-full).
-    libOpenSLES libmedia_jni libsoundpool
+    libOpenSLES libOpenMAXAL libmedia_jni libsoundpool
     libmtp libasyncio libsonivox
     libmediadrmmetrics_consumer libmediadrmmetrics_full libprotobuf-cpp-full
     # R-041 (AOSP 17): libmedia_jni now needs tuner V3 (V2 dropped), and libmtp

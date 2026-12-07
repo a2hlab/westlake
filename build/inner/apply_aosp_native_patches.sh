@@ -551,6 +551,10 @@ apply_bionic_runtime_patches() {
         # Design: doc/design/compat/bionic_customize_impl_design_v3.html.
         "bionic/libc/bionic/system_property_api.cpp.patch"
         "bionic/libc/system_properties/system_properties.cpp.patch"
+        # [RC-55] Fix Bionic in-process DNS resolver (ANDROID_DNS_MODE=local)
+        # PendingReqInfo UAF: pthread_cond_destroy + free while waiters in
+        # pthread_cond_timedwait still decrement cond.waiters at chunk +8.
+        "bionic/libc/dns/resolv/res_cache.c.patch"
         # contexts_serialized.cpp.patch retired 2026-11-02: AOSP 17 already
         # loads property_info from the area directory in use (R-004).
         # [atrace] pairs with the two libcutils COPY entries above: atrace_init /

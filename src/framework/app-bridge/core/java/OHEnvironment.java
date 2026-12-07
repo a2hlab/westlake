@@ -20,6 +20,15 @@ public final class OHEnvironment {
 
     static {
         System.loadLibrary("oh_adapter_bridge");
+        try {
+            // Load AOSP media_jni first so oh_media_bridge's RegisterNatives
+            // overrides MediaExtractor, MediaMetadataRetriever, ImageReader,
+            // MediaCodecList/MediaCodec (audio), and MediaPlayer cleanly.
+            System.loadLibrary("media_jni");
+            System.loadLibrary("oh_media_bridge");
+        } catch (Throwable t) {
+            android.util.Log.w(TAG, "oh_media_bridge unavailable: " + t);
+        }
     }
 
     private OHEnvironment() {

@@ -422,6 +422,7 @@ org.apache.http.legacy.jar	out/aosp_fwk/org.apache.http.legacy.jar	/system/andro
 android.test.base.jar	out/aosp_fwk/android.test.base.jar	/system/android/framework/android.test.base.jar	0644	-	framework_jar	stop_zygote
 android.test.mock.jar	out/aosp_fwk/android.test.mock.jar	/system/android/framework/android.test.mock.jar	0644	-	framework_jar	stop_zygote
 android.test.runner.jar	out/aosp_fwk/android.test.runner.jar	/system/android/framework/android.test.runner.jar	0644	-	framework_jar	stop_zygote
+com.android.location.provider.jar	out/aosp_fwk/com.android.location.provider.jar	/system/android/framework/com.android.location.provider.jar	0644	-	framework_jar	stop_zygote
 oh-adapter-framework.jar	out/app-bridge/oh-adapter-framework.jar	/system/android/framework/oh-adapter-framework.jar	0644	-	framework_jar	stop_zygote
 adapter-mainline-stubs.jar	out/app-bridge/adapter-mainline-stubs.jar	/system/android/framework/adapter-mainline-stubs.jar	0644	-	framework_jar	stop_zygote
 webview.apk	out/app/webview.apk	/system/android/app/webview/webview.apk	0644	system_file	webview	chunked
@@ -475,6 +476,7 @@ hosts	out/config/assets/etc/hosts	/system/etc/hosts	0644	-	android_etc	-
 otacerts.zip	out/aosp_fwk/otacerts/otacerts.zip	/system/etc/security/otacerts.zip	0644	system_etc_file	android_etc	-
 platform.xml	out/config/assets/etc/permissions/platform.xml	/system/android/etc/permissions/platform.xml	0644	system_etc_file	android_etc	-
 org.apache.http.legacy.xml	out/config/assets/etc/permissions/org.apache.http.legacy.xml	/system/android/etc/permissions/org.apache.http.legacy.xml	0644	system_etc_file	android_etc	-
+com.android.location.provider.xml	out/config/assets/etc/permissions/com.android.location.provider.xml	/system/android/etc/permissions/com.android.location.provider.xml	0644	system_etc_file	android_etc	-
 framework-platform-compat-config.xml	out/aosp_fwk/compatconfig/framework-platform-compat-config.xml	/system/android/etc/compatconfig/framework-platform-compat-config.xml	0644	-	android_etc	stop_zygote
 framework-location-compat-config.xml	out/aosp_fwk/compatconfig/framework-location-compat-config.xml	/system/android/etc/compatconfig/framework-location-compat-config.xml	0644	-	android_etc	stop_zygote
 framework-platformcrashrecovery-compat-config.xml	out/aosp_fwk/compatconfig/framework-platformcrashrecovery-compat-config.xml	/system/android/etc/compatconfig/framework-platformcrashrecovery-compat-config.xml	0644	-	android_etc	stop_zygote

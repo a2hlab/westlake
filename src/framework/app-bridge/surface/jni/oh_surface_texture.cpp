@@ -50,6 +50,7 @@ constexpr uint32_t kTextureExternalOes = 0x8D65u; // GL_TEXTURE_EXTERNAL_OES
 // OH NativeWindowOperation codes used here (external_window.h enum order).
 constexpr int kOpSetBufferGeometry = 0;   // SET_BUFFER_GEOMETRY: [in] int32_t width, [in] int32_t height
 constexpr int kOpGetBufferGeometry = 1;   // GET_BUFFER_GEOMETRY: [out] int32_t *height, [out] int32_t *width
+constexpr int kOpSetTimeout = 10;         // SET_TIMEOUT: [in] int32_t timeoutMs
 constexpr int kOpGetTransform = 15;
 
 // OH graphic_common_c.h codes the JNI contract needs by value.
@@ -100,6 +101,8 @@ struct OhSurfaceTexture {
     std::atomic<bool> listenerSet{false};
     bool singleBuffer = false;
     uint32_t texName = 0;
+    std::atomic<int32_t> lastWidth{0};
+    std::atomic<int32_t> lastHeight{0};
 };
 
 namespace {
@@ -242,6 +245,9 @@ struct OhSurfaceTexture* oh_st_create(JNIEnv* env, int detached, uint32_t texNam
         return nullptr;
     }
     OH_NativeWindow_NativeObjectReference(ohWindow);
+    // Align producer block-wait timeout with Android SurfaceTexture / BufferQueue
+    // consumer stalls (e.g. multi-second UI thread stalls > OH's 3000 ms default).
+    OH_NativeWindow_NativeWindowHandleOpt(ohWindow, kOpSetTimeout, 60000);
 
     auto* st = new OhSurfaceTexture();
     st->image = image;
@@ -386,6 +392,12 @@ int32_t oh_st_get_dataspace(struct OhSurfaceTexture* st) {
 
 void oh_st_set_default_buffer_size(struct OhSurfaceTexture* st, int32_t w, int32_t h) {
     if (!asSt(st) || w <= 0 || h <= 0) return;
+    // Skip redundant calls when geometry has not changed to avoid unnecessary
+    // ProducerSurface mutex contention with an active producer RequestBuffer.
+    if (st->lastWidth.load(std::memory_order_acquire) == w &&
+        st->lastHeight.load(std::memory_order_acquire) == h) {
+        return;
+    }
     // Two writes, because OH's producer RequestBuffer does NOT fall back to the
     // consumer default size (buffer_queue.cpp RequestBufferLocked copies the
     // config as-is; native_window.cpp caches the producer windowConfig from
@@ -400,6 +412,8 @@ void oh_st_set_default_buffer_size(struct OhSurfaceTexture* st, int32_t w, int32
     if (st->ohWindow) {
         rcWindow = OH_NativeWindow_NativeWindowHandleOpt(st->ohWindow, kOpSetBufferGeometry, w, h);
     }
+    st->lastWidth.store(w, std::memory_order_release);
+    st->lastHeight.store(h, std::memory_order_release);
     LOGI("setDefaultBufferSize: st=%{public}p %{public}dx%{public}d consumerRc=%{public}d windowRc=%{public}d",
          st, w, h, rcConsumer, rcWindow);
 }

@@ -31,6 +31,61 @@ public class WindowCallbackBridge {
     private final Object mAndroidWindow; // Android IWindow proxy
     private IWindow mIWindow; // Typed reference (resolved lazily)
 
+    // RC-56: when ActivityRelaunchItem(preserveWindow=false) reuses an OH
+    // SceneSession across a recreated Activity, the native OhSessionStage keeps
+    // its original WindowCallbackBridge (which was constructed with the old
+    // ViewRootImpl$W).  Redirect callbacks from the original root binder to the
+    // replacement window binder so rect/focus/insets/visibility reach the new VRI.
+    private static final java.util.concurrent.ConcurrentHashMap<Integer, android.os.IBinder> sSessionOrigin =
+            new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<android.os.IBinder, android.os.IBinder> sReboundTarget =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void rememberRebindOrigin(int sessionId, android.os.IBinder oldWindowBinder) {
+        if (sessionId > 0 && oldWindowBinder != null) {
+            sSessionOrigin.putIfAbsent(sessionId, oldWindowBinder);
+        }
+    }
+
+    static void rebindSessionWindow(int sessionId, android.os.IBinder newWindowBinder) {
+        if (sessionId <= 0 || newWindowBinder == null) return;
+        android.os.IBinder origin = sSessionOrigin.get(sessionId);
+        if (origin != null) {
+            sReboundTarget.put(origin, newWindowBinder);
+        }
+    }
+
+    static void clearRebindForSession(int sessionId) {
+        if (sessionId <= 0) return;
+        android.os.IBinder origin = sSessionOrigin.remove(sessionId);
+        if (origin != null) {
+            sReboundTarget.remove(origin);
+        }
+    }
+
+    private android.os.IBinder activeWindowBinder() {
+        android.os.IBinder orig = rootBinder();
+        if (orig == null) return null;
+        android.os.IBinder rebound = sReboundTarget.get(orig);
+        return rebound != null ? rebound : orig;
+    }
+
+    private IWindow activeIWindow() {
+        android.os.IBinder orig = rootBinder();
+        android.os.IBinder rebound = orig == null ? null : sReboundTarget.get(orig);
+        if (rebound != null) {
+            IWindow iw = asIWindow(rebound);
+            if (iw != null) return iw;
+        }
+        return mIWindow;
+    }
+
+    private Object activeWindowObject() {
+        android.os.IBinder orig = rootBinder();
+        android.os.IBinder rebound = orig == null ? null : sReboundTarget.get(orig);
+        return rebound != null ? rebound : mAndroidWindow;
+    }
+
     public WindowCallbackBridge(Object androidWindow) {
         mAndroidWindow = androidWindow;
         if (androidWindow instanceof IWindow) {
@@ -42,19 +97,21 @@ public class WindowCallbackBridge {
      * Dispatch app visibility to the Android IWindow.
      */
     private void dispatchAppVisibility(boolean visible) {
-        if (mIWindow != null) {
+        IWindow iw = activeIWindow();
+        if (iw != null) {
             try {
                 // AOSP 17 seqId: 0 under the legacy seq semantics
                 // (always_seq_id_layout DISABLED for this product, R-023).
-                mIWindow.dispatchAppVisibility(visible, 0);
+                iw.dispatchAppVisibility(visible, 0);
             } catch (Exception e) {
                 AdapterLog.e(TAG, "Failed to dispatch app visibility", e);
             }
         } else {
+            Object wObj = activeWindowObject();
             try {
-                java.lang.reflect.Method method = mAndroidWindow.getClass()
+                java.lang.reflect.Method method = wObj.getClass()
                         .getMethod("dispatchAppVisibility", boolean.class);
-                method.invoke(mAndroidWindow, visible);
+                method.invoke(wObj, visible);
             } catch (Exception e) {
                 AdapterLog.e(TAG, "Reflection fallback failed for dispatchAppVisibility", e);
             }
@@ -89,7 +146,7 @@ public class WindowCallbackBridge {
      *     .windowFocusChanged(boolean)  // public, latches + sendMessage
      */
     private void dispatchWindowFocusChanged(boolean focused) {
-        dispatchWindowFocus(mAndroidWindow, focused);
+        dispatchWindowFocus(activeWindowObject(), focused);
     }
 
     // ============================================================
@@ -221,13 +278,14 @@ public class WindowCallbackBridge {
             }
             return;
         }
-        if (left == 0 && top == 0 && mIWindow != null) {
+        IWindow iw = activeIWindow();
+        if (left == 0 && top == 0 && iw != null) {
             int w = right - left;
             int h = bottom - top;
             if (w > 0 && h > 0) {
                 WindowSessionAdapter wsa = WindowSessionAdapter.getInstance();
                 if (wsa != null) {
-                    wsa.onOhWindowRectChanged(mIWindow, w, h);
+                    wsa.onOhWindowRectChanged(iw, w, h);
                 }
             }
         }
@@ -390,9 +448,10 @@ public class WindowCallbackBridge {
             }
             return;
         }
-        if (mIWindow != null) {
+        IWindow iw = activeIWindow();
+        if (iw != null) {
             WindowSessionAdapter wsa = WindowSessionAdapter.getInstance();
-            if (wsa != null) wsa.onOhAvoidAreaChanged(mIWindow);
+            if (wsa != null) wsa.onOhAvoidAreaChanged(iw);
         }
     }
 
@@ -413,9 +472,10 @@ public class WindowCallbackBridge {
         logBridged("UpdateOccupiedAreaChangeInfo",
                 "-> ime() InsetsSource rect=[" + x + "," + y + " " + width + "x" + height + "]");
         if (fanOutImeInsets(x, y, width, height)) return;
-        if (mIWindow != null) {
+        IWindow iw = activeIWindow();
+        if (iw != null) {
             WindowSessionAdapter wsa = WindowSessionAdapter.getInstance();
-            if (wsa != null) wsa.setImeInsets(mIWindow, x, y, width, height);
+            if (wsa != null) wsa.setImeInsets(iw, x, y, width, height);
         }
     }
 
@@ -428,9 +488,10 @@ public class WindowCallbackBridge {
         logBridged("UpdateOccupiedAreaAndRect",
                 "-> ime() InsetsSource rect=[" + x + "," + y + " " + width + "x" + height + "]");
         if (fanOutImeInsets(x, y, width, height)) return;
-        if (mIWindow != null) {
+        IWindow iw = activeIWindow();
+        if (iw != null) {
             WindowSessionAdapter wsa = WindowSessionAdapter.getInstance();
-            if (wsa != null) wsa.setImeInsets(mIWindow, x, y, width, height);
+            if (wsa != null) wsa.setImeInsets(iw, x, y, width, height);
         }
     }
 

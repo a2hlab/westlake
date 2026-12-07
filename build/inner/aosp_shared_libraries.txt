@@ -17,3 +17,5 @@ android.test.base         # frameworks/base/test-base; declared in platform.xml 
                           # REQUIRED for targetSdk <= Q (AndroidTestBaseUpdater; 10 of the library apps).
 android.test.mock         # frameworks/base/test-mock; platform.xml.  Implied by android.test.runner.
 android.test.runner       # frameworks/base/test-runner; platform.xml (dependency="android.test.base:android.test.mock").
+com.android.location.provider # frameworks/base/location/lib; declared by etc/permissions/com.android.location.provider.xml.
+                              # Required by Official GMS (GeofenceProvider/GeocodeProvider/ActivityRecognition) and microG.

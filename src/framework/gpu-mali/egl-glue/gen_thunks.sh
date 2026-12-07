@@ -55,7 +55,7 @@ mkdir -p "$OUT"
 #   eglGetError            T37: reports the glue's own refusals (glue_window.c),
 #                          else the blob's error
 # ----------------------------------------------------------------------------
-TYPED="eglGetDisplay eglQueryString eglGetProcAddress eglCreateWindowSurface eglDestroySurface eglGetError"
+TYPED="eglGetDisplay eglQueryString eglGetProcAddress eglChooseConfig eglGetConfigs eglCreateContext eglCreateWindowSurface eglCreatePbufferSurface eglDestroySurface eglGetError"
 
 # ---- the exported face: every egl* and gl* symbol the blob defines ----------
 # Restricted to FUNC on purpose.  A tail-jump thunk is meaningless for a data
