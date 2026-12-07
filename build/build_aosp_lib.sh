@@ -1200,14 +1200,17 @@ apply_aosp_art_patches || sefail "P0 failed — art patch batch did not apply cl
 # Same self-contained principle as the batches above: a repo sync followed by a
 # plain build_aosp_lib.sh run must still produce the same artifact.
 source "$SCRIPT_DIR/inner/apply_zygote_x_patches.sh"
-# 2026-11-04: the base group skips this step.  No base member (libselinux /
-# libEGL / libGLESv2) needs the zygote-x changes, and the child specialization requires
-# out/oh-kit/liboh_kit_appsec.so, which itself links base's libselinux -- running
-# it here would make base unbuildable until appsec exists.
-if [ "$GROUP" = "base" ]; then
-    selog "base: skip zygote-x patches (no base member needs them; the child specialization needs liboh_kit_appsec, which needs base)"
-else
-    apply_zygote_x_patches || sefail "P0 failed — zygote-x sources or patches did not land"
-fi
+# bionic, base, and core are prerequisites for building oh-kit (liboh_kit_appsec.so
+# links Bionic libc/CRTs, base libselinux, and core liblog); none of them depend on
+# zygote-x's libandroid_runtime child specialization, so skip zygote-x patches here
+# to break the clean-room bootstrap cycle.
+case "$GROUP" in
+    bionic|base|core)
+        selog "$GROUP: skip zygote-x patches (prerequisite for oh-kit/appsec; no $GROUP member needs them)"
+        ;;
+    *)
+        apply_zygote_x_patches || sefail "P0 failed — zygote-x sources or patches did not land"
+        ;;
+esac
 
 dispatch_groups
