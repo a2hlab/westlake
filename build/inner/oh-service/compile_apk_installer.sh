@@ -23,7 +23,7 @@ O="$ADAPTER/out/app-bridge"
 
 CXX=$OH/prebuilts/clang/ohos/linux-x86_64/llvm/bin/clang++
 
-OH_OUT="$OH/out/${OH_PRODUCT_NAME:-wukong100}"
+OH_OUT="$OH/out/${OH_PRODUCT_NAME:-rk3568}"
 if [ ! -d "$OH_OUT" ]; then echo "ERROR: OH output dir not found: $OH_OUT"; exit 1; fi
 
 # Compile/link flags follow OH's own aarch64 musl targets (e.g. libinstalls in

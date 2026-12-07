@@ -10,7 +10,7 @@ All build scripts live in `build/` and run on a **Linux x86_64** cross-compile h
 export ADAPTER_ROOT="$(pwd)"             # auto-detected by build/config.sh
 export OH_ROOT="$HOME/oh"                # OpenHarmony 7.0 source tree
 export AOSP_ROOT="$HOME/aosp"            # AOSP 17.0.0_r1 source tree
-export OH_PRODUCT_NAME="wukong100"       # OH 7.0 --product-name (e.g. wukong100, rk3568, fajita)
+export OH_PRODUCT_NAME="rk3568"          # OH 7.0 --product-name for your target arm64 board
 export PATCHELF="$(command -v patchelf)" # optional; auto-detected via ~/.local/bin, PATH, /usr/bin
 ```
 

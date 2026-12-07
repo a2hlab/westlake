@@ -5,7 +5,6 @@ This directory contains the declarative deployment manifests and device-side ato
 ## Files
 
 - `deploy_manifest.tsv` — Master TAB-separated manifest mapping every artifact under `out/` to its on-device destination path, permissions (`mode`), SELinux label, deployment group (`zygote`, `oh_kit`, `aosp_lib`, `aosp_fwk`, `boot_image`, `adapter`, `gpu`, `oh_service`, `config`), and flags (`boot_critical`, etc.).
-- `manifest_class/oneplus6.tsv` — Board-class overlay format for overriding per-board entries (such as `build.prop`, GPU shim island, and OH service libs) on OnePlus 6 / 6T (`fajita`) targets.
 - `row_push.sh` — Atomic on-device file replacement library (verifies staging file kind & MD5, writes `<dst>.new`, applies `chmod`/`chcon`/`restorecon`, keeps `.bak` for `boot_critical` entries, renames atomically, and reads back MD5 + mode + SELinux label).
 - `cacerts_link.sh` — Sets up `/system/android/etc/security/cacerts` symlink/directory structure on device.
 - `rs_artifact_manifest.tsv` & `verify_rs_bundle.py` — Optional RenderService/graphics bundle verification helpers.

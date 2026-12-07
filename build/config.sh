@@ -16,11 +16,9 @@ OH_ROOT="${OH_ROOT:-$HOME/oh}"
 AOSP_ROOT="${AOSP_ROOT:-$HOME/aosp}"
 
 # OH product configuration
-# Target: DAYU600 (Unisoc UMS9620), arm64, OH 7.0.0.39.  Used as
-# `--product-name wukong100` in build.sh (vendor/revoview/wukong100;
-# update_build_debug_report R-014).  The artifact maps below still describe the
-# rk3568 out/ layout and are re-checked after the first wukong100 build.
-OH_PRODUCT_NAME="${OH_PRODUCT_NAME:-wukong100}"
+# Target: generic arm64 OpenHarmony 7.0 product.
+# Override OH_PRODUCT_NAME for your target OH 7.0 board (e.g. rk3568, fajita, etc.).
+OH_PRODUCT_NAME="${OH_PRODUCT_NAME:-rk3568}"
 
 # OH output directory: $OH_ROOT/out/<product_name>
 detect_oh_output_dir() {
@@ -61,9 +59,9 @@ OH_GN_ARGS="allow_sanitize_debug=true"
 # via ad-hoc scp routes bypassing this map) is the standing reason.
 declare -A OH_ARTIFACTS
 OH_ARTIFACTS[libabilityms.z.so]="ability/ability_runtime/libabilityms.z.so"
-# 2026-11-05 (DAYU600): libmission_list / libwms / libwmutil entries removed.
+# OH 7.0 SceneBoard: libmission_list / libwms / libwmutil entries removed.
 # Their adapter patches (mission-list group, dialog re-parent group) were
-# retired because DAYU600 runs SceneBoard; without patches they would only be the
+# retired because OH 7.0 runs SceneBoard; without patches they would only be the
 # stock 7.0.0.39 build, so they are no longer built, collected or deployed.
 OH_ARTIFACTS[libappms.z.so]="ability/ability_runtime/libappms.z.so"
 OH_ARTIFACTS[libaccountmgr.z.so]="account/os_account/libaccountmgr.z.so"

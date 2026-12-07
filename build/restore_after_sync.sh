@@ -86,7 +86,7 @@
 #
 # IMPORTANT — Honest disclosure (per Post-Completion Feedback Rule):
 #
-#   * All paths use $OH_PRODUCT_NAME (default wukong100) and $HOME-based
+#   * All paths use $OH_PRODUCT_NAME (default rk3568) and $HOME-based
 #      defaults per CLAUDE.md. apply_aosp_java_patches.py accepts
 #      $AOSP_ROOT env var as of 2026-04-11 cleanup.
 #
@@ -121,7 +121,7 @@ ADAPTER_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 # Authoritative defaults per CLAUDE.md (override via env or --flag)
 AOSP_ROOT="${AOSP_ROOT:-$HOME/aosp}"
 OH_ROOT="${OH_ROOT:-$HOME/oh}"
-OH_PRODUCT="${OH_PRODUCT:-wukong100}"   # DAYU600 (Unisoc UMS9620, arm64); update_build_debug_report R-014
+OH_PRODUCT="${OH_PRODUCT:-${OH_PRODUCT_NAME:-rk3568}}"   # Override with OH_PRODUCT_NAME=<target-product>
 OH_OUT_DIR="${OH_OUT_DIR:-$OH_ROOT/out/$OH_PRODUCT}"
 
 DO_AOSP=1
@@ -192,7 +192,7 @@ ${C_BOLD}=======================================================================
 EOF
 
 log_phase "P0 Pre-flight"
-log_info  "OH_CONFIG_FILE is empty — no product config override; the wukong100 product config is left unmodified (no oh_adapter subsystem since 2026-11-05)."
+log_info  "OH_CONFIG_FILE is empty — no product config override; the $OH_PRODUCT product config is left unmodified."
 log_info  "apply_aosp_java_patches.py reads \$AOSP_ROOT env var; this script passes it through."
 
 # Placeholder patch detection — REMOVED 2026-05-21 (check_placeholder_patches.py
@@ -592,7 +592,7 @@ if [ "$DO_AOSP" = "1" ]; then
     fi
 fi
 
-# ---- P4.3 Mali island link manifest (DAYU600: nothing copied) ----
+# ---- P4.3 GPU island link manifest (arm64: staged during build_gpu_shim.sh) ----
 # Design v3 9.1: the driver, its vendor libraries and OH's libc++ /
 # ubsan_minimal / sec_shared are the DEVICE's own files, reached in place or
 # through symlinks; ECS has no byte-identical copy of the device firmware's OH

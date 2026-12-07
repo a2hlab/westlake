@@ -29,7 +29,7 @@
 # policy.31 and file_contexts are in pair_zygote too: the policy names zygote_launcher_exec, which file_contexts
 # gives /system/bin/zygote, so a policy pair without the launcher (and its cfg) would relabel an old zygote the old
 # cfg cannot start (#245 review).  deploy_update deploys them in P2 and the binaries in P8.4 of the same run.
-# Generated 2026-11-09 from ECS ~/adapter/out (DAYU600, arm64).
+# Westlake v2 arm64 deployment manifest (core runtime + optional GPU shim group).
 key	src	dst	mode	label	group	flags
 libappms.z.so	out/oh-service/libappms.z.so	/system/lib64/libappms.z.so	0644	-	oh_service	stop_services
 libbms.z.so	out/oh-service/libbms.z.so	/system/lib64/libbms.z.so	0644	-	oh_service	stop_services,pair_apkset

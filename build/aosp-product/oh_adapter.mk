@@ -3,7 +3,7 @@
 # Only includes App runtime components (no system_server, no system apps)
 #
 
-# DAYU600 userspace is 64-bit only: no 32-bit secondary arch.
+# Westlake v2 userspace is 64-bit arm64 only: no 32-bit secondary arch.
 $(call inherit-product, $(SRC_TARGET_DIR)/product/core_64_bit_only.mk)
 
 PRODUCT_NAME := oh_adapter

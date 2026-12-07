@@ -82,7 +82,7 @@ Configure environment variables before building:
 ```bash
 export OH_ROOT=/path/to/openharmony-7.0
 export AOSP_ROOT=/path/to/aosp-17
-export OH_PRODUCT_NAME=rk3568   # or target OH 7.0 product name (e.g. wukong100, fajita)
+export OH_PRODUCT_NAME=rk3568   # target arm64 OH 7.0 --product-name
 ```
 
 ---
