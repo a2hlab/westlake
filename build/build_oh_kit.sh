@@ -59,8 +59,8 @@ declare -a ALL_TARGETS=(
     "surface"
     "media_foundation"   # histreamer core subset (avcodec stack base)
     # avcodec moved after bms (2026-11-02): its manifest links -loh_kit_bms.
-    "audio_policy"       # OH audio_framework policy/common client stack (audio backend base, audio_adapter_design_v3 ch7.2 甲)
-    "audio_renderer"     # OH audio_framework renderer/stream client stack; depends on audio_policy
+    # audio_policy / audio_renderer moved after accesstoken: their manifests link
+    # -loh_kit_ability, -loh_kit_bms, and -loh_kit_accesstoken.
     "native_image"   # OH_NativeImage (SurfaceTexture backend); depends on surface
     "display_buffer_vdi"   # rk3568 display-buffer VDI (gralloc gbm + libdrm), Bionic build; dlopen'd by display_mapper
     "display_mapper"       # IMapper passthrough (libmapper_service_1.x.z.so face); depends on surface
@@ -97,6 +97,9 @@ declare -a ALL_TARGETS=(
     "netconn"
     # accesstoken (6.8-ACCESSTOKEN, appops domain) — foundation deps only.
     "accesstoken"
+    # audio_policy / audio_renderer: OH audio_framework client stack; link ability, bms, accesstoken.
+    "audio_policy"
+    "audio_renderer"
     # workschedclient (6.8-WORKSCHED, jobscheduler domain) — foundation deps only.
     "workschedclient"
     # power (6.8-POWER, power domain) — foundation deps only. PowerMgrClient +
