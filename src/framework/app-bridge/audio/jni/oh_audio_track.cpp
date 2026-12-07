@@ -479,8 +479,8 @@ void OhAudioTrack::consumerLoop() {
         // Short bounded grace wait (max 4 ms) if producer is mid-write on this 20 ms tick.
         if (copiedFrames < spanFrames && mState == ACTIVE && !mCfg.isStatic) {
             if (mCblk != nullptr) {
-                const int32_t old = __atomic_fetch_or(&mCblk->mFutex, static_cast<int32_t>(CBLK_FUTEX_WAKE), __ATOMIC_SEQ_CST);
-                if (!(old & CBLK_FUTEX_WAKE)) {
+                const int32_t old = __atomic_fetch_or(&mCblk->mFutex, static_cast<int32_t>(::android::CBLK_FUTEX_WAKE), __ATOMIC_SEQ_CST);
+                if (!(old & ::android::CBLK_FUTEX_WAKE)) {
                     (void)syscall(__NR_futex, const_cast<int32_t*>(&mCblk->mFutex), FUTEX_WAKE, INT_MAX);
                 }
             }
@@ -693,7 +693,7 @@ Status OhAudioTrack::start(int32_t* _aidl_return) {
             // deadlocking when OH audio_server rejects StartAudioStream.
             if (mCblk != nullptr) {
                 __atomic_fetch_or(&mCblk->mFlags, static_cast<int32_t>(CBLK_INVALID), __ATOMIC_SEQ_CST);
-                __atomic_fetch_or(&mCblk->mFutex, static_cast<int32_t>(CBLK_FUTEX_WAKE), __ATOMIC_SEQ_CST);
+                __atomic_fetch_or(&mCblk->mFutex, static_cast<int32_t>(::android::CBLK_FUTEX_WAKE), __ATOMIC_SEQ_CST);
                 (void)syscall(__NR_futex, const_cast<int32_t*>(&mCblk->mFutex), FUTEX_WAKE, INT_MAX);
             }
             st = ::android::INVALID_OPERATION;

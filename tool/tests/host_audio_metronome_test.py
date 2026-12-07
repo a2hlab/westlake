@@ -82,7 +82,7 @@ MUTANTS = [
     (
         "skip-cblk-invalid-on-start-fail",
         TRACK_CPP,
-        "            if (mCblk != nullptr) {\n                __atomic_fetch_or(&mCblk->mFlags, static_cast<int32_t>(CBLK_INVALID), __ATOMIC_SEQ_CST);\n                __atomic_fetch_or(&mCblk->mFutex, static_cast<int32_t>(CBLK_FUTEX_WAKE), __ATOMIC_SEQ_CST);\n                (void)syscall(__NR_futex, const_cast<int32_t*>(&mCblk->mFutex), FUTEX_WAKE, INT_MAX);\n            }",
+        "            if (mCblk != nullptr) {\n                __atomic_fetch_or(&mCblk->mFlags, static_cast<int32_t>(CBLK_INVALID), __ATOMIC_SEQ_CST);\n                __atomic_fetch_or(&mCblk->mFutex, static_cast<int32_t>(::android::CBLK_FUTEX_WAKE), __ATOMIC_SEQ_CST);\n                (void)syscall(__NR_futex, const_cast<int32_t*>(&mCblk->mFutex), FUTEX_WAKE, INT_MAX);\n            }",
         "            // mutant: CBLK_INVALID and futex wake omitted on Start failure",
         "T4",
     ),
@@ -362,7 +362,7 @@ struct ExtendedTimestamp {
 #define CBLK_FORCEREADY 0x02
 #define CBLK_INVALID    0x04
 #define CBLK_DISABLED   0x08
-#define CBLK_FUTEX_WAKE 0x01
+enum { CBLK_FUTEX_WAKE = 0x01 };
 
 struct audio_track_cblk_t {
     volatile int32_t mServer = 0;
@@ -1031,11 +1031,11 @@ ProducerStats WriteFramesBlocking(const TrackMemoryView& v, size_t totalFrames, 
                                           ? (v.frameCount - static_cast<size_t>(filled))
                                           : 0;
             if (freeFrames == 0) {
-                const int32_t old = __atomic_fetch_and(&v.cblk->mFutex, ~CBLK_FUTEX_WAKE, __ATOMIC_SEQ_CST);
-                if (!(old & CBLK_FUTEX_WAKE)) {
+                const int32_t old = __atomic_fetch_and(&v.cblk->mFutex, ~android::CBLK_FUTEX_WAKE, __ATOMIC_SEQ_CST);
+                if (!(old & android::CBLK_FUTEX_WAKE)) {
                     struct timespec ts{2, 0};
                     const long rc = syscall(__NR_futex, const_cast<int32_t*>(&v.cblk->mFutex),
-                                            FUTEX_WAIT, old & ~CBLK_FUTEX_WAKE, &ts);
+                                            FUTEX_WAIT, old & ~android::CBLK_FUTEX_WAKE, &ts);
                     if (rc == -1 && errno == ETIMEDOUT) {
                         stats.timedOut = true;
                         return stats;
@@ -1608,7 +1608,7 @@ void RunT4() {
 
     Check(st.isOk() && startRc == ::android::INVALID_OPERATION, "T4", "start() returns INVALID_OPERATION on OH Start failure");
     Check((flagsAfterFail & CBLK_INVALID) != 0, "T4", "CBLK_INVALID set on start() failure");
-    Check((futexAfterFail & CBLK_FUTEX_WAKE) != 0, "T4", "CBLK_FUTEX_WAKE set on start() failure");
+    Check((futexAfterFail & android::CBLK_FUTEX_WAKE) != 0, "T4", "CBLK_FUTEX_WAKE set on start() failure");
     Check(!waiterTimedOut.load() && wakeMs < 400.0, "T4", "FUTEX_WAIT sleeper woken promptly");
     Check(waiterSawInvalid.load(), "T4", "woken sleeper observed CBLK_INVALID");
 
