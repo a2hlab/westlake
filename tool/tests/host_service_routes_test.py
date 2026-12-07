@@ -293,6 +293,8 @@ SSR = FB + 'core/java/android/app/SystemServiceRegistry.java'
 TM = FB + 'telephony/java/android/telephony/TelephonyManager.java'
 APP = FB + 'core/java/android/app/'
 TSM = FB + 'core/java/android/os/TelephonyServiceManager.java'
+BSM = FB + 'core/java/android/os/BluetoothServiceManager.java'
+BT_ADAPTER = 'packages/modules/Bluetooth/framework/java/android/bluetooth/BluetoothAdapter.java'
 MSM = FB + 'media/java/android/media/MediaServiceManager.java'
 JOB_INIT = FB + 'apex/jobscheduler/framework/java/android/app/job/JobSchedulerFrameworkInitializer.java'
 CONN_INIT = 'packages/modules/Connectivity/framework/src/android/net/ConnectivityFrameworkInitializer.java'
@@ -609,6 +611,44 @@ NAME_SOURCES = [
     (FB + 'core/java/android/view/WindowManagerGlobal.java',
      'IWindowManager.Stub.asInterface(\n'
      '                        ServiceManager.getService("window"))'),
+    (SSR,
+     'final IBinder binder =\n'
+     '                                ServiceManager.getServiceOrThrow(Context.AUTH_SERVICE);\n'
+     '                        final IAuthService service =\n'
+     '                                IAuthService.Stub.asInterface(binder);'),
+    (FB + 'services/core/java/com/android/server/biometrics/AuthService.java',
+     'return IBiometricService.Stub.asInterface(\n'
+     '                    ServiceManager.getService(Context.BIOMETRIC_SERVICE));'),
+    (SSR,
+     'IBinder iBinder =\n'
+     '                                ServiceManager.getServiceOrThrow(Context.MEDIA_METRICS_SERVICE);\n'
+     '                        IMediaMetricsManager service =\n'
+     '                                IMediaMetricsManager.Stub.asInterface(iBinder);'),
+    (SSR,
+     'IBinder b = ServiceManager.getService(Context.VPN_MANAGEMENT_SERVICE);\n'
+     '                IVpnManager service = IVpnManager.Stub.asInterface(b);'),
+    (BSM,
+     'public ServiceRegisterer getBluetoothManagerServiceRegisterer() {\n'
+     '        return new ServiceRegisterer(BLUETOOTH_MANAGER_SERVICE);',
+     BT_ADAPTER,
+     'IBluetoothManager.Stub.asInterface(\n'
+     '                        manager.getBluetoothManagerServiceRegisterer().get());',
+     'getBluetoothManagerServiceRegisterer()'),
+    (SSR,
+     'IBinder b = ServiceManager.getServiceOrThrow(Context.USB_SERVICE);\n'
+     '                return new UsbManager(ctx, IUsbManager.Stub.asInterface(b));'),
+    (APP + 'SearchManager.java',
+     'mService = ISearchManager.Stub.asInterface(\n'
+     '                ServiceManager.getServiceOrThrow(Context.SEARCH_SERVICE));'),
+    (APP + 'StatusBarManager.java',
+     'mService = IStatusBarService.Stub.asInterface(\n'
+     '                    ServiceManager.getService(Context.STATUS_BAR_SERVICE));'),
+    (CONN_T_INIT,
+     'SystemServiceRegistry.registerContextAwareService(\n'
+     '                Context.NSD_SERVICE,\n'
+     '                NsdManager.class,\n'
+     '                (context, serviceBinder) -> {\n'
+     '                    INsdManager service = INsdManager.Stub.asInterface(serviceBinder);'),
 ]
 AS_INTERFACE = re.compile(r'\b(\w+)\.Stub\s*\.asInterface\(')
 NAME_CALL = re.compile(r'\b(?:getService|getServiceOrThrow|checkService|ServiceRegisterer|registerContextAwareService)\(\s*'
@@ -618,6 +658,7 @@ REGISTRAR_PINS = [
     (SSR, '    public static <TServiceClass> void registerContextAwareService(\n'),
     (SSR, 'ServiceManager.getServiceOrThrow(serviceName)'),
     (TSM, '            return ServiceManager.getService(mServiceName);\n'),
+    (BSM, '            return ServiceManager.getService(mServiceName);\n'),
     (MSM, '            return ServiceManager.getService(mServiceName);\n'),
 ]
 
