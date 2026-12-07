@@ -8,6 +8,7 @@
  * full Device/Context/MessageThread/Element/Type/Allocation lifecycle.
  */
 
+#include <time.h>
 #include <android/bitmap.h>
 #include <android/log.h>
 #include <jni.h>
