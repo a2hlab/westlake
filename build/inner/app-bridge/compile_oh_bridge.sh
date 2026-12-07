@@ -227,7 +227,7 @@ for m in "${STAGE_MODULES[@]}"; do
                 -I"$ABILITY_PRISTINE/foundation/distributeddatamgr/relational_store/interfaces/inner_api/rdb/include"
                 -I"$ABILITY_PRISTINE/foundation/distributeddatamgr/relational_store/interfaces/inner_api/dataability/include"
                 -I"$ABILITY_PRISTINE/foundation/distributeddatamgr/relational_store/interfaces/inner_api/appdatafwk/include"
-                -I"$ABILITY_PRISTINE/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include"
+                -I"$SHIM_OUT/src-ability/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include"
                 -I"$ABILITY_PRISTINE/third_party/jsoncpp/include"
                 -I"$ABASE_P/interfaces/kits/native/session_info/include"
                 -I"$ART_P/interfaces/kits/native/ability/native"
@@ -237,7 +237,7 @@ for m in "${STAGE_MODULES[@]}"; do
             for d in "$ART_P"/interfaces/inner_api/ability_manager/include/*/ \
                      "$ART_P"/interfaces/inner_api/app_manager/include/*/ \
                      "$ART_P"/services/abilitymgr/include/*/ \
-                     "$ABILITY_PRISTINE"/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/*/; do
+                     "$SHIM_OUT/src-ability"/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/*/; do
                 [ -d "$d" ] && STAGE_INC+=(-I"${d%/}")
             done
             ;;
