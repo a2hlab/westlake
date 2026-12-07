@@ -10,6 +10,7 @@
 #define ALOGE(...) LOGE(__VA_ARGS__)
 #include <atomic>
 #include "audio_output_registry.h"
+#include "oh_audio_port.h"
 // Honest-degradation logging: these methods have no OH backend yet and return
 // EX_UNSUPPORTED_OPERATION.  Callers (libaudioclient / OpenSL ES) retry them in
 // tight loops -- getOutput alone emitted 12k+ E lines during one video open
