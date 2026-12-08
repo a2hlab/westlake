@@ -105,13 +105,25 @@ public final class UserManagerAdapter extends IUserManager.Stub implements IUser
     @Override public void setUserName(int p0, java.lang.String p1) { }
     @Override public void setUserIcon(int p0, android.graphics.Bitmap p1) { }
     @Override public android.os.ParcelFileDescriptor getUserIcon(int p0) { return null; }
-    @Override public android.content.pm.UserInfo getPrimaryUser() { return null; }
+    private static android.content.pm.UserInfo makePrimaryUserInfo(int userId) {
+        return new android.content.pm.UserInfo(
+                userId, "Owner", null,
+                android.content.pm.UserInfo.FLAG_PRIMARY
+                        | android.content.pm.UserInfo.FLAG_ADMIN
+                        | android.content.pm.UserInfo.FLAG_INITIALIZED);
+    }
+
+    @Override public android.content.pm.UserInfo getPrimaryUser() { return makePrimaryUserInfo(0); }
     @Override public int getMainUserId() { return 0; }
     // getPreviousFullUserToEnterForeground was removed in AOSP 17 (see
     // getPreviousUserToEnterForeground below).
-    @Override public java.util.List<android.content.pm.UserInfo> getUsers(boolean excludeDying) { return java.util.Collections.emptyList(); }
-    @Override public java.util.List<android.content.pm.UserInfo> getProfiles(int p0, boolean p1) { return java.util.Collections.emptyList(); }
-    @Override public int[] getProfileIds(int p0, boolean p1) { return new int[0]; }
+    @Override public java.util.List<android.content.pm.UserInfo> getUsers(boolean excludeDying) {
+        return java.util.Collections.singletonList(makePrimaryUserInfo(0));
+    }
+    @Override public java.util.List<android.content.pm.UserInfo> getProfiles(int userId, boolean enabledOnly) {
+        return java.util.Collections.singletonList(makePrimaryUserInfo(userId));
+    }
+    @Override public int[] getProfileIds(int userId, boolean enabledOnly) { return new int[] { userId }; }
 
     @Override public boolean canAddMoreUsersOfType(java.lang.String p0) { return false; }
     @Override public int getRemainingCreatableUserCount(java.lang.String p0) { return 0; }
@@ -119,7 +131,7 @@ public final class UserManagerAdapter extends IUserManager.Stub implements IUser
     @Override public boolean canAddMoreProfilesToUser(java.lang.String p0, int p1, boolean p2) { return false; }
 
     @Override public android.content.pm.UserInfo getProfileParent(int p0) { return null; }
-    @Override public boolean isSameProfileGroup(int p0, int p1) { return false; }
+    @Override public boolean isSameProfileGroup(int userId, int otherUserId) { return userId == otherUserId; }
     @Override public boolean isHeadlessSystemUserMode() { return false; }
     @Override public boolean isUserOfType(int p0, java.lang.String p1) { return false; }
     @Override public android.content.pm.UserInfo getUserInfo(int p0) { return null; }

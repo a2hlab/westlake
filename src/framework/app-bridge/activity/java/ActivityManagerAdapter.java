@@ -1498,6 +1498,23 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
             return 0;
         }
 
+        // Explicit non-M403 broadcast targeting an own-package manifest BroadcastReceiver
+        // (e.g. AlarmManager PendingIntent.getBroadcast(ctx, ..., Receiver.class)): OH CES
+        // only reaches dynamically registered receivers, so dispatch static own-app receivers
+        // in-process on the main Looper while preserving ordered resultTo delivery.
+        if (!m403Action
+                && (intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0
+                && intent.getComponent() != null) {
+            String ownPkg = android.app.ActivityThread.currentPackageName();
+            android.content.ComponentName comp = intent.getComponent();
+            if (ownPkg != null && ownPkg.equals(comp.getPackageName())
+                    && comp.getClassName() != null && !comp.getClassName().isEmpty()) {
+                dispatchOwnManifestReceiver(new Intent(intent), comp.getClassName(),
+                        resultTo, resultCode, resultData, map, serialized);
+                return 0;
+            }
+        }
+
         // Convert Intent action to OH event name
         String ohAction = BroadcastEventConverter.androidActionToOH(intent.getAction());
         if (ohAction == null) {
@@ -1533,6 +1550,49 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         }
 
         return result;
+    }
+
+    private static void dispatchOwnManifestReceiver(
+            final Intent intent,
+            final String className,
+            final IIntentReceiver resultTo,
+            final int initialCode,
+            final String initialData,
+            final Bundle initialExtras,
+            final boolean ordered) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+            int resCode = initialCode;
+            String resData = initialData;
+            Bundle resExtras = initialExtras;
+            try {
+                android.app.Application app = android.app.ActivityThread.currentApplication();
+                if (app != null) {
+                    ClassLoader cl = app.getClassLoader();
+                    Class<?> cls = cl.loadClass(className);
+                    if (android.content.BroadcastReceiver.class.isAssignableFrom(cls)) {
+                        android.content.BroadcastReceiver br =
+                                (android.content.BroadcastReceiver) cls.getDeclaredConstructor().newInstance();
+                        br.setPendingResult(new android.content.BroadcastReceiver.PendingResult(
+                                resCode, resData, resExtras,
+                                0 /* TYPE_COMPONENT */, ordered, false, null,
+                                android.os.UserHandle.myUserId(), intent.getFlags()));
+                        br.onReceive(app.getApplicationContext(), intent);
+                        resCode = br.getResultCode();
+                        resData = br.getResultData();
+                        resExtras = br.getResultExtras(false);
+                    }
+                }
+            } catch (Throwable t) {
+                AdapterLog.w(TAG, "dispatchOwnManifestReceiver(" + className + ") failed: " + t);
+            }
+            if (resultTo != null) {
+                try {
+                    resultTo.performReceive(intent, resCode, resData, resExtras, ordered, false,
+                            android.os.UserHandle.myUserId());
+                } catch (Throwable ignored) {
+                }
+            }
+        });
     }
 
     // [BRIDGED] unbroadcastIntent -> OH CES.RemoveStickyCommonEvent

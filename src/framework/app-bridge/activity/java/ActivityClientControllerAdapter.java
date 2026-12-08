@@ -744,6 +744,26 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
                 AdapterLog.partial(TAG, "finishActivity: ISession::TerminateSession(session "
                         + ownTask.sessionId + ") unavailable rc=" + src);
                 if (!PendingOhLaunchGate.canSendAmsFallback(token, ohAddr)) return true;
+            } else if (ohAddr != null && ohAddr != 0L) {
+                // RC-47: Root Activity finished in onCreate() before adding any Android window
+                // (e.g. Theme.NoDisplay trampoline). Connect & terminate the allocated SceneBoard
+                // session so SceneBoard dismisses the placeholder and returns focus to the caller.
+                String pkg = android.app.ActivityThread.currentPackageName();
+                String abName = null;
+                android.app.ActivityThread at = android.app.ActivityThread.currentActivityThread();
+                if (at != null) {
+                    android.app.Activity act = at.getActivity(token);
+                    if (act != null && act.getComponentName() != null) {
+                        abName = act.getComponentName().getClassName();
+                    }
+                }
+                int hrc = adapter.window.WindowSessionAdapter.terminateUnconnectedSession(
+                        ohAddr, pkg, abName, code);
+                if (hrc == 0) {
+                    AdapterLog.i(TAG, "finishActivity: RC-47 headless root -> terminateUnconnectedSession(0x"
+                            + Long.toHexString(ohAddr) + ", code=" + code + ") rc=0");
+                    return true;
+                }
             }
             if (ohAddr != null && ohAddr != 0L) {
                 int rc = nativeTerminateAbilityByTokenAddr(ohAddr, code);

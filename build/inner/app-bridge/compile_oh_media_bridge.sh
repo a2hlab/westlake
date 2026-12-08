@@ -1,0 +1,206 @@
+#!/bin/bash
+# ============================================================================
+# compile_oh_media_bridge.sh — Build Bionic arm64 liboh_media_bridge.so
+# ============================================================================
+# Builds static Bionic arm64 FFmpeg (from $OH_ROOT/third_party/ffmpeg with the
+# RC-64 binary-seek init patch) out-of-tree, then compiles and links the 7
+# media JNI bridge TUs (MediaExtractor, MediaMetadataRetriever, MediaCodec,
+# MediaPlayer, ImageReader, AudioDevices, common) into:
+#   out/app-bridge/liboh_media_bridge.so
+#
+# Invoked via: bash build/build_adapter.sh --target=liboh_media_bridge.so
+# ============================================================================
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BUILD_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+source "$BUILD_DIR/config.sh"
+source "$BUILD_DIR/inner/oh-kit/shim_env.sh"
+
+CLEAN=0
+for arg in "$@"; do
+    case "$arg" in
+        --clean) CLEAN=1 ;;
+        *) log_error "compile_oh_media_bridge: unknown arg: $arg"; exit 1 ;;
+    esac
+done
+
+OUT_DIR="$ADAPTER_OUT/app-bridge"
+OBJ_DIR="$OUT_DIR/obj-media-bridge"
+FF_WORK="$OUT_DIR/ffmpeg-work"
+FF_SRC="$FF_WORK/src"
+FF_BUILD="$FF_WORK/build"
+FF_INST="$FF_WORK/install"
+OUT_SO="$OUT_DIR/liboh_media_bridge.so"
+MEDIA_DIR="$ADAPTER_ROOT/src/framework/app-bridge/media"
+FF_PATCH="$MEDIA_DIR/patches/0001-ffmpeg-ff-seek-frame-binary-init-pos-min-max.patch"
+
+[ "$CLEAN" = "1" ] && rm -rf "$OBJ_DIR" "$FF_WORK" "$OUT_SO"
+mkdir -p "$OBJ_DIR" "$OUT_DIR"
+
+[ -f "$OUT_DIR/liboh_adapter_bridge.so" ] || {
+    log_error "liboh_adapter_bridge.so missing — build --target=liboh_adapter_bridge.so first"
+    exit 1
+}
+for k in liboh_kit_avcodec.so liboh_kit_surface.so liboh_kit_native_image.so liboh_kit_hilog.so liboh_kit_utils.so; do
+    [ -f "$SHIM_OUT/$k" ] || { log_error "$k missing — run build_oh_kit.sh first"; exit 1; }
+done
+
+# ----------------------------------------------------------------------------
+# Step 1: Build static Bionic arm64 FFmpeg out-of-tree from $OH_ROOT/third_party/ffmpeg
+# ----------------------------------------------------------------------------
+FF_UPSTREAM="${FFMPEG_SRC_DIR:-$OH_ROOT/third_party/ffmpeg}"
+if [ ! -f "$FF_INST/lib/libavformat.a" ] || [ ! -f "$FF_INST/lib/libavcodec.a" ]; then
+    [ -d "$FF_UPSTREAM" ] || {
+        log_error "FFmpeg source missing at $FF_UPSTREAM (set OH_ROOT or FFMPEG_SRC_DIR)"
+        exit 1
+    }
+    log_info "media_bridge: staging FFmpeg from $FF_UPSTREAM"
+    rm -rf "$FF_SRC" "$FF_BUILD" "$FF_INST"
+    mkdir -p "$FF_SRC" "$FF_BUILD" "$FF_INST"
+    rsync -a --exclude='.git' "$FF_UPSTREAM/" "$FF_SRC/"
+    chmod +x "$FF_SRC/configure" "$FF_SRC/ffbuild/"*.sh 2>/dev/null || true
+
+    if [ -f "$FF_PATCH" ]; then
+        log_info "media_bridge: applying $(basename "$FF_PATCH")"
+        if ! patch -d "$FF_SRC" -p1 --dry-run < "$FF_PATCH" >/dev/null 2>&1; then
+            log_warn "media_bridge: $(basename "$FF_PATCH") already applied or skipped"
+        else
+            patch -d "$FF_SRC" -p1 < "$FF_PATCH"
+        fi
+    fi
+
+    # Tiny Bionic clang wrapper so FFmpeg's configure passes all sysroot include + link flags
+    CC_WRAP="$FF_WORK/bionic-cc.sh"
+    cat > "$CC_WRAP" <<WRAP
+#!/bin/bash
+exec "$SHIM_CC" $(printf '%q ' "${SHIM_CFLAGS_BASE[@]}") \\
+    -L"$SHIM_BIONIC_LIBS" -L"$ADAPTER_OUT/aosp_lib/core" "\$@"
+WRAP
+    chmod +x "$CC_WRAP"
+
+    log_info "media_bridge: configuring static Bionic arm64 FFmpeg"
+    (
+        cd "$FF_BUILD"
+        "$FF_SRC/configure" \
+            --prefix="$FF_INST" \
+            --target-os=android \
+            --arch=aarch64 \
+            --cpu=armv8-a \
+            --enable-cross-compile \
+            --cc="$CC_WRAP" \
+            --ar="$SHIM_CLANGBIN/llvm-ar" \
+            --nm="$SHIM_NM" \
+            --ranlib="$SHIM_CLANGBIN/llvm-ranlib" \
+            --strip="$SHIM_STRIP" \
+            --extra-cflags="-fPIC -O2 -DANDROID" \
+            --extra-ldflags="-nostdlib -L$SHIM_BIONIC_LIBS -lc -lm -ldl $SHIM_BUILTINS" \
+            --enable-static --disable-shared \
+            --disable-programs --disable-doc \
+            --disable-avdevice --disable-avfilter --disable-postproc \
+            --disable-network --disable-vulkan --disable-asm \
+            --disable-everything \
+            --enable-protocol="file,pipe" \
+            --enable-demuxer="mov,matroska,mp3,aac,ogg,flac,wav,mpegts,flv,amr,m4v,h264,hevc,adts" \
+            --enable-parser="h264,hevc,vp8,vp9,mpeg4video,aac,aac_latm,mpegaudio,opus,vorbis,flac" \
+            --enable-bsf="h264_mp4toannexb,hevc_mp4toannexb,aac_adtstoasc,extract_extradata" \
+            --enable-decoder="h264,hevc,vp8,vp9,mpeg4,mjpeg,png,aac,aac_latm,mp3,mp3float,opus,vorbis,flac,amrnb,amrwb,pcm_s16le,pcm_s16be,pcm_u8,pcm_f32le,pcm_alaw,pcm_mulaw" \
+            --enable-swscale --enable-swresample --enable-pic
+        make -j"$(nproc)"
+        make install
+    )
+    log_ok "media_bridge: static FFmpeg built in $FF_INST"
+fi
+
+# ----------------------------------------------------------------------------
+# Step 2: Compile the 7 media JNI bridge TUs
+# ----------------------------------------------------------------------------
+SRCS=(
+    "$MEDIA_DIR/jni/oh_media_bridge_common.cpp"
+    "$MEDIA_DIR/jni/oh_media_extractor.cpp"
+    "$MEDIA_DIR/jni/oh_media_metadata_retriever.cpp"
+    "$MEDIA_DIR/jni/oh_media_codec.cpp"
+    "$MEDIA_DIR/jni/oh_media_player.cpp"
+    "$MEDIA_DIR/jni/oh_image_reader.cpp"
+    "$MEDIA_DIR/jni/oh_audio_devices.cpp"
+)
+
+SFS="$SHIM_OUT/src-surface"
+NIS="$SHIM_OUT/src-native_image"
+AVS="$SHIM_OUT/src-avcodec"
+
+INC_FLAGS=(
+    -I"$MEDIA_DIR/jni"
+    -I"$FF_INST/include"
+    -I"$AOSP_ROOT/libnativehelper/include_jni"
+    -I"$AOSP_ROOT/system/logging/liblog/include"
+    -I"$AOSP_ROOT/frameworks/native/libs/nativewindow/include"
+    -I"$AOSP_ROOT/frameworks/native/include"
+    -I"$AOSP_ROOT/frameworks/av/media/ndk/include"
+    -I"$ADAPTER_ROOT/src/framework/app-bridge/core/jni"
+    -I"$SHIM_OUT/src-utils/commonlibrary/c_utils/base/include"
+    -I"$SHIM_OUT/src-hilog/base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    -I"$SFS/foundation/graphic/graphic_surface/interfaces/inner_api/surface"
+    -I"$SFS/foundation/graphic/graphic_surface/interfaces/inner_api/common"
+    -I"$SFS/foundation/graphic/graphic_surface/interfaces/inner_api/buffer_handle"
+    -I"$SFS/foundation/graphic/graphic_surface/surface/include"
+    -I"$NIS/foundation/graphic/graphic_2d/interfaces/inner_api/surface"
+    -I"$AVS/foundation/multimedia/av_codec/interfaces/kits/c"
+    -I"$AVS/foundation/multimedia/media_foundation/interface/kits/c"
+)
+
+OBJS=()
+for s in "${SRCS[@]}"; do
+    base="$(basename "$s" .cpp)"
+    obj="$OBJ_DIR/$base.o"
+    log_info "media_bridge: CC $base.cpp"
+    "$SHIM_CXX" "${SHIM_CXXFLAGS_BASE[@]}" "${INC_FLAGS[@]}" \
+        -fPIC -O2 -std=c++17 \
+        -c "$s" -o "$obj"
+    OBJS+=("$obj")
+done
+
+# ----------------------------------------------------------------------------
+# Step 3: Link liboh_media_bridge.so (exclude FFmpeg archive symbols from dynsym)
+# ----------------------------------------------------------------------------
+LIB_DIRS=(
+    -L"$OUT_DIR"
+    -L"$SHIM_OUT"
+    -L"$SHIM_BIONIC_LIBS"
+    -L"$ADAPTER_OUT/aosp_lib/core"
+    -L"$ADAPTER_OUT/aosp_lib/base"
+    -L"$ADAPTER_OUT/aosp_lib/graphics"
+    -L"$ADAPTER_OUT/aosp_lib/runtime"
+    -L"$ADAPTER_OUT/aosp_lib/ndk"
+    -L"$ADAPTER_OUT/aosp_lib/spawn"
+)
+
+log_info "media_bridge: linking liboh_media_bridge.so"
+"$SHIM_CXX" "${SHIM_ARCHFLAGS[@]}" "${SHIM_ARCH_LDFLAGS[@]}" \
+    -shared -nostdlib \
+    -Wl,-soname,liboh_media_bridge.so \
+    -Wl,--exclude-libs,ALL \
+    -Wl,--no-undefined \
+    -Wl,--allow-shlib-undefined \
+    "${LIB_DIRS[@]}" \
+    "${OBJS[@]}" \
+    "$FF_INST/lib/libavformat.a" \
+    "$FF_INST/lib/libavcodec.a" \
+    "$FF_INST/lib/libswscale.a" \
+    "$FF_INST/lib/libswresample.a" \
+    "$FF_INST/lib/libavutil.a" \
+    -loh_kit_avcodec -loh_kit_surface -loh_kit_native_image \
+    -loh_kit_hilog -loh_kit_utils -loh_adapter_bridge \
+    -landroid_runtime -landroid -lmediandk -lnativewindow \
+    -llog -lz -lc++ -lm -ldl -lc "$SHIM_BUILTINS" "$SHIM_UNWIND" \
+    -o "$OUT_SO"
+
+"$SHIM_STRIP" --strip-unneeded "$OUT_SO"
+
+"$SHIM_NM" -D --defined-only "$OUT_SO" | grep -q ' T JNI_OnLoad$' || {
+    log_error "media_bridge: JNI_OnLoad not exported!"
+    exit 1
+}
+
+shim_check_closure "$OUT_SO"
+log_ok "liboh_media_bridge.so: $(stat -c%s "$OUT_SO") bytes, md5 $(md5sum "$OUT_SO" | awk '{print $1}')"

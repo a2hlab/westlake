@@ -42,6 +42,8 @@ export BUILD_INNER_INVOKED=1
 
 declare -a ALL_TARGETS=(
     "liboh_adapter_bridge.so"
+    "libcamera2ndk.so"
+    "liboh_media_bridge.so"
     "oh-adapter-framework.jar"
 )
 
@@ -162,6 +164,14 @@ for t in "${TARGETS[@]}"; do
         liboh_adapter_bridge.so)
             log_info "[$t] dispatching to inner/app-bridge/compile_oh_bridge.sh"
             dispatch "$t" "$SCRIPT_DIR/inner/app-bridge/compile_oh_bridge.sh" "${FORWARD_ARGS[@]}"
+            ;;
+        libcamera2ndk.so)
+            log_info "[$t] dispatching to inner/app-bridge/compile_oh_camera2ndk.sh"
+            dispatch "$t" "$SCRIPT_DIR/inner/app-bridge/compile_oh_camera2ndk.sh" "${FORWARD_ARGS[@]}"
+            ;;
+        liboh_media_bridge.so)
+            log_info "[$t] dispatching to inner/app-bridge/compile_oh_media_bridge.sh"
+            dispatch "$t" "$SCRIPT_DIR/inner/app-bridge/compile_oh_media_bridge.sh" "${FORWARD_ARGS[@]}"
             ;;
         oh-adapter-framework.jar)
             log_info "[$t] dispatching to inner/app-bridge/compile_oh_adapter_framework.sh"

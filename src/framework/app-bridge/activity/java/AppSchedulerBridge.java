@@ -431,6 +431,23 @@ public class AppSchedulerBridge {
                     deduplicateBindProviders(
                             adapter.packagemanager.PackageManagerAdapter.getProvidersForBind(
                                     bundleName, processNameForBind));
+            // RC-11: Match AOSP ContentProviderHelper.generateApplicationProvidersLocked():
+            // only instantiate ContentProviders whose declared android:process belongs to this
+            // process so foreign/remote process providers (e.g. ":remote", ":foreign") are not
+            // instantiated in the main process.
+            if (processNameForBind != null && !processNameForBind.isEmpty() && !realProviders.isEmpty()) {
+                java.util.List<android.content.pm.ProviderInfo> sameProcess =
+                        new java.util.ArrayList<>(realProviders.size());
+                for (android.content.pm.ProviderInfo p : realProviders) {
+                    if (p == null) continue;
+                    String pProc = (p.processName != null && !p.processName.isEmpty())
+                            ? p.processName : bundleName;
+                    if (processNameForBind.equals(pProc)) {
+                        sameProcess.add(p);
+                    }
+                }
+                realProviders = sameProcess;
+            }
             // CP-race fix (2026-08-18): register own-app authorities BEFORE any
             // component code can acquire them.  An acquire that races ahead of
             // ActivityThread.installContentProviders now gets a canRunHere

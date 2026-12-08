@@ -436,6 +436,8 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // reports isSafetyCenterEnabled() == false instead of causing null-manager NPEs.
             case "safety_center":
                 return getAdapterBinder("adapter.safetycenter.SafetyCenterManagerAdapter");
+            case "grammatical_inflection":
+                return getAdapterBinder("adapter.user.GrammaticalInflectionManagerAdapter");
             // R-ADP-091: URI grant reads for an ordinary app without an Android grant store.
             case "uri_grants":
                 return getAdapterBinder("adapter.urigrants.UriGrantsManagerAdapter");
