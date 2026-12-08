@@ -4,7 +4,8 @@
 # ============================================================================
 # Compiles src/framework/app-bridge/camera/ndk/oh_camera2ndk.cpp into
 # out/app-bridge/libcamera2ndk.so against oh-kit/camera, oh-kit/surface,
-# oh-kit/samgr, libipc_single.z.so, and liboh_adapter_bridge.so.
+# oh-kit/samgr, liboh_kit_ipc.so (SONAME libipc_single.z.so), and
+# liboh_adapter_bridge.so.
 #
 # Invoked via: bash build/build_adapter.sh --target=libcamera2ndk.so
 # ============================================================================
@@ -45,22 +46,24 @@ done
 CAM_STG="$SHIM_OUT/src-camera"
 CAM_FWK="$CAM_STG/foundation/multimedia/camera_framework"
 SFS="$SHIM_OUT/src-surface"
+IPCM="$ADAPTER_ROOT/src/framework/oh-kit/ipc/pristine/foundation/communication/ipc"
 
 INC_FLAGS=(
     -I"$AOSP_ROOT/frameworks/av/camera/ndk/include"
     -I"$AOSP_ROOT/frameworks/native/libs/nativewindow/include"
+    -I"$AOSP_ROOT/frameworks/native/libs/nativebase/include"
     -I"$AOSP_ROOT/frameworks/native/libs/arect/include"
     -I"$AOSP_ROOT/system/media/camera/include"
     -I"$AOSP_ROOT/libnativehelper/include_jni"
     -I"$AOSP_ROOT/system/logging/liblog/include"
     -I"$ADAPTER_ROOT/src/framework/app-bridge/core/include"
     -I"$ADAPTER_ROOT/src/framework/app-bridge/core/jni"
-    -I"$SHIM_OUT/src-utils/commonlibrary/c_utils/base/include"
-    -I"$SHIM_OUT/src-hilog/base/hiviewdfx/hilog/interfaces/native/innerkits/include"
-    -I"$SHIM_OUT/src-samgr/foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
-    -I"$SHIM_OUT/src-samgr/foundation/systemabilitymgr/samgr/interfaces/innerkits/common/include"
-    -I"$SHIM_OUT/src-samgr/utils/system/safwk/native/include"
-    -I"$SHIM_OUT/src-ipc/foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    -I"$IPCM/interfaces/innerkits/ipc_core/include"
+    -I"$IPCM/utils/include"
+    -I"$ADAPTER_ROOT/src/framework/oh-kit/cutils/pristine/commonlibrary/c_utils/base/include"
+    -I"$ADAPTER_ROOT/src/framework/oh-kit/cutils/pristine/third_party/bounds_checking_function/include"
+    -I"$ADAPTER_ROOT/src/framework/oh-kit/hilog/pristine/base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    -I"$ADAPTER_ROOT/src/framework/oh-kit/samgr/pristine/foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
     -I"$CAM_STG/drivers/interface/camera/metadata/include"
     -I"$CAM_STG/gen/drivers/interface/camera"
     -I"$CAM_STG/gen/drivers/interface"
@@ -105,14 +108,20 @@ log_info "camera2ndk: linking libcamera2ndk.so"
     -shared -nostdlib \
     -Wl,-soname,libcamera2ndk.so \
     -Wl,--version-script="$MAP" \
-    -Wl,--no-undefined \
-    -Wl,--allow-shlib-undefined \
+    -Wl,--no-undefined -Wl,-z,defs \
+    -Wl,--gc-sections -Wl,--hash-style=both \
+    -Wl,--exclude-libs,libclang_rt.builtins-aarch64-android.a \
+    -Wl,--exclude-libs,libunwind.a \
+    -Wl,--as-needed \
     "${LIB_DIRS[@]}" \
+    "$SHIM_CRTBEGIN" \
     "$OBJ_DIR/oh_camera2ndk.o" \
     -loh_kit_camera -loh_kit_surface -loh_kit_samgr -loh_kit_ipc \
     -loh_kit_hilog -loh_kit_utils -loh_adapter_bridge \
-    -lcamera_metadata -lnativewindow \
-    -lc++ -lm -ldl -lc "$SHIM_BUILTINS" "$SHIM_UNWIND" \
+    -lcamera_metadata -lnativewindow -llog \
+    -lc++ -lm -ldl -lc \
+    "$SHIM_BUILTINS" ${SHIM_UNWIND:+"$SHIM_UNWIND"} \
+    "$SHIM_CRTEND" \
     -o "$OUT_SO"
 
 "$SHIM_STRIP" --strip-unneeded "$OUT_SO"
@@ -123,5 +132,19 @@ EXPORT_CNT=$("$SHIM_NM" -D --defined-only "$OUT_SO" | grep -cE ' T ACamera' || t
     exit 1
 }
 
-shim_check_closure "$OUT_SO"
+# Bionic-only DT_NEEDED closure gate (zero musl .z.so except Bionic libipc_single.z.so)
+bad=0
+needed=$(set -o pipefail; "$SHIM_READELF" -d "$OUT_SO" | awk '/NEEDED/{gsub(/[\[\]]/,"",$NF); print $NF}')
+for n in $needed; do
+    case "$n" in
+        libipc_single.z.so)
+            _ipc_soname=$(set -o pipefail; "$SHIM_READELF" -d "$SHIM_OUT/liboh_kit_ipc.so" | awk '/SONAME/{gsub(/[\[\]]/,"",$NF); print $NF}')
+            [ "$_ipc_soname" = "libipc_single.z.so" ] || { log_error "closure: libipc_single.z.so SONAME mismatch"; bad=1; } ;;
+        libc.so|libm.so|libdl.so|libc++.so|liblog.so|libcamera_metadata.so|libnativewindow.so|liboh_adapter_bridge.so) ;;
+        liboh_kit_*.so) ;;
+        *) log_error "closure: forbidden DT_NEEDED '$n' in libcamera2ndk.so"; bad=1 ;;
+    esac
+done
+echo "DT_NEEDED: $needed"
+[ "$bad" -eq 0 ] || exit 1
 log_ok "libcamera2ndk.so: $(stat -c%s "$OUT_SO") bytes, $EXPORT_CNT ACamera* symbols, md5 $(md5sum "$OUT_SO" | awk '{print $1}')"

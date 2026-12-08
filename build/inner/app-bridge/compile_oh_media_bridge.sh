@@ -16,6 +16,7 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 BUILD_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
 source "$BUILD_DIR/config.sh"
 source "$BUILD_DIR/inner/oh-kit/shim_env.sh"
+source "$BUILD_DIR/inner/oh-kit/exe_crt.sh"
 
 CLEAN=0
 for arg in "$@"; do
@@ -51,6 +52,7 @@ done
 # ----------------------------------------------------------------------------
 FF_UPSTREAM="${FFMPEG_SRC_DIR:-$OH_ROOT/third_party/ffmpeg}"
 if [ ! -f "$FF_INST/lib/libavformat.a" ] || [ ! -f "$FF_INST/lib/libavcodec.a" ]; then
+    exe_crt_check
     [ -d "$FF_UPSTREAM" ] || {
         log_error "FFmpeg source missing at $FF_UPSTREAM (set OH_ROOT or FFMPEG_SRC_DIR)"
         exit 1
@@ -70,13 +72,28 @@ if [ ! -f "$FF_INST/lib/libavformat.a" ] || [ ! -f "$FF_INST/lib/libavcodec.a" ]
         fi
     fi
 
-    # Tiny Bionic clang wrapper so FFmpeg's configure passes all sysroot include + link flags
+    # Bionic clang wrapper: handles both compile-only (-c/-E/-S/--version) and
+    # FFmpeg configure's tiny executable link probes via AOSP Bionic CRT.
     CC_WRAP="$FF_WORK/bionic-cc.sh"
-    cat > "$CC_WRAP" <<WRAP
-#!/bin/bash
-exec "$SHIM_CC" $(printf '%q ' "${SHIM_CFLAGS_BASE[@]}") \\
-    -L"$SHIM_BIONIC_LIBS" -L"$ADAPTER_OUT/aosp_lib/core" "\$@"
-WRAP
+    {
+        echo "#!/bin/bash"
+        echo "compile_only=0"
+        echo 'for a in "$@"; do'
+        echo '    case "$a" in -c|-E|-S|--version|-v|-V|-dumpversion) compile_only=1 ;; esac'
+        echo 'done'
+        echo 'if [ "$compile_only" = "1" ]; then'
+        printf '    exec %q ' "$SHIM_CC"
+        printf '%q ' "${SHIM_CFLAGS_BASE[@]}"
+        echo '"$@"'
+        echo 'else'
+        printf '    exec %q ' "$SHIM_CC"
+        printf '%q ' "${SHIM_CFLAGS_BASE[@]}"
+        printf '%q ' "${SHIM_ARCH_LDFLAGS[@]}"
+        printf -- '-fuse-ld=lld -nostdlib %q ' "$SHIM_CRTBEGIN_DYN"
+        printf -- '"$@" -L%q -L%q -lc -lm -ldl %q %q\n' \
+            "$SHIM_BIONIC_LIBS" "$ADAPTER_OUT/aosp_lib/core" "$SHIM_BUILTINS" "$SHIM_CRTEND_EXE"
+        echo 'fi'
+    } > "$CC_WRAP"
     chmod +x "$CC_WRAP"
 
     log_info "media_bridge: configuring static Bionic arm64 FFmpeg"
@@ -94,7 +111,6 @@ WRAP
             --ranlib="$SHIM_CLANGBIN/llvm-ranlib" \
             --strip="$SHIM_STRIP" \
             --extra-cflags="-fPIC -O2 -DANDROID" \
-            --extra-ldflags="-nostdlib -L$SHIM_BIONIC_LIBS -lc -lm -ldl $SHIM_BUILTINS" \
             --enable-static --disable-shared \
             --disable-programs --disable-doc \
             --disable-avdevice --disable-avfilter --disable-postproc \
@@ -135,13 +151,14 @@ INC_FLAGS=(
     -I"$AOSP_ROOT/libnativehelper/include_jni"
     -I"$AOSP_ROOT/system/logging/liblog/include"
     -I"$AOSP_ROOT/frameworks/native/libs/nativewindow/include"
+    -I"$AOSP_ROOT/frameworks/native/libs/nativebase/include"
     -I"$AOSP_ROOT/frameworks/native/libs/arect/include"
     -I"$AOSP_ROOT/frameworks/native/include"
     -I"$AOSP_ROOT/frameworks/av/media/ndk/include"
     -I"$ADAPTER_ROOT/src/framework/app-bridge/core/include"
     -I"$ADAPTER_ROOT/src/framework/app-bridge/core/jni"
-    -I"$SHIM_OUT/src-utils/commonlibrary/c_utils/base/include"
-    -I"$SHIM_OUT/src-hilog/base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    -I"$ADAPTER_ROOT/src/framework/oh-kit/cutils/pristine/commonlibrary/c_utils/base/include"
+    -I"$ADAPTER_ROOT/src/framework/oh-kit/hilog/pristine/base/hiviewdfx/hilog/interfaces/native/innerkits/include"
     -I"$SFS/foundation/graphic/graphic_surface/interfaces/inner_api/surface"
     -I"$SFS/foundation/graphic/graphic_surface/interfaces/inner_api/common"
     -I"$SFS/foundation/graphic/graphic_surface/interfaces/inner_api/buffer_handle"
@@ -182,9 +199,11 @@ log_info "media_bridge: linking liboh_media_bridge.so"
     -shared -nostdlib \
     -Wl,-soname,liboh_media_bridge.so \
     -Wl,--exclude-libs,ALL \
-    -Wl,--no-undefined \
-    -Wl,--allow-shlib-undefined \
+    -Wl,--no-undefined -Wl,-z,defs \
+    -Wl,--gc-sections -Wl,--hash-style=both \
+    -Wl,--as-needed \
     "${LIB_DIRS[@]}" \
+    "$SHIM_CRTBEGIN" \
     "${OBJS[@]}" \
     "$FF_INST/lib/libavformat.a" \
     "$FF_INST/lib/libavcodec.a" \
@@ -194,7 +213,9 @@ log_info "media_bridge: linking liboh_media_bridge.so"
     -loh_kit_avcodec -loh_kit_surface -loh_kit_native_image \
     -loh_kit_hilog -loh_kit_utils -loh_adapter_bridge \
     -landroid_runtime -landroid -lmediandk -lnativewindow \
-    -llog -lz -lc++ -lm -ldl -lc "$SHIM_BUILTINS" "$SHIM_UNWIND" \
+    -llog -lz -lc++ -lm -ldl -lc \
+    "$SHIM_BUILTINS" ${SHIM_UNWIND:+"$SHIM_UNWIND"} \
+    "$SHIM_CRTEND" \
     -o "$OUT_SO"
 
 "$SHIM_STRIP" --strip-unneeded "$OUT_SO"
@@ -204,5 +225,16 @@ log_info "media_bridge: linking liboh_media_bridge.so"
     exit 1
 }
 
-shim_check_closure "$OUT_SO"
+# Bionic-only DT_NEEDED closure gate
+bad=0
+needed=$(set -o pipefail; "$SHIM_READELF" -d "$OUT_SO" | awk '/NEEDED/{gsub(/[\[\]]/,"",$NF); print $NF}')
+for n in $needed; do
+    case "$n" in
+        libc.so|libm.so|libdl.so|libc++.so|liblog.so|libz.so|libandroid.so|libandroid_runtime.so|libmediandk.so|libnativewindow.so|liboh_adapter_bridge.so) ;;
+        liboh_kit_*.so) ;;
+        *) log_error "closure: forbidden DT_NEEDED '$n' in liboh_media_bridge.so"; bad=1 ;;
+    esac
+done
+echo "DT_NEEDED: $needed"
+[ "$bad" -eq 0 ] || exit 1
 log_ok "liboh_media_bridge.so: $(stat -c%s "$OUT_SO") bytes, md5 $(md5sum "$OUT_SO" | awk '{print $1}')"
