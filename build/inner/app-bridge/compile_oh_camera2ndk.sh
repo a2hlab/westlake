@@ -126,9 +126,9 @@ log_info "camera2ndk: linking libcamera2ndk.so"
 
 "$SHIM_STRIP" --strip-unneeded "$OUT_SO"
 
-EXPORT_CNT=$("$SHIM_NM" -D --defined-only "$OUT_SO" | grep -cE ' T ACamera' || true)
-[ "$EXPORT_CNT" -ge 69 ] || {
-    log_error "camera2ndk: expected >= 69 exported ACamera* symbols, got $EXPORT_CNT"
+EXPORT_CNT=$("$SHIM_NM" -D --defined-only "$OUT_SO" | grep -cE ' T (ACamera|ACapture)' || true)
+[ "$EXPORT_CNT" -ge 70 ] || {
+    log_error "camera2ndk: expected >= 70 exported ACamera*/ACapture* symbols, got $EXPORT_CNT"
     exit 1
 }
 
