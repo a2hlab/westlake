@@ -560,7 +560,7 @@ void extractCsdBuffers(const AVCodecParameters* par,
             // Synthesize 2-byte AudioSpecificConfig (AAC-LC).
             int aot = 2;  // AAC-LC
             int sri = aacSampleRateIndex(par->sample_rate > 0 ? par->sample_rate : 44100);
-            int ch = par->channels > 0 ? par->channels : 2;
+            int ch = ffGetChannels(par) > 0 ? ffGetChannels(par) : 2;
             uint16_t asc = static_cast<uint16_t>(((aot & 0x1F) << 11) |
                                                  ((sri & 0x0F) << 7) |
                                                  ((ch  & 0x0F) << 3));
@@ -597,7 +597,18 @@ void extractCsdBuffers(const AVCodecParameters* par,
 
 int getStreamRotation(const AVStream* stream) {
     if (!stream) return 0;
-    const uint8_t* dm = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, nullptr);
+    const uint8_t* dm = nullptr;
+#if LIBAVFORMAT_VERSION_MAJOR >= 61
+    if (stream->codecpar && stream->codecpar->coded_side_data) {
+        const AVPacketSideData* sd = av_packet_side_data_get(
+            stream->codecpar->coded_side_data,
+            stream->codecpar->nb_coded_side_data,
+            AV_PKT_DATA_DISPLAYMATRIX);
+        if (sd) dm = sd->data;
+    }
+#else
+    dm = av_stream_get_side_data(stream, AV_PKT_DATA_DISPLAYMATRIX, nullptr);
+#endif
     if (dm) {
         double theta = -av_display_rotation_get(reinterpret_cast<const int32_t*>(dm));
         int deg = static_cast<int>(lround(theta)) % 360;
@@ -833,7 +844,7 @@ jobject buildTrackFormatMap(JNIEnv* env, const AVFormatContext* fmtCtx, int stre
         }
     } else if (par->codec_type == AVMEDIA_TYPE_AUDIO) {
         if (par->sample_rate > 0) mapPutInt(env, map, "sample-rate", par->sample_rate);
-        if (par->channels > 0)    mapPutInt(env, map, "channel-count", par->channels);
+        if (ffGetChannels(par) > 0) mapPutInt(env, map, "channel-count", ffGetChannels(par));
         mapPutInt(env, map, "max-input-size", 65536);
         if (par->codec_id == AV_CODEC_ID_AAC || par->codec_id == AV_CODEC_ID_AAC_LATM) {
             mapPutInt(env, map, "aac-profile", 2);  // AACObjectLC

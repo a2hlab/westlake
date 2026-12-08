@@ -143,4 +143,86 @@ bool registerAudioDevices(JNIEnv* env);
 bool registerMediaDrm(JNIEnv* env);
 bool fixDisplayEventReceiverFinalizer(JNIEnv* env);
 
+// FFmpeg 4.x/5.x vs 7.x (ch_layout) compatibility helpers.
+template <typename T>
+inline int ffGetChannels(const T* obj) {
+#if LIBAVUTIL_VERSION_MAJOR >= 59
+    return obj ? obj->ch_layout.nb_channels : 0;
+#else
+    return obj ? obj->channels : 0;
+#endif
+}
+
+template <typename T>
+inline int64_t ffGetChannelLayoutMask(const T* obj) {
+#if LIBAVUTIL_VERSION_MAJOR >= 59
+    if (!obj) return 0;
+    return obj->ch_layout.order == AV_CHANNEL_ORDER_NATIVE
+               ? static_cast<int64_t>(obj->ch_layout.u.mask)
+               : 0;
+#else
+    return obj ? static_cast<int64_t>(obj->channel_layout) : 0;
+#endif
+}
+
+inline void ffSetDefaultChannels(AVCodecContext* ctx, int ch) {
+    if (!ctx) return;
+#if LIBAVUTIL_VERSION_MAJOR >= 59
+    av_channel_layout_uninit(&ctx->ch_layout);
+    av_channel_layout_default(&ctx->ch_layout, ch);
+#else
+    ctx->channels = ch;
+    ctx->channel_layout = av_get_default_channel_layout(ch);
+#endif
+}
+
+inline int64_t ffDefaultChannelLayoutMask(int ch) {
+#if LIBAVUTIL_VERSION_MAJOR >= 59
+    AVChannelLayout layout{};
+    av_channel_layout_default(&layout, ch);
+    int64_t mask = (layout.order == AV_CHANNEL_ORDER_NATIVE)
+                       ? static_cast<int64_t>(layout.u.mask)
+                       : (ch == 1 ? static_cast<int64_t>(AV_CH_LAYOUT_MONO)
+                                  : static_cast<int64_t>(AV_CH_LAYOUT_STEREO));
+    av_channel_layout_uninit(&layout);
+    return mask;
+#else
+    return av_get_default_channel_layout(ch);
+#endif
+}
+
+inline SwrContext* ffAllocSwrToS16(int outCh, int outSr,
+                                   int64_t inLayoutMask, int inCh,
+                                   AVSampleFormat inFmt, int inSr) {
+#if LIBAVUTIL_VERSION_MAJOR >= 59
+    AVChannelLayout outLayout{};
+    av_channel_layout_default(&outLayout, outCh);
+    AVChannelLayout inLayout{};
+    if (inLayoutMask != 0) {
+        if (av_channel_layout_from_mask(&inLayout, static_cast<uint64_t>(inLayoutMask)) != 0) {
+            av_channel_layout_default(&inLayout, inCh);
+        }
+    } else {
+        av_channel_layout_default(&inLayout, inCh);
+    }
+    SwrContext* swr = nullptr;
+    int rc = swr_alloc_set_opts2(&swr, &outLayout, AV_SAMPLE_FMT_S16, outSr,
+                                 &inLayout, inFmt, inSr, 0, nullptr);
+    av_channel_layout_uninit(&outLayout);
+    av_channel_layout_uninit(&inLayout);
+    if (rc < 0) {
+        if (swr) swr_free(&swr);
+        return nullptr;
+    }
+    return swr;
+#else
+    int64_t outLayout = av_get_default_channel_layout(outCh);
+    if (outLayout == 0) outLayout = (outCh == 1) ? AV_CH_LAYOUT_MONO : AV_CH_LAYOUT_STEREO;
+    int64_t inLayout = inLayoutMask ? inLayoutMask : av_get_default_channel_layout(inCh);
+    if (inLayout == 0) inLayout = (inCh == 1) ? AV_CH_LAYOUT_MONO : AV_CH_LAYOUT_STEREO;
+    return swr_alloc_set_opts(nullptr, outLayout, AV_SAMPLE_FMT_S16, outSr,
+                              inLayout, inFmt, inSr, 0, nullptr);
+#endif
+}
+
 }  // namespace oh_media

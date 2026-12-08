@@ -197,7 +197,7 @@ struct MediaPlayerCtx {
         if (inFmt < 0 || inSr <= 0 || inCh <= 0 || outCh <= 0 || outSr <= 0) {
             return false;
         }
-        int64_t layout = inLayout ? inLayout : av_get_default_channel_layout(inCh);
+        int64_t layout = inLayout ? inLayout : ffDefaultChannelLayoutMask(inCh);
         if (layout == 0) {
             layout = (inCh == 1) ? AV_CH_LAYOUT_MONO : AV_CH_LAYOUT_STEREO;
         }
@@ -209,10 +209,8 @@ struct MediaPlayerCtx {
             swr_free(&swr);
             swr = nullptr;
         }
-        int64_t outLayout = (outCh == 1) ? AV_CH_LAYOUT_MONO : AV_CH_LAYOUT_STEREO;
-        SwrContext* next = swr_alloc_set_opts(
-            nullptr, outLayout, AV_SAMPLE_FMT_S16, outSr,
-            layout, static_cast<AVSampleFormat>(inFmt), inSr, 0, nullptr);
+        SwrContext* next = ffAllocSwrToS16(
+            outCh, outSr, layout, inCh, static_cast<AVSampleFormat>(inFmt), inSr);
         if (!next || swr_init(next) < 0) {
             if (next) swr_free(&next);
             swrInFmt = AV_SAMPLE_FMT_NONE;
@@ -271,13 +269,14 @@ struct MediaPlayerCtx {
                 if (audioDec &&
                     avcodec_parameters_to_context(audioDec, ast->codecpar) >= 0 &&
                     avcodec_open2(audioDec, ac, nullptr) >= 0) {
-                    int outCh = std::min(2, std::max(1, audioDec->channels));
+                    int decCh = ffGetChannels(audioDec);
+                    int outCh = std::min(2, std::max(1, decCh));
                     int outSr = audioDec->sample_rate > 0 ? audioDec->sample_rate : 44100;
                     if (audioDec->sample_fmt != AV_SAMPLE_FMT_NONE &&
-                        audioDec->sample_rate > 0 && audioDec->channels > 0) {
+                        audioDec->sample_rate > 0 && decCh > 0) {
                         ensureSwr(audioDec->sample_fmt, audioDec->sample_rate,
-                                  audioDec->channels,
-                                  static_cast<int64_t>(audioDec->channel_layout),
+                                  decCh,
+                                  ffGetChannelLayoutMask(audioDec),
                                   outCh, outSr);
                     }
                 } else {
@@ -383,7 +382,7 @@ struct MediaPlayerCtx {
         int outSr = 44100;
 
         if (env && audioDec) {
-            outCh = std::min(2, std::max(1, audioDec->channels));
+            outCh = std::min(2, std::max(1, ffGetChannels(audioDec)));
             outSr = audioDec->sample_rate > 0 ? audioDec->sample_rate : 44100;
             int chMask = (outCh == 1) ? 4 /* CHANNEL_OUT_MONO */ : 12 /* CHANNEL_OUT_STEREO */;
             int enc = 2; /* ENCODING_PCM_16BIT */
@@ -522,11 +521,12 @@ struct MediaPlayerCtx {
                         int inFmt = (frame->format != AV_SAMPLE_FMT_NONE) ? frame->format : audioDec->sample_fmt;
                         int inSr = frame->sample_rate > 0 ? frame->sample_rate
                                                           : (audioDec->sample_rate > 0 ? audioDec->sample_rate : outSr);
-                        int inCh = frame->channels > 0 ? frame->channels
-                                                       : (audioDec->channels > 0 ? audioDec->channels : outCh);
-                        int64_t inLayout = frame->channel_layout
-                            ? static_cast<int64_t>(frame->channel_layout)
-                            : static_cast<int64_t>(audioDec->channel_layout);
+                        int fCh = ffGetChannels(frame);
+                        int dCh = ffGetChannels(audioDec);
+                        int inCh = fCh > 0 ? fCh : (dCh > 0 ? dCh : outCh);
+                        int64_t inLayout = ffGetChannelLayoutMask(frame)
+                            ? ffGetChannelLayoutMask(frame)
+                            : ffGetChannelLayoutMask(audioDec);
                         if (frame->nb_samples > 0 && frame->extended_data && inSr > 0 &&
                             ensureSwr(inFmt, inSr, inCh, inLayout, outCh, outSr)) {
                             int64_t delay = swr_get_delay(swr, inSr);

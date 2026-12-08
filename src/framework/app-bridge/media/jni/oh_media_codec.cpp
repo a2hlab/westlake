@@ -637,8 +637,7 @@ struct CodecCtx {
         if (!avDec) return false;
 
         avDec->sample_rate = configuredSr > 0 ? configuredSr : 44100;
-        avDec->channels = configuredCh > 0 ? configuredCh : 2;
-        avDec->channel_layout = av_get_default_channel_layout(avDec->channels);
+        ffSetDefaultChannels(avDec, configuredCh > 0 ? configuredCh : 2);
 
         // Attach extradata (csd-0; for Vorbis combine csd-0 + empty comment + csd-1 in Xiph format).
         std::vector<uint8_t> extra;
@@ -680,26 +679,22 @@ struct CodecCtx {
             return false;
         }
         outSr = avDec->sample_rate > 0 ? avDec->sample_rate : configuredSr;
-        outCh = avDec->channels > 0 ? avDec->channels : configuredCh;
+        outCh = ffGetChannels(avDec) > 0 ? ffGetChannels(avDec) : configuredCh;
         return true;
     }
 
     void ensureSwrLocked(const AVFrame* frame) {
         int inSr = frame->sample_rate > 0 ? frame->sample_rate : outSr;
-        int inCh = frame->channels > 0 ? frame->channels : outCh;
+        int inCh = ffGetChannels(frame) > 0 ? ffGetChannels(frame) : outCh;
         if (inSr <= 0) inSr = 44100;
         if (inCh <= 0) inCh = 2;
         if (!swr || inSr != outSr || inCh != outCh) {
             if (swr) swr_free(&swr);
             outSr = inSr;
             outCh = inCh;
-            int64_t inLayout = frame->channel_layout
-                ? static_cast<int64_t>(frame->channel_layout)
-                : av_get_default_channel_layout(inCh);
-            int64_t outLayout = av_get_default_channel_layout(outCh);
-            swr = swr_alloc_set_opts(nullptr, outLayout, AV_SAMPLE_FMT_S16, outSr,
-                                     inLayout, static_cast<AVSampleFormat>(frame->format),
-                                     inSr, 0, nullptr);
+            int64_t inLayout = ffGetChannelLayoutMask(frame);
+            swr = ffAllocSwrToS16(outCh, outSr, inLayout, inCh,
+                                  static_cast<AVSampleFormat>(frame->format), inSr);
             if (swr) swr_init(swr);
             if (!formatChangedSent) {
                 formatChangedSent = true;

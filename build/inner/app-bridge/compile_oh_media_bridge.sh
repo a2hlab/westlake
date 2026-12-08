@@ -66,10 +66,17 @@ if [ ! -f "$FF_INST/lib/libavformat.a" ] || [ ! -f "$FF_INST/lib/libavcodec.a" ]
     if [ -f "$FF_PATCH" ]; then
         log_info "media_bridge: applying $(basename "$FF_PATCH")"
         if ! patch -d "$FF_SRC" -p1 --dry-run < "$FF_PATCH" >/dev/null 2>&1; then
-            log_warn "media_bridge: $(basename "$FF_PATCH") already applied or skipped"
+            log_warn "media_bridge: $(basename "$FF_PATCH") already applied or not needed on this FFmpeg version"
         else
             patch -d "$FF_SRC" -p1 < "$FF_PATCH"
         fi
+    fi
+
+    # OH 7.0 third_party/ffmpeg inserts an OH audio codec ID before AV_CODEC_ID_QOA
+    # in codec_id.h without updating libavcodec/version.c's exact-equality static_assert.
+    if [ -f "$FF_SRC/libavcodec/version.c" ] && grep -q 'AV_CODEC_ID_QOA[[:space:]]*== 86121' "$FF_SRC/libavcodec/version.c"; then
+        log_info "media_bridge: relaxing OH fork codec_id static_assert in libavcodec/version.c"
+        sed -i 's/AV_CODEC_ID_QOA[[:space:]]*== 86121/AV_CODEC_ID_QOA          >= 86121/' "$FF_SRC/libavcodec/version.c"
     fi
 
     # Bionic clang wrapper: handles both compile-only (-c/-E/-S/--version) and
@@ -90,7 +97,7 @@ if [ ! -f "$FF_INST/lib/libavformat.a" ] || [ ! -f "$FF_INST/lib/libavcodec.a" ]
         printf '%q ' "${SHIM_CFLAGS_BASE[@]}"
         printf '%q ' "${SHIM_ARCH_LDFLAGS[@]}"
         printf -- '-fuse-ld=lld -nostdlib %q ' "$SHIM_CRTBEGIN_DYN"
-        printf -- '"$@" -L%q -L%q -lc -lm -ldl %q %q\n' \
+        printf -- '"$@" -L%q -L%q -lz -lc -lm -ldl %q %q\n' \
             "$SHIM_BIONIC_LIBS" "$ADAPTER_OUT/aosp_lib/core" "$SHIM_BUILTINS" "$SHIM_CRTEND_EXE"
         echo 'fi'
     } > "$CC_WRAP"
@@ -110,11 +117,12 @@ if [ ! -f "$FF_INST/lib/libavformat.a" ] || [ ! -f "$FF_INST/lib/libavcodec.a" ]
             --nm="$SHIM_NM" \
             --ranlib="$SHIM_CLANGBIN/llvm-ranlib" \
             --strip="$SHIM_STRIP" \
-            --extra-cflags="-fPIC -O2 -DANDROID" \
+            --extra-cflags="-fPIC -O2 -DANDROID -I$AOSP_ROOT/external/zlib" \
             --enable-static --disable-shared \
             --disable-programs --disable-doc \
             --disable-avdevice --disable-avfilter --disable-postproc \
             --disable-network --disable-vulkan --disable-asm \
+            --disable-iconv --disable-v4l2-m2m --enable-zlib \
             --disable-everything \
             --enable-protocol="file,pipe" \
             --enable-demuxer="mov,matroska,mp3,aac,ogg,flac,wav,mpegts,flv,amr,m4v,h264,hevc,adts" \
