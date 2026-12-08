@@ -63,8 +63,10 @@ import android.net.NetworkRequest;
 import android.net.NetworkScore;
 import android.net.NetworkState;
 import android.net.NetworkStateSnapshot;
+import android.net.NetworkUtils;
 import android.net.OemNetworkPreferences;
 import android.net.ProfileNetworkPreference;
+import android.net.Proxy;
 import android.net.ProxyInfo;
 import android.net.QosSocketInfo;
 import android.net.UidRange;
@@ -78,9 +80,11 @@ import android.os.UserHandle;
 import adapter.core.AdapterLog;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 
 // Direct 'implements' kept deliberately: app hook frameworks proxy via
@@ -151,6 +155,15 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
             Collections.synchronizedList(new ArrayList<IConnectivityDiagnosticsCallback>());
 
     private final boolean mNativeReady;
+    private static final int PROXY_MONITOR_REQUEST = 0;
+    // Accessed on the callback handler after construction.
+    private ProxyInfo mDefaultProxy;
+    private int mDefaultProxyNetId;
+    private ProxyInfo mProcessProxy;
+    private int mProcessProxyNetId;
+    private boolean mProxyInitialized;
+    private boolean mWatchingDefaultNetwork;
+    private boolean mWatchingProxyEvents;
 
     private ConnectivityManagerAdapter() {
         boolean ok = false;
@@ -160,7 +173,24 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
             AdapterLog.e(TAG, "nativeInit failed: " + t);
         }
         mNativeReady = ok;
+        if (ok) mCallbacks.handler().post(() -> startProxyMonitoring(0));
         AdapterLog.i(TAG, "ConnectivityManagerAdapter created, native=" + ok);
+    }
+
+    private void startProxyMonitoring(int attempt) {
+        if (!mWatchingDefaultNetwork) {
+            // The no-specifier registration follows OH's default network.
+            mWatchingDefaultNetwork =
+                    nativeRegisterNetConnCallback(PROXY_MONITOR_REQUEST, null, null, 0, false) != 0;
+        }
+        if (!mWatchingProxyEvents) {
+            mWatchingProxyEvents = adapter.activity.ActivityManagerAdapter.getInstance()
+                    .observeHttpProxyChanges(() -> mCallbacks.handler().post(this::refreshDefaultProxy));
+        }
+        refreshDefaultProxy();
+        if (attempt < 2 && (!mWatchingDefaultNetwork || !mWatchingProxyEvents)) {
+            mCallbacks.handler().postDelayed(() -> startProxyMonitoring(attempt + 1), 1000);
+        }
     }
 
     // Method classification goes through adapter.core.AdapterLog so every
@@ -196,6 +226,7 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
      *         [4]=nAddr, then nAddr entries "addr/prefix"
      *         then [nDns], then nDns entries
      *         then [nRoute], then nRoute entries "dest/prefix,gw,iface"
+     *         then [proxyHost, proxyPort, proxyExclusions, pacUrl]
      */
     private static native String[] nativeGetConnectionProperties(int netId);
 
@@ -214,6 +245,7 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
     /** @return [host, port, exclusionList, pacUrl] or null. */
     private static native String[] nativeGetGlobalHttpProxy();
     private static native String[] nativeGetDefaultHttpProxy();
+    private static native String[] nativeGetBoundHttpProxy(int netId);
     private static native int nativeSetGlobalHttpProxy(String host, int port,
                                                        String exclusionList, String pacUrl);
 
@@ -262,16 +294,43 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
                                                         final String iface, final String domains,
                                                         final String[] addrs, final String[] dnses,
                                                         final String[] routes, final int mtu,
-                                                        final String tcpBufferSizes) {
+                                                        final String tcpBufferSizes,
+                                                        final String[] proxy) {
         final ConnectivityManagerAdapter self = getInstance();
         self.mCallbacks.handler().post(new Runnable() {
             @Override public void run() {
+                if (requestId == PROXY_MONITOR_REQUEST) {
+                    self.refreshDefaultProxy();
+                    return;
+                }
                 NetworkCallbackBridge.Entry e = self.mCallbacks.get(requestId);
                 if (e == null) return;
+                int defaultNetId = nativeGetDefaultNet();
+                boolean isDefault = netId > 0 && netId == defaultNetId;
+                if (isDefault) {
+                    // A queued callback can predate a more recent live read.
+                    LinkProperties current = self.refreshDefaultProxy(defaultNetId);
+                    if (current != null) {
+                        self.deliverLinkProperties(e, netId, current);
+                        return;
+                    }
+                }
                 LinkProperties lp = ConnectivityConverter.toLinkProperties(
                         iface, domains, addrs, dnses, routes, mtu, tcpBufferSizes);
-                self.deliverOrDrop(e, NetworkCallbackBridge.CALLBACK_IP_CHANGED, 0,
-                        ConnectivityConverter.toNetwork(netId), null, lp);
+                if (isDefault) {
+                    // Keep delivering OH addresses, DNS and routes during a proxy
+                    // query failure. Preserve the proxy from the last proved state.
+                    LinkProperties previous = e.linkProperties.get(netId);
+                    ProxyInfo cached = self.mDefaultProxyNetId == netId
+                            ? self.mDefaultProxy : toProxyInfo(proxy);
+                    lp.setHttpProxy(previous == null ? cached : previous.getHttpProxy());
+                } else {
+                    lp.setHttpProxy(self.resolveProxy(netId, defaultNetId, proxy));
+                    if (netId > 0 && netId == NetworkUtils.getBoundNetworkForProcess()) {
+                        self.refreshDefaultProxy();
+                    }
+                }
+                self.deliverLinkProperties(e, netId, lp);
             }
         });
     }
@@ -281,8 +340,13 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
         final ConnectivityManagerAdapter self = getInstance();
         self.mCallbacks.handler().post(new Runnable() {
             @Override public void run() {
+                if (requestId == PROXY_MONITOR_REQUEST) {
+                    self.refreshDefaultProxy();
+                    return;
+                }
                 NetworkCallbackBridge.Entry e = self.mCallbacks.get(requestId);
                 if (e == null) return;
+                e.linkProperties.remove(netId);
                 e.lastNetId = -1;
                 self.deliverOrDrop(e, NetworkCallbackBridge.CALLBACK_LOST, 0,
                         ConnectivityConverter.toNetwork(netId), null, null);
@@ -328,14 +392,20 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
      * OH IPC thread.
      */
     private void handleNetAvailable(int requestId, int netId) {
+        if (requestId == PROXY_MONITOR_REQUEST) {
+            refreshDefaultProxy();
+            return;
+        }
         NetworkCallbackBridge.Entry e = mCallbacks.get(requestId);
         if (e == null) {
             return;
         }
+        if (netId == nativeGetDefaultNet()) refreshDefaultProxy();
         e.lastNetId = netId;
         Network network = ConnectivityConverter.toNetwork(netId);
         NetworkCapabilities nc = fetchCapabilities(netId);
         LinkProperties lp = fetchLinkProperties(netId);
+        if (lp != null) e.linkProperties.put(netId, new LinkProperties(lp));
         AdapterLog.i(TAG, "[DIAG] handleNetAvailable reqId=" + requestId + " netId=" + netId
                 + " satisfiedBy=" + (e.request == null || e.request.canBeSatisfiedBy(nc))
                 + "\n  req=" + e.request
@@ -509,8 +579,17 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
         if (!mNativeReady || netId < 0) {
             return null;
         }
+        return fetchLinkProperties(netId, nativeGetDefaultNet());
+    }
+
+    private LinkProperties fetchLinkProperties(int netId, int defaultNetId) {
+        return fetchLinkProperties(netId, defaultNetId, null, 0);
+    }
+
+    private LinkProperties fetchLinkProperties(int netId, int defaultNetId,
+            String[] preReadEffective, int preReadOhBoundNetId) {
         String[] p = nativeGetConnectionProperties(netId);
-        if (p == null || p.length < 5) {
+        if (p == null || p.length < 7) {
             return null;
         }
         String iface = p[0];
@@ -527,7 +606,11 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
         int nRoute = (i < p.length) ? parseIntSafe(p[i++]) : 0;
         String[] routes = new String[nRoute];
         for (int k = 0; k < nRoute && i < p.length; k++) routes[k] = p[i++];
-        return ConnectivityConverter.toLinkProperties(iface, domains, addrs, dnses, routes, mtu, tcp);
+        String[] proxy = p.length - i == 4 ? Arrays.copyOfRange(p, i, p.length) : null;
+        LinkProperties lp = ConnectivityConverter.toLinkProperties(iface, domains, addrs, dnses,
+                routes, mtu, tcp);
+        lp.setHttpProxy(resolveProxy(netId, defaultNetId, proxy, preReadEffective, preReadOhBoundNetId));
+        return lp;
     }
 
     private static int parseIntSafe(String s) {
@@ -767,12 +850,12 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
     public boolean isActiveNetworkMetered() {
         enforceAccessPermission();
         if (!mNativeReady) return false;
-        int r = nativeIsDefaultNetMetered();
-        logBridged("isActiveNetworkMetered -> " + r);
-        // -1 (unknown) maps to false: AOSP treats "unknown" as unmetered, and
-        // reporting metered would make apps withhold traffic on a network that
-        // may well be free.
-        return r == 1;
+        int netId = nativeGetDefaultNet();
+        if (netId <= 0) return false;
+        NetworkCapabilities nc = fetchCapabilities(netId);
+        boolean metered = nc == null || !nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
+        logBridged("isActiveNetworkMetered -> " + metered);
+        return metered;
     }
 
     @Override
@@ -958,6 +1041,164 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
     // C · Proxy
     // ==================================================================
 
+    private ProxyInfo resolveProxy(int netId, int defaultNetId, String[] linkProxy) {
+        return resolveProxy(netId, defaultNetId, linkProxy, null, 0);
+    }
+
+    private ProxyInfo resolveProxy(int netId, int defaultNetId, String[] linkProxy,
+            String[] preReadEffective, int preReadOhBoundNetId) {
+        String[] rawGlobal = nativeGetGlobalHttpProxy();
+        ProxyInfo global = toProxyInfo(rawGlobal);
+        if (global != null) return global;
+
+        ProxyInfo local = toProxyInfo(linkProxy);
+        if (netId > 0 && netId == defaultNetId && (rawGlobal == null || local == null)) {
+            // Normal apps cannot use the global getter. The public effective
+            // getter already applies global precedence for the OH default path.
+            int ohBoundNetId = preReadEffective == null ? nativeGetAppNet() : preReadOhBoundNetId;
+            if (ohBoundNetId <= 0 || ohBoundNetId == netId) {
+                String[] raw = preReadEffective == null
+                        ? readEffectiveProxy(defaultNetId, ohBoundNetId) : preReadEffective;
+                ProxyInfo effective = toProxyInfo(raw);
+                if (effective != null) return effective;
+            }
+        }
+        return local;
+    }
+
+    private void refreshDefaultProxy() {
+        refreshDefaultProxy(nativeGetDefaultNet());
+    }
+
+    private static String[] readEffectiveProxy(int defaultNetId, int ohBoundNetId) {
+        String[] raw = nativeGetDefaultHttpProxy();
+        return nativeGetDefaultNet() == defaultNetId && nativeGetAppNet() == ohBoundNetId
+                ? raw : null;
+    }
+
+    private ProxyInfo resolveBoundProcessProxy(String[] boundProxy) {
+        return boundProxy == null ? getGlobalProxy() : toProxyInfo(boundProxy);
+    }
+
+    private boolean updateProcessProxy(ProxyInfo processProxy, int processNetId, boolean force) {
+        boolean processChanged = !Objects.equals(mProcessProxy, processProxy);
+        if (force || !mProxyInitialized || processChanged || mProcessProxyNetId != processNetId) {
+            Proxy.setHttpProxyConfiguration(processProxy);
+            mProcessProxy = processProxy;
+            mProcessProxyNetId = processNetId;
+            mProxyInitialized = true;
+        }
+        return processChanged;
+    }
+
+    private LinkProperties clearProcessProxy(int boundNetId) {
+        int defaultNetId = nativeGetDefaultNet();
+        if (NetworkUtils.getBoundNetworkForProcess() != boundNetId) {
+            // Let a newly completed bind keep its proxy while the handler reads
+            // a fresh snapshot. This callback still cannot publish the old read.
+            mCallbacks.handler().post(this::refreshDefaultProxy);
+            return null;
+        }
+        if (!mProxyInitialized || mProcessProxyNetId <= 0 || defaultNetId <= 0) return null;
+        if (mProcessProxyNetId == defaultNetId) return null;
+
+        // Also clear properties set by ConnectivityManager during process binding.
+        boolean changed = updateProcessProxy(null, defaultNetId, true);
+        if (NetworkUtils.getBoundNetworkForProcess() != boundNetId) {
+            mCallbacks.handler().post(this::refreshDefaultProxy);
+            return null;
+        }
+        if (changed) notifyProxyChange(null);
+        return null;
+    }
+
+    private LinkProperties refreshProcessProxyAfterDefaultReadFailure(int boundNetId) {
+        if (boundNetId > 0) {
+            refreshBoundProcessProxy(boundNetId);
+            return null;
+        }
+        return clearProcessProxy(boundNetId);
+    }
+
+    private void refreshBoundProcessProxy(int boundNetId) {
+        String[] boundProxy = nativeGetBoundHttpProxy(boundNetId);
+        ProxyInfo proxy = resolveBoundProcessProxy(boundProxy);
+        if (NetworkUtils.getBoundNetworkForProcess() != boundNetId) {
+            mCallbacks.handler().post(this::refreshDefaultProxy);
+            return;
+        }
+        boolean changed = updateProcessProxy(proxy, boundNetId, boundProxy == null && proxy == null);
+        if (NetworkUtils.getBoundNetworkForProcess() != boundNetId) {
+            mCallbacks.handler().post(this::refreshDefaultProxy);
+            return;
+        }
+        if (changed) notifyProxyChange(proxy);
+    }
+
+    private LinkProperties refreshDefaultProxy(int defaultNetId) {
+        int ohBoundNetId = nativeGetAppNet();
+        int boundNetId = NetworkUtils.getBoundNetworkForProcess();
+        int processNetId = boundNetId > 0 ? boundNetId : defaultNetId;
+        String[] rawEffective = readEffectiveProxy(defaultNetId, ohBoundNetId);
+        // null indicates an IPC failure; a successful empty configuration
+        // arrives as a four-element proxy tuple.
+        if (rawEffective == null) return refreshProcessProxyAfterDefaultReadFailure(boundNetId);
+        ProxyInfo effective = toProxyInfo(rawEffective);
+        LinkProperties lp = defaultNetId <= 0 ? null
+                : fetchLinkProperties(defaultNetId, defaultNetId, rawEffective, ohBoundNetId);
+
+        ProxyInfo next = lp == null
+                ? (ohBoundNetId <= 0 || ohBoundNetId == defaultNetId ? effective : getGlobalProxy())
+                : lp.getHttpProxy();
+        ProxyInfo processProxy = next;
+        boolean forceProcessUpdate = false;
+        if (boundNetId > 0 && boundNetId != defaultNetId) {
+            String[] boundProxy = nativeGetBoundHttpProxy(boundNetId);
+            processProxy = resolveBoundProcessProxy(boundProxy);
+            forceProcessUpdate = boundProxy == null && processProxy == null;
+        }
+        if (nativeGetDefaultNet() != defaultNetId || nativeGetAppNet() != ohBoundNetId
+                || NetworkUtils.getBoundNetworkForProcess() != boundNetId) {
+            return refreshProcessProxyAfterDefaultReadFailure(boundNetId);
+        }
+        boolean processChanged = updateProcessProxy(processProxy, processNetId, forceProcessUpdate);
+        if (NetworkUtils.getBoundNetworkForProcess() != boundNetId) {
+            mCallbacks.handler().post(this::refreshDefaultProxy);
+            return null;
+        }
+        boolean changed = !Objects.equals(mDefaultProxy, next);
+        mDefaultProxy = next;
+        mDefaultProxyNetId = defaultNetId;
+        if (!changed && !processChanged) return lp;
+
+        if (changed && lp != null) {
+            for (int requestId : mCallbacks.allRequestIds()) {
+                NetworkCallbackBridge.Entry e = mCallbacks.get(requestId);
+                if (e != null && e.lastNetId == defaultNetId && e.request != null
+                        && (e.request.type == NetworkRequest.Type.TRACK_DEFAULT
+                        || e.request.type == NetworkRequest.Type.TRACK_SYSTEM_DEFAULT)) {
+                    deliverLinkProperties(e, defaultNetId, lp);
+                }
+            }
+        }
+        notifyProxyChange(processProxy);
+        return lp;
+    }
+
+    private void notifyProxyChange(ProxyInfo proxy) {
+        Intent change = new Intent(Proxy.PROXY_CHANGE_ACTION);
+        change.putExtra(Proxy.EXTRA_PROXY_INFO, proxy);
+        adapter.activity.ActivityManagerAdapter.getInstance().deliverToOwnReceivers(change);
+    }
+
+    private void deliverLinkProperties(NetworkCallbackBridge.Entry e, int netId, LinkProperties lp) {
+        LinkProperties previous = e.linkProperties.put(netId, new LinkProperties(lp));
+        if (!Objects.equals(previous, lp)) {
+            deliverOrDrop(e, NetworkCallbackBridge.CALLBACK_IP_CHANGED, 0,
+                    ConnectivityConverter.toNetwork(netId), null, lp);
+        }
+    }
+
     @Override
     public ProxyInfo getGlobalProxy() {
         if (!mNativeReady) return null;
@@ -976,18 +1217,36 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
             excl = String.join(",", p.getExclusionList());
         }
         String pac = (p == null || p.getPacFileUrl() == null) ? "" : p.getPacFileUrl().toString();
+        if (!pac.isEmpty() || port < 0 || port > 65535
+                || (host != null && !host.trim().isEmpty() && port == 0)) {
+            AdapterLog.w(TAG, "OH ignored invalid or unsupported HTTP proxy");
+            return;
+        }
         int r = nativeSetGlobalHttpProxy(host == null ? "" : host, port, excl, pac);
+        if (r == 0) {
+            mCallbacks.handler().post(this::refreshDefaultProxy);
+        }
         logBridged("setGlobalProxy(" + host + ":" + port + ") -> " + r);
     }
 
     @Override
     public ProxyInfo getProxyForNetwork(Network network) {
-        // [PARTIAL] OH models the proxy globally, not per network, so every
-        // network reports the same value.  That is OH's real configuration,
-        // not an approximation of a per-network value we failed to read.
         if (!mNativeReady) return null;
-        ProxyInfo p = toProxyInfo(nativeGetDefaultHttpProxy());
-        logPartial("getProxyForNetwork -> " + p);
+        if (network == null) {
+            // Public in OH even for an INTERNET-only app without GET_NETWORK_INFO.
+            return toProxyInfo(nativeGetDefaultHttpProxy());
+        }
+        int defaultNetId = nativeGetDefaultNet();
+        int netId = network.getNetId();
+        if (netId > 0 && netId == NetworkUtils.getBoundNetworkForProcess()) {
+            String[] effective = nativeGetBoundHttpProxy(netId);
+            if (effective != null && netId == NetworkUtils.getBoundNetworkForProcess()) {
+                return toProxyInfo(effective);
+            }
+        }
+        LinkProperties lp = netId < 0 ? null : fetchLinkProperties(netId, defaultNetId);
+        ProxyInfo p = lp == null ? resolveProxy(netId, defaultNetId, null) : lp.getHttpProxy();
+        logBridged("getProxyForNetwork -> " + p);
         return p;
     }
 
@@ -1003,7 +1262,7 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
         if (pac != null && !pac.isEmpty()) {
             return ProxyInfo.buildPacProxy(android.net.Uri.parse(pac));
         }
-        if (host == null || host.isEmpty()) {
+        if (host == null || host.trim().isEmpty() || port <= 0 || port > 65535) {
             return null;   // no proxy configured -- AOSP returns null, not an empty ProxyInfo
         }
         List<String> exclList = new ArrayList<>();
@@ -1014,7 +1273,7 @@ public final class ConnectivityManagerAdapter extends IConnectivityManager.Stub
                 }
             }
         }
-        return ProxyInfo.buildDirectProxy(host, port, exclList);
+        return ProxyInfo.buildDirectProxy(host.trim(), port, exclList);
     }
 
     // ==================================================================

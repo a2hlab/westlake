@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Compile the production SliceManager adapter (R-ADP-112) against AOSP 17's ISliceManager AIDL together with AOSP's
 own SliceManager client code, and drive the apps' calls through them.
 
@@ -1539,6 +1540,9 @@ def run(jdk, generated, sources, java=None):
         files.update({'android/app/slice/ISliceManager.java': generated['aidl'],
                       'adapter/slice/SliceManagerAdapter.java': sources[ADAPTER],
                       'adapter/core/OHServiceManagerSlice.java': route_src,
+                 # This binary exercises its own service with the unrelated GMS route closed.
+                 'adapter/core/GmsM403Flags.java': 'package adapter.core; '
+                                                  'final class GmsM403Flags { static boolean content() { return false; } }',
                       'adapter/packagemanager/PermissionMapper.java': sources[PERMISSION_MAPPER],
                       'Main.java': HARNESS})
         for name, text in files.items():

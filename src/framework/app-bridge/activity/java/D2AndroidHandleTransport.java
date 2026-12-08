@@ -201,7 +201,8 @@ public final class D2AndroidHandleTransport implements D2HandleTransport<IBinder
 
             PublishedSession(IBinder handle, Endpoint<IBinder> endpoint,
                     D2OperationPermission.Caller caller, String targetPackage) {
-                binder = new D2BinderSession(handle, endpoint::close, caller, targetPackage);
+                binder = new D2BinderSession(handle, endpoint::close, caller, targetPackage,
+                        kind == Kind.PROVIDER ? target.component : null);
             }
 
             @Override

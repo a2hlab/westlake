@@ -63,6 +63,8 @@ import org.json.JSONObject;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
@@ -70,6 +72,7 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -220,6 +223,59 @@ public final class AndroidPackageResolver {
         return locateApk(pkgName) != null;
     }
 
+    private record PreinstalledProof(Path path, Map<String, Object> generation, PackageParser.Package parsed) {}
+    private static volatile PreinstalledProof sVerifiedPreinstalled;
+
+    /** A preinstalled package claim requires current system APK bytes and verified certificates. */
+    static boolean verifiedPreinstalledApk(String packageName) {
+        return preinstalledPackage(packageName) != null;
+    }
+
+    private static PackageParser.Package preinstalledPackage(String packageName) {
+        String configured = adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(packageName);
+        if (configured == null) return null;
+        Path path = Path.of(configured);
+        try {
+            Map<String, Object> generation = preinstalledGeneration(path);
+            if (!Boolean.TRUE.equals(generation.get("isRegularFile")) || (Long) generation.get("size") == 0)
+                return null;
+            PreinstalledProof prior = sVerifiedPreinstalled;
+            if (prior != null && prior.path().equals(path) && prior.generation().equals(generation))
+                return prior.parsed();
+            PackageParser.Package parsed = readPreinstalledPackage(path.toFile(), packageName);
+            if (parsed == null || !generation.equals(preinstalledGeneration(path))) return null;
+            sVerifiedPreinstalled = new PreinstalledProof(path, generation, parsed);
+            return parsed;
+        } catch (IOException | RuntimeException unavailable) {
+            AdapterLog.w(TAG, "Preinstalled APK evidence unavailable for " + packageName);
+            return null;
+        }
+    }
+
+    private static Map<String, Object> preinstalledGeneration(Path path) throws IOException {
+        // Include inode and ctime so an atomic replacement or a rewrite with restored mtime
+        // cannot use the previous parser object and its verified certificates.
+        return Files.readAttributes(path, "unix:dev,ino,size,lastModifiedTime,ctime,isRegularFile",
+                LinkOption.NOFOLLOW_LINKS);
+    }
+
+    private static PackageParser.Package readPreinstalledPackage(File archive, String packageName) {
+        try {
+            PackageParser parser = new PackageParser();
+            parser.setCallback(sCallback);
+            PackageParser.Package parsed = parser.parsePackage(archive, 0, false);
+            if (!packageName.equals(parsed.packageName)) return null;
+            PackageParser.collectCertificates(parsed, false /* skipVerify */);
+            if (parsed.mSigningDetails.signatures == null || parsed.mSigningDetails.signatures.length == 0)
+                return null;
+            markSystemPartition(parsed.applicationInfo, archive.getPath());
+            applySharedLibraries(parsed);
+            return parsed;
+        } catch (PackageParser.PackageParserException rejected) {
+            return null;
+        }
+    }
+
     /** True when the intent explicitly targets a package we can parse. */
     public static boolean targetsResolvable(Intent intent) {
         String pkg = targetPackage(intent);
@@ -311,14 +367,20 @@ public final class AndroidPackageResolver {
 
     private static PackageParser.Package d2ReadManifest(String bundle, String path, long version,
             boolean verifySigning) {
+        return readManifest(bundle, path, version, verifySigning, false);
+    }
+
+    private static PackageParser.Package readManifest(String bundle, String path, long version,
+            boolean verifySigning, boolean fullVersion) {
         try {
             File code = new File(path);
             if (!code.isAbsolute() || !code.toPath().normalize().equals(code.toPath())) return null;
             PackageParser parser = new PackageParser();
             parser.setCallback(sCallback);
             PackageParser.Package parsed = parser.parsePackage(code, 0, false);
-            if (!bundle.equals(parsed.packageName)
-                    || version != Integer.toUnsignedLong(parsed.mVersionCode)) return null;
+            long parsedVersion = fullVersion ? parsed.getLongVersionCode()
+                    : Integer.toUnsignedLong(parsed.mVersionCode);
+            if (!bundle.equals(parsed.packageName) || version != parsedVersion) return null;
             if (verifySigning) PackageParser.collectCertificates(parsed, false);
             return parsed;
         } catch (PackageParser.PackageParserException | RuntimeException failure) {
@@ -584,6 +646,9 @@ public final class AndroidPackageResolver {
      * components are not offered to component / intent queries.
      */
     private static PackageParser.Package getParsedPackage(String pkgName) {
+        if (adapter.core.GmsM403Flags.visibility()
+                && adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkgName) != null)
+            return preinstalledPackage(pkgName);
         String apk = locateApk(pkgName);
         return apk != null && !FRAMEWORK_RES.equals(apk) ? parseApk(apk) : null;
     }
@@ -896,12 +961,18 @@ public final class AndroidPackageResolver {
      */
     private static List<PackageParser.Package> implicitCandidates() {
         List<PackageParser.Package> out = new ArrayList<>();
+        String webviewPath = adapter.core.GmsM403Flags.visibility()
+                ? adapter.webview.PreinstalledApkInfoBuilder.WEBVIEW_APK_PATH : null;
         Set<String> paths = new HashSet<>(sKnownClusters);
         paths.addAll(sParsed.keySet());
         for (String path : paths) {
-            if (FRAMEWORK_RES.equals(path)) continue;
+            if (FRAMEWORK_RES.equals(path) || path.equals(webviewPath)) continue;
             PackageParser.Package current = parseApk(path, true);
             if (current != null) out.add(current);
+        }
+        if (webviewPath != null && sVerifiedPreinstalled != null) {
+            PackageParser.Package webview = preinstalledPackage(adapter.webview.PreinstalledApkInfoBuilder.PROVIDER_PACKAGE);
+            if (webview != null) out.add(webview);
         }
         return out;
     }
@@ -1942,6 +2013,65 @@ public final class AndroidPackageResolver {
             AdapterLog.e(TAG, "findDeclaredProvider(" + pkgName + ", " + authority + ") failed: " + t);
             return null;
         }
+    }
+
+    /** Prove an own declaration or its absence before reserving a cacheable OH authority. */
+    public static ProviderInfo findCurrentDeclaredProvider(String authority) {
+        BmsInstallationIdentity identity = adapter.core.GmsM403Runtime.principal();
+        // The targetless self proof is token-bound, including a shared-UID member
+        // that does not occupy the UID index.
+        long version = PackageManagerAdapter.committedOwnVersion(identity);
+        File code = new File(identity.codePath);
+        if (!code.isAbsolute() || !code.toPath().normalize().equals(code.toPath()))
+            throw new IllegalStateException("Own provider manifest path unavailable");
+        boolean directory = code.isDirectory();
+        File base = directory || "base.apk".equals(code.getName())
+                ? GmsModernMetadata.committedBase(identity) : null;
+        List<ApkMemberStamp> before = base == null ? null : providerClusterStamp(base);
+        String manifestPath = identity.codePath;
+        if (base != null) {
+            manifestPath = directory || before.size() > 1 ? base.getParent() : base.getPath();
+        }
+        PackageParser.Package pkg = readManifest(identity.packageName, manifestPath, version, true, true);
+        if (base != null && !before.equals(providerClusterStamp(base))) throw new StaleProviderDeclaration();
+        if (pkg == null) throw new IllegalStateException("Own provider manifest unavailable");
+        if (base == null ? pkg.splitNames != null : !base.getPath().equals(pkg.baseCodePath))
+            throw new StaleProviderDeclaration();
+        ProviderInfo provider = declaredProvider(pkg, authority);
+        if (version != PackageManagerAdapter.committedOwnVersion(identity))
+            throw new IllegalStateException("Own provider manifest version changed");
+        if (base != null && !before.equals(providerClusterStamp(base))) {
+            throw new StaleProviderDeclaration();
+        }
+        return provider;
+    }
+
+    private static List<ApkMemberStamp> providerClusterStamp(File base) {
+        try {
+            List<ApkMemberStamp> stamp = apkClusterStamp(base);
+            if (stamp.stream().noneMatch(member -> base.getName().equals(member.name())))
+                throw new StaleProviderDeclaration();
+            return stamp;
+        } catch (IOException | SecurityException unavailable) {
+            throw new StaleProviderDeclaration();
+        }
+    }
+
+    private static ProviderInfo declaredProvider(PackageParser.Package pkg, String authority) {
+        int flags = adjustFlags(PackageManager.MATCH_DISABLED_COMPONENTS);
+        for (PackageParser.Provider declaration : pkg.providers) {
+            String names = declaration.info == null ? null : declaration.info.authority;
+            if (names == null) continue;
+            for (String name : names.split(";")) {
+                if (!authority.equals(name.trim())) continue;
+                ProviderInfo info = PackageParser.generateProviderInfo(declaration, flags,
+                        FrameworkPackageUserState.DEFAULT, 0);
+                if (info == null) throw new IllegalStateException("Own provider declaration unavailable");
+                normalize(info);
+                return info;
+            }
+        }
+        return null;
     }
 
     /**

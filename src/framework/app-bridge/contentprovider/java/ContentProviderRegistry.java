@@ -140,40 +140,77 @@ public class ContentProviderRegistry {
      */
     public ContentProviderHolder acquireProvider(String authority) {return acquireProvider(authority,true);}
     public ContentProviderHolder acquireProvider(String authority,boolean stable) {
-        if (authority == null) return null;
+        return acquireProvider(authority,stable,0);
+    }
+    public ContentProviderHolder acquireProvider(String authority,boolean stable,int userId) {
+        boolean routeAndroid = adapter.core.GmsM403Flags.content();
+        if (authority == null) {
+            if (routeAndroid) GmsProviderRuntime.requireUser(userId);
+            return null;
+        }
 
         ContentProviderHolder local = mLocalProviders.get(authority);
         ProviderInfo own = mOwnAppProviders.get(authority);
-        if(adapter.core.GmsM403Flags.content()) {
-            if(local!=null)GmsProviderRuntime.requireLocalEnabled(local.info);
-            else if(own!=null)GmsProviderRuntime.requireLocalEnabled(own);
+        boolean ohSettings = routeAndroid && "settings".equals(authority);
+        if (routeAndroid) {
+            try {
+                GmsProviderRuntime.requireUser(userId);
+                if (local != null) GmsProviderRuntime.requireLocalEnabled(local.info);
+                else if (own != null) GmsProviderRuntime.requireLocalEnabled(own);
+            } catch (IllegalStateException unverified) {
+                if (!adapter.packagemanager.GmsProviderDirectory.ordinaryAcquisition()) throw unverified;
+                return null;
+            }
         }
         // Only when the authority is neither published nor installed at bind: does the host package's manifest declare
         // it (whatever its enabled state)?  Then it is the app's own provider and must never become an OH bridge.
         ProviderInfo declared = null;
         Boolean declaredEnabled = null;
         if ((local == null || local.provider == null) && own == null) {
-            ApplicationInfo host = hostAppInfo();
-            if (host != null && host.packageName != null) {
+            ApplicationInfo host = ohSettings ? null : hostAppInfo();
+            if (ohSettings || (host != null && host.packageName != null)) {
                 try {
-                    declared = adapter.packagemanager.AndroidPackageResolver.findDeclaredProvider(host.packageName, authority);
-                } catch (adapter.packagemanager.AndroidPackageResolver.StaleProviderDeclaration e) {
+                    declared = ohSettings
+                            ? adapter.packagemanager.AndroidPackageResolver.findCurrentDeclaredProvider(authority)
+                            : adapter.packagemanager.AndroidPackageResolver.findDeclaredProvider(host.packageName, authority);
+                    if (declared != null) {
+                        declaredEnabled = adapter.packagemanager.AndroidPackageResolver.isEnabledNow(declared);
+                    }
+                } catch (adapter.packagemanager.AndroidPackageResolver.StaleProviderDeclaration stale) {
                     return null;
-                }
-                if (declared != null) {
-                    declaredEnabled = adapter.packagemanager.AndroidPackageResolver.isEnabledNow(declared);
+                } catch (IllegalStateException unverified) {
+                    if (!routeAndroid || !adapter.packagemanager.GmsProviderDirectory.ordinaryAcquisition()) throw unverified;
+                    return null;
                 }
             }
         }
-        if(adapter.core.GmsM403Flags.content() && local==null && own==null && declared!=null
-                && !adapter.core.GmsM403Runtime.session().process.equals(declared.processName)) {
-            // An own-package provider in another process must use D2, never canRunHere in this process.
-            declared=null;declaredEnabled=null;
+        boolean knownAndroidOwner = declared != null;
+        if (ohSettings && local == null && own == null && Boolean.FALSE.equals(declaredEnabled)) return null;
+        if (routeAndroid && local == null && own == null && declared != null) {
+            try {
+                if (!adapter.core.GmsM403Runtime.session().process.equals(declared.processName)) {
+                    // An own-package provider in another process requires D2.
+                    declared = null;
+                    declaredEnabled = null;
+                }
+            } catch (IllegalStateException unverified) {
+                if (!adapter.packagemanager.GmsProviderDirectory.ordinaryAcquisition()) throw unverified;
+                return null;
+            }
         }
-        if(adapter.core.GmsM403Flags.content() && local==null && own==null && declared==null) {
-            ContentProviderHolder remote=GmsProviderRuntime.acquire(authority,stable);
-            if(remote!=null)return remote;
-            if(GservicesProviderPolicy.GSERVICES.equals(authority)||GservicesProviderPolicy.SETTINGS.equals(authority))return null;
+        if (routeAndroid && local == null && own == null && declared == null) {
+            adapter.packagemanager.GmsProviderDirectory.Resolved owner;
+            // The strict directory returns null for proven absence and throws for unavailable evidence.
+            try {
+                owner = adapter.packagemanager.GmsProviderDirectory.resolve(authority);
+            } catch (IllegalStateException unverified) {
+                if (!adapter.packagemanager.GmsProviderDirectory.ordinaryAcquisition()) throw unverified;
+                return null;
+            }
+            if (owner != null) return GmsProviderRuntime.acquire(authority, stable, owner);
+            if (knownAndroidOwner) return null;
+            if (GservicesProviderPolicy.GSERVICES.equals(authority)
+                    || GservicesProviderPolicy.SETTINGS.equals(authority)) return null;
         }
         switch (ProviderAcquireDecision.decide(local != null && local.provider != null, own != null, declaredEnabled)) {
             case LOCAL:
@@ -213,7 +250,13 @@ public class ContentProviderRegistry {
                 break;
         }
 
-        // 3. Create or retrieve OH DataShare bridge
+        return acquireOhBridge(authority, routeAndroid);
+    }
+
+    private ContentProviderHolder acquireOhBridge(String authority, boolean requireHost) {
+        ApplicationInfo host = requireHost ? hostAppInfo() : null;
+        if (requireHost && host == null) return null;
+        // Create or retrieve the OH DataShare bridge.
         ContentProviderBridge bridge = mOhBridges.get(authority);
         if (bridge == null) {
             AdapterLog.d(TAG, "acquireProvider: creating OH bridge for " + authority);
@@ -238,7 +281,7 @@ public class ContentProviderRegistry {
         // .uid; future paths may also read .packageName / .processName /
         // .targetSdkVersion / .flags.  Use current process identity so the
         // bridge looks like an in-process provider to AOSP framework code.
-        info.applicationInfo = hostAppInfo();
+        info.applicationInfo = requireHost ? host : hostAppInfo();
 
         ContentProviderHolder holder = new ContentProviderHolder(info);
         holder.provider = bridge;

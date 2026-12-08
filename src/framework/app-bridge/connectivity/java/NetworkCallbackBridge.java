@@ -67,6 +67,7 @@ final class NetworkCallbackBridge {
         long nativeHandle;          // 0 until the native side reports back
         /** Last network we told this callback about, for LOST bookkeeping. */
         int lastNetId = -1;
+        final Map<Integer, LinkProperties> linkProperties = new HashMap<>();
 
         Entry(int requestId, NetworkRequest request, Messenger messenger,
               IBinder binder, IBinder.DeathRecipient death) {

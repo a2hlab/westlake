@@ -139,7 +139,14 @@ final class D2PeerIdentity {
     }
 
     static D2OperationPermission.Caller operationCaller(D2UnixSocket socket, Peer peer, Proof proof) {
-        return (uid, pid, permission) -> {
+        return new D2OperationPermission.Caller() {
+            public int uid(){return peer.uid;}
+            public int pid(){return peer.pid;}
+            public String packageName(){
+                try{return stillCurrent(socket,peer,proof.installation(),null)?proof.installation().bundle():null;}
+                catch(IOException unavailable){return null;}
+            }
+            public Decision check(int uid,int pid,String permission) {
             if (uid != peer.uid || pid != peer.pid) return Decision.DENIED;
             try {
                 if (!stillCurrent(socket, peer, proof.installation(), null)) return Decision.UNKNOWN;
@@ -148,6 +155,7 @@ final class D2PeerIdentity {
                         ? decision : Decision.UNKNOWN;
             } catch (IOException unavailable) {
                 return Decision.UNKNOWN;
+            }
             }
         };
     }
@@ -228,6 +236,13 @@ final class D2PeerIdentity {
                     || (protection & PermissionInfo.PROTECTION_MASK_BASE) != PermissionInfo.PROTECTION_NORMAL
                     || (protection & ~(PermissionInfo.PROTECTION_MASK_BASE
                             | PermissionInfo.PROTECTION_FLAG_INSTANT)) != 0) return false;
+        } else if (protection == PermissionInfo.PROTECTION_NORMAL) {
+            // OH does not keep install-grant state for an unmapped Android normal
+            // permission. A current declaration cannot prove INSTALL_GRANTED.
+            List<D2PermissionPackage> latest = PackageManagerAdapter.d2PermissionPackages();
+            if (latest == null || !packages.equals(latest)) throw new IOException("Normal permission catalogue changed");
+            requireCurrentInstallation(caller);
+            throw new IOException("UNVERIFIED_CUSTOM_NORMAL_INSTALL_GRANT");
         } else if (protection != PermissionInfo.PROTECTION_SIGNATURE) {
             return false;
         }

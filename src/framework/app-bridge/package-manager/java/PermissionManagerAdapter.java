@@ -215,6 +215,18 @@ public final class PermissionManagerAdapter extends Binder
     @Override
     public PermissionInfo getPermissionInfo(String permissionName,
             String packageName, int flags) {
+        if (adapter.core.GmsD2Feature.enabled()
+                && permissionName != null && !permissionName.isEmpty()) {
+            try {
+                PermissionInfo platform = PlatformPackage.permissionInfo(permissionName, flags);
+                if (platform != null) {
+                    return platform;
+                }
+            } catch (RuntimeException | LinkageError unavailable) {
+                AdapterLog.w(TAG, "getPermissionInfo(" + permissionName
+                        + ") platform lookup failed: " + unavailable);
+            }
+        }
         logHonest("getPermissionInfo " + permissionName);
         return null;  // AOSP semantics: unknown permission -> null (PM-P2 real)
     }

@@ -139,7 +139,10 @@ public final class ContentServiceAdapter extends IContentService.Stub
         // checkContentProviderAccess / cross-user permission folding is
         // meaningless inside a single-app single-user process; the effective
         // semantics equal AOSP's pre-O silent-accept branch (design R-3).
-        if(adapter.core.GmsM403Flags.content()){D2ObserverRuntime.requireUri(uri);D2ObserverRuntime.prepare();}
+        if(adapter.core.GmsM403Flags.content()){
+            requireLocalObserverBinder(observer);
+            D2ObserverRuntime.requireUri(uri);D2ObserverRuntime.prepare();
+        }
         ObserverEntry entry = new ObserverEntry(observer, uri, notifyForDescendants,
                 normalizeUser(userHandle));
         synchronized (mObservers) {
@@ -164,6 +167,7 @@ public final class ContentServiceAdapter extends IContentService.Stub
         if (observer == null) {
             throw new IllegalArgumentException("You must pass a valid observer");
         }
+        if(adapter.core.GmsM403Flags.content())requireLocalObserverBinder(observer);
         IBinder binder = observer.asBinder();
         int removed = 0;
         synchronized (mObservers) {
@@ -178,6 +182,12 @@ public final class ContentServiceAdapter extends IContentService.Stub
         logBridged("unregisterContentObserver (removed " + removed + ")");
     }
 
+    private static void requireLocalObserverBinder(IContentObserver observer) {
+        if (android.os.Binder.getCallingUid() != android.os.Process.myUid()
+                && !(observer.asBinder() instanceof IContentObserver.Stub))
+            throw new SecurityException("Provider scope requires a local observer");
+    }
+
     @Override
     public void notifyChange(Uri[] uris, IContentObserver observer,
             boolean observerWantsSelfNotifications, int flags,
@@ -187,9 +197,12 @@ public final class ContentServiceAdapter extends IContentService.Stub
         if(adapter.core.GmsM403Flags.content()){
             D2ObserverRuntime.requireCaller();D2ObserverRuntime.canonicalUser(userHandle);
             if(uris.length>256)throw new IllegalArgumentException("Observer notification limit");
-            for(Uri uri:uris)if(uri!=null)D2ObserverRuntime.requireUri(uri);
+            for(Uri uri:uris)if(uri!=null)D2ObserverRuntime.requireUri(uri,true);
         }
-        if(!d2Remote && adapter.core.GmsM403Flags.content() && (flags & android.content.ContentResolver.NOTIFY_SYNC_TO_NETWORK)!=0) {
+        // Authenticated provider calls are admitted for local observers only.
+        boolean localOnly = adapter.core.GmsM403Flags.content()
+                && android.os.Binder.getCallingUid() != android.os.Process.myUid();
+        if(!d2Remote && !localOnly && adapter.core.GmsM403Flags.content() && (flags & android.content.ContentResolver.NOTIFY_SYNC_TO_NETWORK)!=0) {
             GmsLocalSync sync=GmsLocalSync.get();sync.checkUser(userHandle);
             if(!adapter.core.GmsM403Runtime.principal().packageName.equals(callingPackage))throw new SecurityException("Notify caller package unverified");
             for(Uri uri:uris)if(uri!=null)sync.notifyNetwork(uri.getAuthority());
@@ -208,6 +221,7 @@ public final class ContentServiceAdapter extends IContentService.Stub
                 if (uri == null) continue;
                 String[] changed = toSegments(uri);
                 for (ObserverEntry entry : mObservers) {
+                    if (localOnly && !(entry.binder instanceof IContentObserver.Stub)) continue;
                     boolean selfChange = (entry.binder == callerBinder);
                     if (selfChange && !observerWantsSelfNotifications) continue;
                     if (targetUser != UserHandle.USER_ALL
@@ -221,18 +235,30 @@ public final class ContentServiceAdapter extends IContentService.Stub
             }
         }
 
-        for (Map.Entry<IBinder, ArrayList<Uri>> e : collected.entrySet()) {
-            IContentObserver target = targets.get(e.getKey());
-            boolean selfChange = selfFlags.get(e.getKey());
-            try {
-                // oneway on-device; direct call in-process.  Exceptions are
-                // swallowed like AOSP's dispatch (ContentService.java:578-603).
-                target.onChangeEtc(selfChange, e.getValue().toArray(new Uri[0]),
-                        flags, targetUser == UserHandle.USER_ALL ? 0 : targetUser);
-            } catch (RemoteException ignored) {
+        Runnable deliver = () -> {
+            for (Map.Entry<IBinder, ArrayList<Uri>> e : collected.entrySet()) {
+                IContentObserver target = targets.get(e.getKey());
+                boolean selfChange = selfFlags.get(e.getKey());
+                try {
+                    // oneway on-device; direct call in-process.  Exceptions are
+                    // swallowed like AOSP's dispatch (ContentService.java:578-603).
+                    target.onChangeEtc(selfChange, e.getValue().toArray(new Uri[0]),
+                            flags, targetUser == UserHandle.USER_ALL ? 0 : targetUser);
+                } catch (RemoteException ignored) {
+                }
             }
+        };
+        if (localOnly) {
+            long callerIdentity = android.os.Binder.clearCallingIdentity();
+            try {
+                adapter.activity.D2OperationPermission.withoutScope(deliver);
+            } finally {
+                android.os.Binder.restoreCallingIdentity(callerIdentity);
+            }
+        } else {
+            deliver.run();
         }
-        if(!d2Remote && adapter.core.GmsM403Flags.content())D2ObserverRuntime.notifyRemote(uris,observer,observerWantsSelfNotifications,flags,targetUser);
+        if(!d2Remote && !localOnly && adapter.core.GmsM403Flags.content())D2ObserverRuntime.notifyRemote(uris,observer,observerWantsSelfNotifications,flags,targetUser);
         logBridged("notifyChange(" + uris.length + " uri, " + collected.size() + " observer)");
     }
 

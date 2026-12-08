@@ -20,14 +20,24 @@ final class GmsPackageQueries {
         return name.equals("com.google.android.gms")||name.equals("com.google.android.gsf")||name.equals("com.android.vending");
     }
     static final class View {
-        final BmsInstallationIdentity self=GmsM403Runtime.principal();
-        final int user=UserHandle.getUserId(self.uid);
+        final BmsInstallationIdentity self;
+        final int user;
+        final boolean remote;
         final Map<String,GmsBmsCatalogue.Entry> entries=new LinkedHashMap<>();
         final Map<String,AndroidPackage> metadata=new HashMap<>();
         final boolean complete;
         GmsPackageVisibility policy;
         final GmsBmsCatalogue catalogue;
-        View() {
+        View(){this(null);}
+        View(BmsInstallationIdentity peer) {
+            remote=peer!=null;self=remote?peer:GmsM403Runtime.principal();user=UserHandle.getUserId(self.uid);
+            if(remote){
+                if(self.uid!=android.os.Binder.getCallingUid()||!self.packageName.equals(adapter.activity.D2OperationPermission.authenticatedPackage()))throw new SecurityException("Unproven peer view");
+                catalogue=GmsBmsCatalogue.current();complete=true;
+                for(GmsBmsCatalogue.Entry entry:catalogue.all())entries.put(entry.identity.packageName,entry);
+                GmsBmsCatalogue.Entry own=entries.get(self.packageName);if(own==null)throw new SecurityException("Peer absent");self.requireSame(own.identity);
+                return;
+            }
             if(self.uid!=Process.myUid())throw new SecurityException("Unproven package caller");
             if(core(self.packageName)) {
                 catalogue=GmsBmsCatalogue.current();complete=true;
@@ -66,7 +76,7 @@ final class GmsPackageQueries {
             if(target==null)return false;
             if(policy==null)buildPolicy();
             boolean visible=policy.canQuery(new GmsPackageVisibility.Caller(self.uid,user,self.packageName,self.installTime),user,name);
-            self.requireSame(GmsM403Runtime.principal());
+            if(remote)self.requireSame(GmsPackageTrust.currentIdentity(self.packageName));else self.requireSame(GmsM403Runtime.principal());
             return visible;
         }
         private void buildPolicy() {
@@ -90,7 +100,7 @@ final class GmsPackageQueries {
             policy=new GmsPackageVisibility(facts);
         }
         void requireSnapshotCurrent() {
-            self.requireSame(GmsM403Runtime.principal());
+            if(remote)self.requireSame(GmsPackageTrust.currentIdentity(self.packageName));else self.requireSame(GmsM403Runtime.principal());
             if(catalogue==null) {for(GmsBmsCatalogue.Entry e:entries.values())requireEntryCurrent(e);return;}
             GmsBmsCatalogue now=GmsBmsCatalogue.current();
             if(now.all().size()!=entries.size())throw new SecurityException("Catalogue membership changed");
@@ -101,7 +111,7 @@ final class GmsPackageQueries {
             }
         }
         List<String> visibleNames() {
-            if(!complete)throw new IllegalStateException("CALLER_NOT_ADMITTED_FOR_BULK_CATALOGUE");
+            if (!complete) return boundOwnNames();
             List<String> result=new ArrayList<>();
             for(String name:entries.keySet())if(visible(name))result.add(name);
             requireSnapshotCurrent();return result;
@@ -118,10 +128,44 @@ final class GmsPackageQueries {
             return new GmsBmsCatalogue.Entry(identity,(Boolean)enabled,record.getLong("versionCode"),"");
         }catch(org.json.JSONException invalid){throw new IllegalStateException("Known package metadata unknown",invalid);}
     }
+    static int peerUid(String name) {
+        String peer=adapter.activity.D2OperationPermission.authenticatedPackage();
+        if(peer==null)throw new SecurityException("Unproven peer UID query");
+        View view=new View(GmsPackageTrust.currentIdentity(peer));
+        if(!view.visible(name))return android.os.Process.INVALID_UID;
+        GmsBmsCatalogue.Entry target=view.entries.get(name);view.requireSnapshotCurrent();
+        return target==null?android.os.Process.INVALID_UID:target.identity.uid;
+    }
+    static boolean isBoundOwnPackage(String name) {
+        return name != null && !name.isEmpty() && name.equals(android.app.ActivityThread.currentPackageName());
+    }
+
+    private static List<String> boundOwnNames() {
+        String own = android.app.ActivityThread.currentPackageName();
+        return own == null || own.isEmpty() ? Collections.emptyList() : Collections.singletonList(own);
+    }
+
+    static boolean ordinaryProcess() {
+        String prepared = GmsM403Runtime.preparedPackageName();
+        String bound = android.app.ActivityThread.currentPackageName();
+        return (prepared == null || !core(prepared)) && (bound == null || !core(bound));
+    }
+
     static boolean visible(String name) {
-        if(AndroidPackageResolver.PLATFORM_PACKAGE.equals(name))return AndroidPackageResolver.canResolve(name);
-        BmsInstallationIdentity self=GmsM403Runtime.principal();
-        if(self.packageName.equals(name))return true;
-        View view=new View();boolean result=view.visible(name);view.requireSnapshotCurrent();return result;
+        if (AndroidPackageResolver.PLATFORM_PACKAGE.equals(name)) return AndroidPackageResolver.canResolve(name);
+        if (adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(name) != null) return AndroidPackageResolver.verifiedPreinstalledApk(name);
+        try {
+            BmsInstallationIdentity self = GmsM403Runtime.principal();
+            if (self.packageName.equals(name)) return true;
+            // The targetless BMS query can only prove the current process owner.
+            if (!core(self.packageName)) return false;
+            View view = new View();
+            boolean visible = view.visible(name);
+            view.requireSnapshotCurrent();
+            return visible;
+        } catch (IllegalStateException unverified) {
+            if (!ordinaryProcess()) throw unverified;
+            return isBoundOwnPackage(name);
+        }
     }
 }

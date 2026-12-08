@@ -162,7 +162,7 @@ public final class DevicePolicyManagerAdapter extends DevicePolicyDeniedOperatio
 
     @Override
     public ComponentName getDeviceOwnerComponentOnUser(int userId) {
-        if (!deviceAdminFeatureDisabled() && userId != UserHandle.getCallingUserId()) {
+        if (!deviceAdminFeatureDisabled() && userId != UserHandle.getCallingUserId() && !adapter.packagemanager.GmsPackageTrust.ownerQueryCaller()) {
             enforceOwnerQueryPermission();
         }
         return null;
@@ -171,7 +171,7 @@ public final class DevicePolicyManagerAdapter extends DevicePolicyDeniedOperatio
     @Override
     public int getDeviceOwnerUserId() {
         // AOSP DevicePolicyManagerService.java:9617; DeviceAdmins has no device owner.
-        if (!deviceAdminFeatureDisabled() && !hasPermission(MANAGE_USERS)) {
+        if (!deviceAdminFeatureDisabled() && !hasPermission(MANAGE_USERS) && !adapter.packagemanager.GmsPackageTrust.ownerQueryCaller()) {
             throw new SecurityException("MANAGE_USERS required");
         }
         return UserHandle.USER_NULL;

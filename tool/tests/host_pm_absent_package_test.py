@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of R-ADP-106: what IPackageManager answers for a package that is not installed (or one OH will not show),
 for a user that does not exist, and for another user.
 
@@ -381,8 +382,10 @@ OH_PINS = [
 
 SOURCES = {
     # Feature/catalogue boundary fixtures. Actual policy and native catalogue are exercised separately.
+    'adapter/activity/D2OperationPermission.java': 'package adapter.activity; public class D2OperationPermission {public static String authenticatedPackage(){return null;}}',
+    'adapter/packagemanager/GmsPackageTrust.java': 'package adapter.packagemanager; public class GmsPackageTrust {public static boolean signedCore(String n, int u){return false;} public static BmsInstallationIdentity currentIdentity(String n){throw new AssertionError("Peer identity belongs to dedicated Delta test");}}',
     'adapter/core/GmsM403Flags.java': 'package adapter.core; public class GmsM403Flags { public static boolean enabled; public static boolean visibility(){return enabled;} public static boolean anyEnabled(){return enabled;} }',
-    'adapter/packagemanager/GmsPackageQueries.java': 'package adapter.packagemanager; public class GmsPackageQueries { public static final java.util.Set<String> hidden=new java.util.HashSet<>(); public static boolean visible(String name){return !hidden.contains(name);} }',
+    'adapter/packagemanager/GmsPackageQueries.java': 'package adapter.packagemanager; public class GmsPackageQueries { public static final java.util.Set<String> hidden=new java.util.HashSet<>(); public static boolean ordinaryProcess(){return true;} public static boolean isBoundOwnPackage(String name){return false;} public static boolean visible(String name){return !hidden.contains(name);} public static int peerUid(String name){throw new AssertionError("Peer UID belongs to dedicated Delta test");}public static class View {public View(BmsInstallationIdentity peer){throw new AssertionError("Peer view belongs to host_p27_delta_pr3_test");}public boolean visible(String name){throw new AssertionError("Unexpected peer view");}public void requireSnapshotCurrent(){throw new AssertionError("Unexpected peer view");}} }',
     'adapter/packagemanager/BmsInstallationIdentity.java': 'package adapter.packagemanager; public class BmsInstallationIdentity { public int uid; public BmsInstallationIdentity(int uid){this.uid=uid;} }',
 
     # annotations of AOSP's org.json (libcore/json), which the harness compiles as it is
@@ -408,10 +411,14 @@ SOURCES = {
     'android/os/RemoteException.java': 'package android.os; public class RemoteException extends Exception {}',
     # the permission answer is the harness's own stub, never ActivityManagerAdapter's grant-on-error (R-ADP-109)
     'android/app/Application.java': '''package android.app; public class Application {
+        public android.content.pm.ApplicationInfo getApplicationInfo() {return null;}
         public int checkCallingOrSelfPermission(String p) {
             return adapter.packagemanager.PackageManagerAdapter.perms.contains(p) ? 0 : -1; } }''',
     'android/app/ActivityThread.java': '''package android.app; public class ActivityThread {
-        public static Application app = new Application(); public static Application currentApplication() { return app; } }''',
+        public static Application app = new Application(); public static Application currentApplication() { return app; }
+        public static ActivityThread currentActivityThread() { return null; }
+        public LoadedApk peekPackageInfo(String s, boolean code) { return null; } }''',
+    'android/app/LoadedApk.java': 'package android.app; public class LoadedApk {public android.content.pm.ApplicationInfo getApplicationInfo(){return null;}}',
     'android/content/ComponentName.java': '''package android.content; public class ComponentName {
         private final String pkg, cls; public ComponentName(String p, String c) { pkg = p; cls = c; }
         public String getPackageName() { return pkg; } public String getClassName() { return cls; }
@@ -428,7 +435,7 @@ SOURCES = {
         public final String action; public IntentFilter(String a) { action = a; } }''',
     'android/content/pm/PackageManager.java': '''package android.content.pm; public class PackageManager {
         public static final int PERMISSION_GRANTED = 0, PERMISSION_DENIED = -1, GET_META_DATA = 0x00000080,
-            MATCH_DISABLED_COMPONENTS = 0x00000200; }''',
+            MATCH_DISABLED_COMPONENTS = 0x00000200, MATCH_SYSTEM_ONLY = 0x00100000, GET_SHARED_LIBRARY_FILES = 0x400; }''',
     'android/content/pm/ApplicationInfo.java': '''package android.content.pm; public class ApplicationInfo {
         public static final int FLAG_SYSTEM = 1, FLAG_DEBUGGABLE = 2, FLAG_INSTALLED = 1 << 23, FLAG_SUPPORTS_SCREEN_DENSITIES = 1 << 13;
         public String packageName, processName, dataDir, deviceProtectedDataDir, credentialProtectedDataDir, sourceDir,
@@ -436,6 +443,9 @@ SOURCES = {
         public CharSequence nonLocalizedLabel; public android.os.Bundle metaData;
         public int uid, versionCode, targetSdkVersion, minSdkVersion, compileSdkVersion, flags; public long longVersionCode;
         public boolean enabled = true;
+        public Object sharedLibraryInfos;
+        public String[] sharedLibraryFiles;
+        public boolean isSystemApp() {return false;}
         public ApplicationInfo() {}
         public ApplicationInfo(ApplicationInfo source) {
             if (!Boolean.getBoolean("fixture.d2")) throw new AssertionError("disabled D2 copied ApplicationInfo");
@@ -711,6 +721,7 @@ import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ParceledListSlice;
 import android.content.pm.ProviderInfo;
 import android.content.pm.ResolveInfo;
@@ -1309,6 +1320,8 @@ JAVA_METHODS = [r'private static boolean m403Visible\(String packageName\)',
     r'private static String\[\] packagesForUidWithGms\(int uid\)',
     r'private static String packageNameForUid\(int uid\)',
     r'public ApplicationInfo getApplicationInfo\(String packageName, long flags, int userId\)',
+    r'private static boolean localOrdinaryQuery\(\)',
+    r'private static ApplicationInfo boundApplicationInfo\(String packageName, long flags\)',
     r'private static ApplicationInfo redactApplicationDataDirs\(ApplicationInfo info\)',
     r'private static ApplicationInfo redactForeignApplicationDataDirs\(ApplicationInfo info, int callerUid\)',
     r'private static PackageInfo redactPackageDataDirs\(PackageInfo info\)',
@@ -2037,7 +2050,7 @@ MUTATIONS = [
     ('GSF self: UID fallback', GSF_SELF, ' && token != static_cast<uint32_t>(uid)', ''),
     ('GSF self: library path lost', CPP, '{"nativeLibraryPath", app.nativeLibraryPath}', '{"nativeLibraryPath", ""}'),
     ('GSF self: persisted generation ignored', GSF_SELF, 'persistedUser.updateTime == installed.updateTime &&', 'true &&'),
-    ('GSF self: published generation cached', CPP, '{"updateTime", info.updateTime}', '{"updateTime", 2000}'),
+    ('GSF self: published generation cached', CPP, '{"updateTime", info.updateTime}, {"codePath", app.codePath}', '{"updateTime", 2000}, {"codePath", app.codePath}'),
     ('self proof: IPC error', CPP, 'bundleMgr_->GetBundleInfoForSelf(committedSelf, info) != OHOS::ERR_OK', '(bundleMgr_->GetBundleInfoForSelf(committedSelf, info), false)'),
     ('stock self: sibling output checked', GSF_SELF,
      'if (IsAdapterSharedBundle(indexed.name)) {', 'if (false) {'),
@@ -2050,7 +2063,7 @@ MUTATIONS = [
     ('catalogue: missing self', CPP, 'if (!foundSelf) return "";', 'if (false) return "";'),
     ('catalogue: application uid', CPP, 'app.uid != info.uid', 'false'),
     ('catalogue: name', CPP, 'app.bundleName != info.name', 'false'),
-    ('catalogue: type', CPP, '\n                || app.bundleType != OHOS::AppExecFwk::BundleType::APP_ANDROID\n', '\n                || false\n'),
+    ('catalogue: type', CPP, '\n                || static_cast<int32_t>(app.bundleType) != kAndroidBundleType\n', '\n                || false\n'),
     ('catalogue: row clone', CPP, '|| info.appIndex != 0 || app.appIndex != 0 || app.accessTokenId != 0',
      '|| app.appIndex != 0 || app.accessTokenId != 0'),
     ('catalogue: app clone', CPP, '|| info.appIndex != 0 || app.appIndex != 0 || app.accessTokenId != 0',
@@ -2062,13 +2075,13 @@ MUTATIONS = [
     ('committed identity: V9 error ignored', GSF_SELF,
      'const auto ret = dataMgr.GetBundleInfoV9(name, flags | ADAPTER_SELF_APPLICATION, candidate, user);',
      'dataMgr.GetBundleInfoV9(name, flags | ADAPTER_SELF_APPLICATION, candidate, user); const auto ret = ERR_OK;'),
-    ('committed identity: wrong application uid', CPP, '|| info.applicationInfo.uid != info.uid', ''),
+    ('committed identity: wrong application uid', CPP, 'info.applicationInfo.bundleName != info.name || info.applicationInfo.uid != info.uid', 'info.applicationInfo.bundleName != info.name'),
     ('committed identity: wrong application owner', CPP, '|| info.applicationInfo.bundleName != info.name', ''),
     ('committed identity: wrong owner', CPP, 'info.name != bundleName', 'false'),
-    ('committed identity: invalid uid', CPP, 'uid < 0 || ', ''),
-    ('committed identity: missing install', CPP, '\n            || info.installTime <= 0 || info.updateTime', '\n            || info.updateTime'),
+    ('committed identity: invalid uid', CPP, 'if (uid < 0 || uid / 200000 != user)', 'if (uid / 200000 != user)'),
+    ('committed identity: missing install', CPP, 'info.applicationInfo.uid != info.uid\n            || info.installTime <= 0', 'info.applicationInfo.uid != info.uid'),
     ('committed identity: update before install', CPP, '|| info.updateTime < info.installTime || info.applicationInfo.codePath.empty()', '|| info.applicationInfo.codePath.empty()'),
-    ('committed identity: missing codepath', CPP, '|| info.applicationInfo.codePath.empty()', ''),
+    ('committed identity: missing codepath', CPP, 'info.updateTime < info.installTime || info.applicationInfo.codePath.empty()) {', 'info.updateTime < info.installTime) {'),
     ('committed identity: ordinary cache reused', CPP,
      'std::string OHBundleMgrClient::getCommittedInstallation(const std::string& bundleName) {',
      'std::string OHBundleMgrClient::getCommittedInstallation(const std::string& bundleName) {\n    std::string cached; if (InfoCacheGet(InfoCacheKey("bi", bundleName, MapAndroidToOhBundleFlags(0)), &cached)) return cached;'),
@@ -2121,8 +2134,8 @@ MUTATIONS = [
     ('permission denial instead of not-found', PMA, '        if (f == null) {\n            logBridged("getInstallSourceInfo"',
      '        if (f == null) {\n            if (arg0 != null) throw new SecurityException("denied");\n            logBridged("getInstallSourceInfo"'),
     ('own APK not answered by the resolver', PMA,
-     '        if (AndroidPackageResolver.canResolve(packageName)) {\n            return redactPackageDataDirs(withGmsSharedUser(AndroidPackageResolver.getPackageInfo(',
-     '        if (false) {\n            return redactPackageDataDirs(withGmsSharedUser(AndroidPackageResolver.getPackageInfo('),
+     '            if (AndroidPackageResolver.canResolve(packageName)) {\n                return redactPackageDataDirs(withGmsSharedUser(AndroidPackageResolver.getPackageInfo(',
+     '            if (false) {\n                return redactPackageDataDirs(withGmsSharedUser(AndroidPackageResolver.getPackageInfo('),
     ('own APK path not taken from the BMS record', APR, '                    path = resolveBaseApkPath(codePath, pkgName);', '                    path = null;'),
     # users
     ('getPackageInfo ignores the user', PMA, 'if (!sUsers.admitPackageQuery(flags, userId, "get package info")) {', 'if (false) {'),
@@ -2474,7 +2487,7 @@ def run_java(jdk, aosp, cxx, json_inc, texts):
 def run_native(cxx, json_inc, texts):
     """('pass' | 'fail' | 'nocompile', output); pass needs rc 0 AND the summary line."""
     funcs = '\n'.join(cpp_body(texts[CPP], s) for s in NATIVE_FUNCS)
-    consts = '\n'.join(re.findall(r'^constexpr int32_t kAndroid\w+ *= 0x[0-9A-Fa-f]+;$', texts[CPP], re.M))
+    consts = '\n'.join(re.findall(r'^constexpr int32_t kAndroid\w+ *= (?:0x[0-9A-Fa-f]+|[0-9]+);$', texts[CPP], re.M))
     helpers = '\n'.join(cpp_body(texts[CPP], s) for s in NATIVE_HELPERS)
     with tempfile.TemporaryDirectory() as tmp:
         work = Path(tmp)
@@ -2530,6 +2543,9 @@ def run_gsf_bind(jdk, aosp, pm, metadata):
         r'static boolean noPackageName\(', r'public static BmsInstallationIdentity d2InstalledIdentity\(',
         r'static String gmsCommittedBundleInfo\(', r'public static void refreshOwnBindMetadata\(',
         r'public Boolean isAndroidBundle\(', r'static String ohApplicationInfoJson\('))
+    committed_identity = r'private static BmsInstallationIdentity identityFromCommittedRecord\('
+    if re.search(committed_identity, pm):
+        methods += '\n' + java_body(pm, committed_identity)
     prepare = '\n'.join(java_body(runtime, s) for s in (
         r'private static void requireBindCaller\(', r'public static synchronized BmsInstallationIdentity beforeLookup\('))
     prepare += '\n' + '\n'.join(java_body(runtime, sig) for sig in (
@@ -2538,7 +2554,9 @@ def run_gsf_bind(jdk, aosp, pm, metadata):
         r'private static void requireCodePath\(',
     ))
     sources = {
-        'adapter/core/GmsM403Flags.java': SOURCES['adapter/core/GmsM403Flags.java'],
+        'adapter/activity/D2OperationPermission.java': 'package adapter.activity; public class D2OperationPermission {public static String authenticatedPackage(){return null;}}',
+    'adapter/packagemanager/GmsPackageTrust.java': 'package adapter.packagemanager; public class GmsPackageTrust {public static boolean signedCore(String n, int u){return false;} public static BmsInstallationIdentity currentIdentity(String n){throw new AssertionError("Peer identity belongs to dedicated Delta test");}}',
+    'adapter/core/GmsM403Flags.java': SOURCES['adapter/core/GmsM403Flags.java'],
         'adapter/core/AdapterLog.java': SOURCES['adapter/core/AdapterLog.java'],
         'adapter/core/GmsM403Runtime.java': 'package adapter.core; import adapter.packagemanager.*; '
             'import android.os.Process; import android.content.pm.ApplicationInfo; import java.io.*; '

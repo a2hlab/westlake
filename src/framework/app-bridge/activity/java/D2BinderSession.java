@@ -78,8 +78,13 @@ final class D2BinderSession implements D2Channel.Dispatcher, D2ParcelCodec.Objec
 
     D2BinderSession(IBinder root, Runnable unbind, D2OperationPermission.Caller caller,
             String targetPackage) {
+        this(root, unbind, caller, targetPackage, null);
+    }
+
+    D2BinderSession(IBinder root, Runnable unbind, D2OperationPermission.Caller caller,
+            String targetPackage, String providerAuthority) {
         this.unbind = unbind;
-        operationScope = caller == null ? null : new D2OperationPermission.Scope(caller, targetPackage);
+        operationScope = caller == null ? null : new D2OperationPermission.Scope(caller, targetPackage, providerAuthority);
         if (root != null) {
             Exported first = new Exported(root, ROOT);
             first.references = 1;

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of the intent-query faces of adapter.packagemanager.AndroidPackageResolver: the ComponentInfo in every
 ResolveInfo is generated with the caller's flags (R-ADP-055).
 
@@ -182,6 +183,12 @@ public final class AndroidPackageResolver {
     };
     /** packageName -> APK path (locateApk asks BMS / the preinstalled registry). */
     static final Map<String, String> APK = new LinkedHashMap<>();
+    // These shared resolver fixtures exercise the ordinary parse path with M4-03 off.
+    // The ON preinstalled proof is compiled and exercised by host_p27_m403b_unverified_query_test.
+    static Object sVerifiedPreinstalled;
+    static PackageParser.Package preinstalledPackage(String name) {
+        throw new AssertionError("Preinstalled proof reached in the OFF fixture: " + name);
+    }
     static String locateApk(String pkgName) { return APK.get(pkgName); }
     // applyDevicePaths also writes uid / dataDir / nativeLibraryDir / abi from BMS; nothing here reads them.
     static void applyDevicePaths(ApplicationInfo ai) {
@@ -208,6 +215,16 @@ public class ApkLiteParseUtils {
     }
     public record Result(boolean isError, Lite getResult) {}
     public record Lite(boolean isSplitRequired) {}
+}
+''',
+    'adapter/core/GmsM403Flags.java': '''package adapter.core;
+public final class GmsM403Flags { public static boolean visibility() { return false; } }
+''',
+    'adapter/webview/PreinstalledApkInfoBuilder.java': '''package adapter.webview;
+public final class PreinstalledApkInfoBuilder {
+    public static final String PROVIDER_PACKAGE = "com.android.webview";
+    public static final String WEBVIEW_APK_PATH = "/system/android/app/webview/webview.apk";
+    public static String apkPathFor(String name) { throw new AssertionError("Preinstalled registry reached in the OFF fixture"); }
 }
 ''',
     'adapter/core/AdapterLog.java': '''package adapter.core;

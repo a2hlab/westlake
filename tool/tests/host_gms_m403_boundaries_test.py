@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Exercise production admission/lifetime bodies with explicit Android/BMS/resource fixtures.
 The observer continuation and transport/resources are fixtures; no device, Binder IPC or full scheduler proof.
 """
@@ -31,7 +32,7 @@ MUTANTS=[
  ('BND10_global_lock',PROVIDER,'if(stable+unstable>0)try{c.lease.handle();}catch(IOException error){throw new IllegalStateException("Provider connection died",error);}','synchronized(connections){if(stable+unstable>0)try{c.lease.handle();}catch(IOException error){throw new IllegalStateException("Provider connection died",error);}}','provider'),
  ('BND11_resolved_mime',DYNAMIC,'if(resolvedType!=null)intent.setDataAndType(intent.getData(),resolvedType);','if(false)intent.setDataAndType(intent.getData(),resolvedType);','dynamic'),
  ('BND1_skip_target',DYNAMIC,'if(e.permission!=null&&!e.permission.isEmpty())continue;','if(e.permission!=null&&!e.permission.isEmpty())throw new SecurityException("unverified");','dynamic'),
- ('BND2_authorize_batch',CONTENT,'for(Uri uri:uris)if(uri!=null)D2ObserverRuntime.requireUri(uri);','for(Uri uri:uris)if(false)D2ObserverRuntime.requireUri(uri);','observer'),
+ ('BND2_authorize_batch',CONTENT,'for(Uri uri:uris)if(uri!=null)D2ObserverRuntime.requireUri(uri,true);','for(Uri uri:uris)if(false)D2ObserverRuntime.requireUri(uri,true);','observer'),
  ('BND3_no_name_visibility',QUERIES,'if(!own.getQueriesPackages().contains(name))','if(!own.getQueriesPackages().contains(name)&&!name.equals("com.google.android.gms"))','visibility'),
  ('BND4_no_name_force',QUERIES,'e.identity.installTime,false,','e.identity.installTime,true,','visibility'),
  ('BND5_release_off',PROVIDER,'if(stable+unstable>0)try{c.lease.handle();}','if(true)try{c.lease.handle();}','provider'),
@@ -83,7 +84,7 @@ def observer(texts):
  body=member(texts[CONTENT],r'public void notifyChange\(');body=body[:body.index('        final IBinder callerBinder')]+'        localCallbacks++;\n    }';body=body.replace('public void notifyChange','static void notifyChange')
  return COMMON+'''
  static int localCallbacks,network;static final class Uri {final String authority;Uri(String a){authority=a;}String getAuthority(){return authority;}}
- static final class IContentObserver {}static final class D2ObserverRuntime {static boolean remoteFrame(String p){return false;}static void requireCaller(){}static int canonicalUser(int user){if(user!=0)throw new SecurityException("user");return user;}static void requireUri(Uri u){if(!"own".equals(u.authority))throw new SecurityException("owner unknown");}}
+ static final class IContentObserver {}static final class D2ObserverRuntime {static boolean remoteFrame(String p){return false;}static void requireCaller(){}static int canonicalUser(int user){if(user!=0)throw new SecurityException("user");return user;}static void requireUri(Uri u,boolean write){if(!"own".equals(u.authority))throw new SecurityException("owner unknown");}}
  static final class GmsLocalSync {static GmsLocalSync get(){return new GmsLocalSync();}void checkUser(int u){D2ObserverRuntime.canonicalUser(u);}void notifyNetwork(String a){network++;}}
 '''+body+'''
  static void test()throws Exception{
@@ -105,9 +106,10 @@ def visibility(texts):
  static final class GmsM403Runtime {static Identity principal(){return new Identity("ordinary");}}
  static final class AndroidPackage {Set<String> queries=new HashSet<>();Set<String> getQueriesPackages(){return queries;}Set<String> getRequestedPermissions(){return Collections.emptySet();}Set<String> getProtectedBroadcasts(){return Collections.emptySet();}Set<String> getUsesLibraries(){return Collections.emptySet();}Set<String> getUsesOptionalLibraries(){return Collections.emptySet();}Set<String> getLibraryNames(){return Collections.emptySet();}int getTargetSdkVersion(){return 37;}}
  static final class GmsBmsCatalogue {static final class Entry {Identity identity;Entry(String n){identity=new Identity(n);}}}
+ static final class GmsPackageTrust {static Identity currentIdentity(String s){throw new AssertionError("Dedicated peer test required");}}
  static final class GmsModernMetadata {static boolean componentsMatch(AndroidPackage a,AndroidPackage b,Set<String> c){return false;}}
  static final class GmsPackageVisibility {static final String QUERY_ALL="QUERY_ALL";final List<PackageFacts> facts;GmsPackageVisibility(List<PackageFacts> f){facts=f;}static final class Caller {Caller(int a,int b,String c,long d){}}static final class PackageFacts {final boolean force;PackageFacts(int uid,int user,String pkg,long gen,boolean force,boolean modern,Set<String> a,Set<String> b,Set<String> c,Set<String> d,Set<String> e,Set<String> f){this.force=force;}}boolean canQuery(Caller c,int user,String name){return facts.stream().anyMatch(f->f.force);}}
- static final class View {Identity self=new Identity("ordinary");int user=0;boolean complete;Map<String,GmsBmsCatalogue.Entry> entries=new LinkedHashMap<>();GmsPackageVisibility policy;AndroidPackage own=new AndroidPackage();AndroidPackage parsed(String n){return own;}GmsBmsCatalogue.Entry known(String n){return new GmsBmsCatalogue.Entry(n);}void requireEntryCurrent(GmsBmsCatalogue.Entry e){}
+ static final class View {boolean remote;Identity self=new Identity("ordinary");int user=0;boolean complete;Map<String,GmsBmsCatalogue.Entry> entries=new LinkedHashMap<>();GmsPackageVisibility policy;AndroidPackage own=new AndroidPackage();AndroidPackage parsed(String n){return own;}GmsBmsCatalogue.Entry known(String n){return new GmsBmsCatalogue.Entry(n);}void requireEntryCurrent(GmsBmsCatalogue.Entry e){}
 '''+ '\n'.join(methods)+'''
  }
  static void test(){View v=new View();check(!v.visible("com.google.android.gms")&&!v.visible("com.google.android.gsf"),"package names confer no implicit visibility");v.own.queries.add("com.google.android.gms");check(v.visible("com.google.android.gms"),"declared package query still allowed");v.complete=true;v.entries.put("com.google.android.gms",new GmsBmsCatalogue.Entry("com.google.android.gms"));v.buildPolicy();check(v.policy.facts.stream().noneMatch(f->f.force),"missing authoritative policy never force-queries names");}
@@ -188,6 +190,7 @@ EXTRAS={
 'org/json/JSONException.java':'package org.json;public final class JSONException extends Exception {}',
 'android/app/ActivityThread.java':'package android.app;public final class ActivityThread {public static String owner="own";public static String currentPackageName(){return owner;}}',
 'android/os/Binder.java':'package android.os;public final class Binder {public static int uid=101;public static int getCallingUid(){return uid;}}',
+'android/os/Process.java':'package android.os;public final class Process {public static int myUid(){return 101;}}',
 'android/os/UserHandle.java':'package android.os;public final class UserHandle {public static int getUserId(int uid){return uid/100000;}}',
 'android/content/pm/ProviderInfo.java':'package android.content.pm;public final class ProviderInfo {}',
 'android/content/pm/PackageManager.java':'package android.content.pm;public final class PackageManager {public static final int GET_SHARED_LIBRARY_FILES=1,GET_URI_PERMISSION_PATTERNS=2;}',

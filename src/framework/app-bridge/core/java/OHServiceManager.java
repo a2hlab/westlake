@@ -466,6 +466,9 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // platform.xml data AOSP SystemConfig reads) + honest degradation
             // for the rest of the surface.
             // See doc/design/sub-service/PermissionManager_Adapter_design_v2.html.
+            case "permission_checker":
+                if (!GmsM403Flags.content()) return null;
+                return getAdapterBinder("adapter.packagemanager.PermissionCheckerAdapter");
             case "permissionmgr":
                 return getAdapterBinder("adapter.packagemanager.PermissionManagerAdapter");
             // 2026-08-19: clipboard real-routed via ClipboardManagerAdapter.

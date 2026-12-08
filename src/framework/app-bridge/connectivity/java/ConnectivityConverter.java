@@ -165,6 +165,13 @@ public final class ConnectivityConverter {
      */
     public static NetworkCapabilities toNetworkCapabilities(int[] ohBearers, int[] ohCaps,
                                                             int upKbps, int downKbps) {
+        // OH does not expose whether a network is kept alive only by background requests.
+        return toNetworkCapabilities(ohBearers, ohCaps, upKbps, downKbps, false);
+    }
+
+    static NetworkCapabilities toNetworkCapabilities(int[] ohBearers, int[] ohCaps,
+                                                       int upKbps, int downKbps,
+                                                       boolean backgroundNetwork) {
         NetworkCapabilities nc = new NetworkCapabilities();
         // Keep the default ctor's NOT_RESTRICTED/TRUSTED/NOT_VPN seed and add the
         // remaining "no such restriction" bits below.  OH has no concept of
@@ -177,12 +184,20 @@ public final class ConnectivityConverter {
         // validated internet network.  So do NOT strip them (former
         // clearDefaultCapabilities call removed).
 
+        boolean hasMappedTransport = false;
+        boolean hasVpn = false;
+        boolean hasCellular = false;
+        boolean hasWifiOrEthernet = false;
         if (ohBearers != null) {
             for (int b : ohBearers) {
                 int t = ohBearerToTransport(b);
                 if (t >= 0) {
                     nc.addTransportType(t);
+                    hasMappedTransport = true;
+                    hasVpn |= t == NetworkCapabilities.TRANSPORT_VPN;
                 }
+                hasCellular |= b == OH_BEARER_CELLULAR;
+                hasWifiOrEthernet |= b == OH_BEARER_WIFI || b == OH_BEARER_ETHERNET;
             }
         }
         if (ohCaps != null) {
@@ -212,6 +227,14 @@ public final class ConnectivityConverter {
         };
         for (int c : impliedDefaults) {
             try { nc.addCapability(c); } catch (IllegalArgumentException ignored) { }
+        }
+        if (hasMappedTransport && (!backgroundNetwork || hasVpn)) {
+            nc.addCapability(NetworkCapabilities.NET_CAPABILITY_FOREGROUND);
+        }
+        // OH does not report NOT_METERED for Wi-Fi/Ethernet.  Match AOSP's
+        // ordinary-link default while never widening cellular or mixed links.
+        if (hasWifiOrEthernet && !hasCellular) {
+            nc.addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED);
         }
         if (upKbps > 0) {
             nc.setLinkUpstreamBandwidthKbps(upKbps);

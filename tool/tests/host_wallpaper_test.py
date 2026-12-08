@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Compile the production WallpaperManager adapter (R-ADP-111) against AOSP 17's IWallpaperManager AIDL together with
 AOSP's own WallpaperManager client code, and drive both apps' calls through them.
 
@@ -1627,6 +1628,9 @@ def run(jdk, generated, sources, java=None):
                  'adapter/wallpaper/WallpaperManagerAdapter.java': sources[ADAPTER],
                  'adapter/core/IncomingUser.java': sources[INCOMING_USER],
                  'adapter/core/OHServiceManagerSlice.java': route_src,
+                 # This binary exercises its own service with the unrelated GMS route closed.
+                 'adapter/core/GmsM403Flags.java': 'package adapter.core; '
+                                                  'final class GmsM403Flags { static boolean content() { return false; } }',
                  'adapter/packagemanager/PermissionMapper.java': sources[PERMISSION_MAPPER],
                  'Main.java': HARNESS}
         for name, text in files.items():

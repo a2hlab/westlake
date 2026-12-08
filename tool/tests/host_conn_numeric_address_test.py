@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of ConnectivityConverter's numeric-only address parsing and its route / LinkProperties handling (T104).
 
 WGame (com.wgame.codeball, original 2c3d9af0) died at launch on r8 (pid 27565) and on a networked r12 (pid 7251):
@@ -202,7 +203,8 @@ public class NetworkCapabilities {
             NET_CAPABILITY_INTERNET = 12, NET_CAPABILITY_NOT_RESTRICTED = 13,
             NET_CAPABILITY_TRUSTED = 14, NET_CAPABILITY_NOT_VPN = 15, NET_CAPABILITY_VALIDATED = 16,
             NET_CAPABILITY_CAPTIVE_PORTAL = 17, NET_CAPABILITY_NOT_ROAMING = 18,
-            NET_CAPABILITY_NOT_CONGESTED = 20, NET_CAPABILITY_NOT_SUSPENDED = 21,
+            NET_CAPABILITY_FOREGROUND = 19, NET_CAPABILITY_NOT_CONGESTED = 20,
+            NET_CAPABILITY_NOT_SUSPENDED = 21,
             NET_CAPABILITY_NOT_VCN_MANAGED = 28, SIGNAL_STRENGTH_UNSPECIFIED = Integer.MIN_VALUE;
     public NetworkCapabilities() { throw new UnsupportedOperationException(); }
     public NetworkCapabilities addTransportType(int t) { throw new UnsupportedOperationException(); }

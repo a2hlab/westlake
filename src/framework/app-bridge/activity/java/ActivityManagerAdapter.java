@@ -194,6 +194,26 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         return reached;
     }
 
+    /** Subscribe to OH proxy changes as refresh hints. Use NetConn for the proxy value. */
+    public boolean observeHttpProxyChanges(Runnable refresh) {
+        final String action = "usual.event.HTTP_PROXY_CHANGE";
+        final int subscriptionId = mNextSubscriptionId.getAndIncrement();
+        IIntentReceiver receiver = new IIntentReceiver.Stub() {
+            @Override
+            public void performReceive(Intent intent, int resultCode, String data, Bundle extras,
+                    boolean ordered, boolean sticky, int sendingUser) {
+                if (intent != null && action.equals(intent.getAction())) refresh.run();
+            }
+        };
+        CommonEventReceiverBridge.addReceiver(subscriptionId, receiver);
+        int result = nativeSubscribeCommonEvent(subscriptionId, new String[]{action}, 0, null);
+        if (result != 0) {
+            CommonEventReceiverBridge.removeReceiver(subscriptionId);
+            AdapterLog.w(TAG, "OH HTTP proxy event subscription failed: " + result);
+        }
+        return result == 0;
+    }
+
     public static ActivityManagerAdapter getInstance() {
         if (sInstance == null) {
             synchronized (ActivityManagerAdapter.class) {
@@ -1585,7 +1605,7 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
             String callingPackage, String name, int userId,
             boolean stable) throws RemoteException {
         ContentProviderHolder holder =
-                ContentProviderRegistry.getInstance().acquireProvider(name,stable);
+                ContentProviderRegistry.getInstance().acquireProvider(name,stable,userId);
         if (holder != null) {
             logBridged("getContentProvider",
                     "authority=" + name + " -> " + holder.info.name);
@@ -1600,7 +1620,7 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
     public ContentProviderHolder getContentProviderExternal(String name, int userId,
             IBinder token, String tag) throws RemoteException {
         logBridged("getContentProviderExternal", "authority=" + name);
-        return ContentProviderRegistry.getInstance().acquireProvider(name);
+        return ContentProviderRegistry.getInstance().acquireProvider(name,true,userId);
     }
 
     // [BRIDGED] publishContentProviders -> register in ContentProviderRegistry
@@ -1924,6 +1944,16 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
             }
             return 0;
         }
+        // M403 synchronous provider operations must never reach legacy grant-on-error.
+        if (adapter.core.GmsM403Flags.content()) {
+            if (permission == null || android.app.AppOpsManager.permissionToOpCode(permission)
+                    != android.app.AppOpsManager.OP_NONE) return -1;
+            if(uid==android.os.Process.myUid()&&pid==android.os.Process.myPid()
+                    &&uid==android.os.Binder.getCallingUid()&&pid==android.os.Binder.getCallingPid())
+                return m403LocalPermission(permission,uid);
+            return D2OperationPermission.check(uid,pid,permission,android.app.ActivityThread.currentPackageName())
+                    == D2OperationPermission.Decision.GRANTED ? 0 : -1;
+        }
         // One Android permission may need several OH permissions (e.g. legacy
         // READ_EXTERNAL_STORAGE = READ_IMAGEVIDEO + READ_AUDIO): it is GRANTED
         // only when every one of them is (PermissionMapper.mapToOHAll).
@@ -1980,10 +2010,23 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         }
     }
 
+    private static int m403LocalPermission(String permission,int uid) {
+        try {
+            adapter.packagemanager.BmsInstallationIdentity own=adapter.core.GmsM403Runtime.principal();
+            if(own.uid!=uid)return -1;
+            String[] mapped=adapter.packagemanager.PermissionMapper.mapToOHAll(permission);
+            if(mapped==null||mapped.length==0)return -1;
+            for(String value:mapped)if(adapter.packagemanager.PermissionMapper.isPseudo(value)
+                    ||adapter.appops.AppOpsManagerAdapter.verifyOhPermission(uid,own.packageName,value)!=0)return -1;
+            return 0;
+        }catch(Exception|LinkageError unknown){return -1;}
+    }
+
     // [STUB] checkUriPermission
     @Override
     public int checkUriPermission(Uri uri, int pid, int uid, int mode, int userId,
             IBinder callerToken) throws RemoteException {
+        if (adapter.core.GmsM403Flags.content()) return -1; // No authoritative URI-grant ledger.
         logStub("checkUriPermission", "OH uses AccessTokenKit");
         return 0; // PERMISSION_GRANTED
     }
@@ -1992,6 +2035,9 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
     @Override
     public int[] checkUriPermissions(List<Uri> uris, int pid, int uid, int mode, int userId,
             IBinder callerToken) throws RemoteException {
+        if (adapter.core.GmsM403Flags.content()) {
+            int[] denied=new int[uris==null?0:uris.size()];java.util.Arrays.fill(denied,-1);return denied;
+        }
         logStub("checkUriPermissions", "OH uses AccessTokenKit");
         return new int[0];
     }
@@ -2000,6 +2046,7 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
     @Override
     public void grantUriPermission(IApplicationThread caller, String targetPkg, Uri uri,
             int mode, int userId) throws RemoteException {
+        if (adapter.core.GmsM403Flags.content()) throw new SecurityException("URI grant authority UNKNOWN");
         logStub("grantUriPermission", "OH uses AccessTokenKit");
     }
 
@@ -2007,6 +2054,7 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
     @Override
     public void revokeUriPermission(IApplicationThread caller, String targetPkg, Uri uri,
             int mode, int userId) throws RemoteException {
+        if (adapter.core.GmsM403Flags.content()) throw new SecurityException("URI grant authority UNKNOWN");
         logStub("revokeUriPermission", "OH uses AccessTokenKit");
     }
 

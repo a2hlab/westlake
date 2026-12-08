@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of R-ADP-097: IPackageManager.checkUidPermission answers what the permission manager answers.
 
 AOSP 17 IPackageManagerBase.checkUidPermission -> ComputerEngine.checkUidPermission =
@@ -51,10 +52,16 @@ SOURCES = {
         public static final int PERMISSION_GRANTED = 0, PERMISSION_DENIED = -1; }''',
     'android/os/RemoteException.java': '''package android.os; public class RemoteException extends Exception {
         public RuntimeException rethrowFromSystemServer() { return new RuntimeException("DeadSystemException"); } }''',
-    'android/os/Process.java': 'package android.os; public class Process { public static int myUid() { return 20010000; } }',
+    'android/os/Process.java': 'package android.os; public class Process { public static int myUid() { return 20010000; } public static int myPid(){return 31;} }',
+    'android/os/Binder.java':'package android.os; public class Binder { public static int getCallingUid(){return 20010000;} public static int getCallingPid(){return 31;} }',
+    'android/app/AppOpsManager.java':'package android.app; public class AppOpsManager { public static final int OP_NONE=-1; public static int permissionToOpCode(String p){return -1;} }',
+    'adapter/core/GmsM403Flags.java':'package adapter.core; public class GmsM403Flags { public static boolean content(){return false;} }',
+    'adapter/activity/D2OperationPermission.java':'package adapter.activity; public class D2OperationPermission { public enum Decision { GRANTED,DENIED,UNKNOWN } public static Decision check(int uid,int pid,String p,String t){throw new AssertionError("OFF must not enter authenticated scope");} }',
+    'adapter/core/GmsM403Runtime.java':'package adapter.core; public class GmsM403Runtime { public static adapter.packagemanager.BmsInstallationIdentity principal(){throw new AssertionError("OFF must not enter local M403 authority");} }',
+    'adapter/packagemanager/BmsInstallationIdentity.java':'package adapter.packagemanager; public class BmsInstallationIdentity { public int uid;public String packageName; }',
     'android/app/ActivityThread.java': '''package android.app; public class ActivityThread {
         public static class PM { public String[] getPackagesForUid(int uid) { return new String[] { "com.example" }; } }
-        public static PM getPackageManager() { return new PM(); } }''',
+        public static String currentPackageName(){return "com.example";} public static PM getPackageManager() { return new PM(); } }''',
     'adapter/core/AccountServiceCall.java': 'package adapter.core; public class AccountServiceCall { public static boolean consume(String p) { return false; } }',
     'adapter/appops/AppOpsManagerAdapter.java': '''package adapter.appops; public class AppOpsManagerAdapter {
         public static java.util.Set<String> granted = new java.util.HashSet<>(); public static java.util.List<String> asked = new java.util.ArrayList<>();
@@ -161,6 +168,9 @@ def run(jdk, texts):
                                       '            throws android.os.RemoteException {\n'
                                       '        PermissionManagerAdapter.deviceId = deviceId;', 1)
     ama_method = body(texts[AMA], r'int checkPermission\(String permission, int pid,')
+    helpers=re.findall(r'^    private static int m403LocalPermission[^\{]*\{\n.*?^    \}',texts[AMA],re.M|re.S)
+    if len(helpers)>1:raise ValueError('duplicate local permission helper')
+    ama_method+='\n'+''.join(helpers)
     ama_method = ama_method.replace('throws RemoteException {', 'throws RemoteException {\n        calls++;', 1)
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)

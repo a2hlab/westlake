@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Compile the production LauncherApps adapter (R-ADP-113) against AOSP 17's ILauncherApps AIDL together with AOSP's
 own LauncherApps client code, and drive the app's calls through them.
 
@@ -3015,6 +3016,9 @@ def run(jdk, generated, sources, java=None):
                       'android/content/pm/IOnAppsChangedListener.java': generated['listener'],
                       'adapter/launcherapps/LauncherAppsAdapter.java': sources[ADAPTER],
                       'adapter/core/OHServiceManagerSlice.java': route_src,
+                 # This binary exercises its own service with the unrelated GMS route closed.
+                 'adapter/core/GmsM403Flags.java': 'package adapter.core; '
+                                                  'final class GmsM403Flags { static boolean content() { return false; } }',
                       'adapter/packagemanager/PermissionMapper.java': sources[PERMISSION_MAPPER],
                       'Main.java': HARNESS})
         for name, text in files.items():

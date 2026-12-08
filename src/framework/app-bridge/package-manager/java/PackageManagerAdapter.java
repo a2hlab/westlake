@@ -22,6 +22,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.IPackageManager;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ParceledListSlice;
 import android.content.pm.dex.IArtManager;
 import android.content.pm.ChangedPackages;
@@ -72,8 +73,29 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         boolean[] r = new boolean[targetPackages != null ? targetPackages.length : 0];
         if(adapter.core.GmsM403Flags.visibility()) {
             if(!sUsers.admitPackageQuery(0,userId,"canPackageQuery"))return r;
-            if(!adapter.core.GmsM403Runtime.principal().packageName.equals(callerPackage))throw new SecurityException("Caller package not authenticated");
-            for(int i=0;i<r.length;i++)r[i]=GmsPackageQueries.visible(targetPackages[i]);
+            var scope = adapter.activity.D2OperationPermission.authenticatedPackage();
+            if (android.os.Binder.getCallingUid() != android.os.Process.myUid()) {
+                if (scope == null || !scope.equals(callerPackage))
+                    throw new SecurityException("Caller package not authenticated");
+                var view = new GmsPackageQueries.View(GmsPackageTrust.currentIdentity(scope));
+                for (int i = 0; i < r.length; i++) r[i] = view.visible(targetPackages[i]);
+                view.requireSnapshotCurrent();
+                return r;
+            }
+            if (hasRemotePmScope() && (scope == null || !scope.equals(callerPackage)))
+                throw new SecurityException("Caller package not authenticated");
+            try {
+                if (!adapter.core.GmsM403Runtime.principal().packageName.equals(callerPackage))
+                    throw new SecurityException("Caller package not authenticated");
+                for (int i = 0; i < r.length; i++) r[i] = GmsPackageQueries.visible(targetPackages[i]);
+            } catch (IllegalStateException unverified) {
+                if (!localOrdinaryQuery()) throw unverified;
+                AdapterLog.w(TAG, "canPackageQuery: BMS evidence unavailable; using bound-self view");
+                // Partial local view: a bound caller can identify itself without a BMS directory.
+                boolean boundCaller = GmsPackageQueries.isBoundOwnPackage(callerPackage);
+                for (int i = 0; i < r.length; i++)
+                    r[i] = boundCaller && callerPackage.equals(targetPackages[i]);
+            }
             return r;
         }
         java.util.Arrays.fill(r, true);
@@ -779,8 +801,13 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         logBridged("getPackageInfo", packageName);
         // Android packages (host / other APKs / preinstalled system APKs):
         // the real AOSP PackageParser is the only truth source.
-        if (AndroidPackageResolver.canResolve(packageName)) {
-            return redactPackageDataDirs(withGmsSharedUser(AndroidPackageResolver.getPackageInfo(packageName, (int) flags)));
+        try {
+            if (AndroidPackageResolver.canResolve(packageName)) {
+                return redactPackageDataDirs(withGmsSharedUser(AndroidPackageResolver.getPackageInfo(packageName, (int) flags)));
+            }
+        } catch (IllegalStateException unverified) {
+            if (!localOrdinaryQuery()) throw unverified;
+            return null;
         }
         // OH-native bundle: explicit BMS -> PackageInfo conversion.
         String json = nativeGetBundleInfo(packageName, (int) flags);
@@ -813,7 +840,41 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         }
         if(!m403Visible(packageName))return null;
         logBridged("getApplicationInfo", packageName);
-        return redactApplicationDataDirs(applicationInfoFor(packageName, flags));
+        ApplicationInfo info;
+        try {
+            info = applicationInfoFor(packageName, flags);
+        } catch (IllegalStateException unverified) {
+            if (!localOrdinaryQuery()) throw unverified;
+            info = null;
+        }
+        if (info == null && localOrdinaryQuery()) info = boundApplicationInfo(packageName, flags);
+        return redactApplicationDataDirs(info);
+    }
+
+    private static boolean localOrdinaryQuery() {
+        return adapter.core.GmsM403Flags.visibility()
+                && android.os.Binder.getCallingUid() == android.os.Process.myUid()
+                && GmsPackageQueries.ordinaryProcess();
+    }
+
+    private static ApplicationInfo boundApplicationInfo(String packageName, long flags) {
+        if (!GmsPackageQueries.isBoundOwnPackage(packageName)) return null;
+        android.app.Application app = android.app.ActivityThread.currentApplication();
+        ApplicationInfo info = app == null ? null : app.getApplicationInfo();
+        if (info == null) {
+            android.app.ActivityThread thread = android.app.ActivityThread.currentActivityThread();
+            android.app.LoadedApk loaded = thread == null ? null : thread.peekPackageInfo(packageName, true);
+            if (loaded != null) info = loaded.getApplicationInfo();
+        }
+        if (info == null || !packageName.equals(info.packageName) || info.uid != android.os.Process.myUid()
+                || ((flags & PackageManager.MATCH_SYSTEM_ONLY) != 0 && !info.isSystemApp())) return null;
+        ApplicationInfo view = new ApplicationInfo(info);
+        if ((flags & PackageManager.GET_META_DATA) == 0) view.metaData = null;
+        if ((flags & PackageManager.GET_SHARED_LIBRARY_FILES) == 0) {
+            view.sharedLibraryFiles = null;
+            view.sharedLibraryInfos = null;
+        }
+        return view;
     }
 
     private static ApplicationInfo redactApplicationDataDirs(ApplicationInfo info) {
@@ -824,9 +885,33 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
     private static ApplicationInfo redactForeignApplicationDataDirs(ApplicationInfo info, int callerUid) {
         if (info == null || info.uid == callerUid) return info;
         ApplicationInfo view = new ApplicationInfo(info);
-        view.dataDir = null;
-        view.credentialProtectedDataDir = null;
-        view.deviceProtectedDataDir = null;
+        boolean verifiedGmsCore = false;
+        // Re-check GmsD2Feature.enabled() here because getInstalledApplications calls
+        // redactForeignApplicationDataDirs directly without going through redactApplicationDataDirs.
+        if (adapter.core.GmsD2Feature.enabled()
+                && "com.google.android.gms".equals(info.packageName)) {
+            try {
+                verifiedGmsCore = GmsPackageTrust.signedCore("com.google.android.gms", info.uid);
+            } catch (RuntimeException | LinkageError unavailable) {
+                verifiedGmsCore = false;
+            }
+        }
+        if (verifiedGmsCore) {
+            // GMS code loaded via createPackageContext (e.g. ProviderInstallerImpl /
+            // GmsNativeLibraryLoader) calls gmsContext.getDir(...)->getDataDir(), which
+            // throws RuntimeException if dataDir is null before reaching nativeLibraryDir.
+            // Supply a non-existent, uncreatable placeholder only for cryptographically
+            // verified GMS Core under D2-enabled so dataDir/CE/DE private data paths are
+            // never disclosed, while real Conscrypt TLS loads normally.
+            String placeholder = "/nonexistent/redacted/com.google.android.gms";
+            view.dataDir = placeholder;
+            view.credentialProtectedDataDir = placeholder;
+            view.deviceProtectedDataDir = placeholder;
+        } else {
+            view.dataDir = null;
+            view.credentialProtectedDataDir = null;
+            view.deviceProtectedDataDir = null;
+        }
         return view;
     }
 
@@ -986,7 +1071,19 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         if(adapter.core.GmsM403Flags.visibility()) {
             List<PackageInfo> result=new ArrayList<>();
             if(!sUsers.admitPackageQuery(flags,userId,"getInstalledPackages"))return new android.content.pm.PackageInfoList(result);
-            GmsPackageQueries.View view=new GmsPackageQueries.View();
+            if (android.os.Binder.getCallingUid() != android.os.Process.myUid()) {
+                if (adapter.activity.D2OperationPermission.authenticatedPackage() == null)
+                    throw new SecurityException("Foreign PM caller requires an authenticated package route");
+                // Peer bulk metadata has no authenticated source on this process.
+                return new android.content.pm.PackageInfoList(result);
+            }
+            if (localOrdinaryQuery()) {
+                String own = android.app.ActivityThread.currentPackageName();
+                PackageInfo info = getPackageInfo(own, flags, userId);
+                if (info != null) result.add(info);
+                return new android.content.pm.PackageInfoList(result);
+            }
+            GmsPackageQueries.View view = new GmsPackageQueries.View();
             for(String name:view.visibleNames()) {
                 PackageInfo info=AndroidPackageResolver.getPackageInfo(name,(int)flags);
                 if(info==null)throw new IllegalStateException("Admitted package metadata unavailable");
@@ -1361,9 +1458,15 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         logBridged("getPackageUid", packageName);
         if(!m403Visible(packageName))return android.os.Process.INVALID_UID;
         if(adapter.core.GmsM403Flags.visibility()){
-            if(AndroidPackageResolver.PLATFORM_PACKAGE.equals(packageName)){
+            if (AndroidPackageResolver.PLATFORM_PACKAGE.equals(packageName)
+                    || adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(packageName) != null) {
                 ApplicationInfo platform=AndroidPackageResolver.getApplicationInfo(packageName,(int)flags);
                 return platform==null?android.os.Process.INVALID_UID:platform.uid;
+            }
+            if(android.os.Binder.getCallingUid()!=android.os.Process.myUid())return GmsPackageQueries.peerUid(packageName);
+            if (localOrdinaryQuery() && GmsPackageQueries.isBoundOwnPackage(packageName)) {
+                ApplicationInfo own = getApplicationInfo(packageName, flags, userId);
+                return own == null || own.uid != android.os.Process.myUid() ? android.os.Process.INVALID_UID : own.uid;
             }
             return d2InstalledIdentity(packageName).uid;
         }
@@ -2119,10 +2222,20 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
     // via the real AOSP PackageParser (Mira's PAMP/PPMP providers live here).
     @Override
     public android.content.pm.ProviderInfo resolveContentProvider(java.lang.String arg0, long arg1, int arg2) throws android.os.RemoteException {
+        if (!sUsers.admitResolve(arg2, "resolveContentProvider")) return null;
         if(adapter.core.GmsM403Flags.content()) {
-            if(!sUsers.admitResolve(arg2,"resolveContentProvider"))return null;
-            GmsProviderDirectory.Resolved provider=GmsProviderDirectory.resolve(arg0);
-            return provider!=null&&provider.enabled?provider.info:null;
+            if (android.os.Binder.getCallingUid() != android.os.Process.myUid()
+                    || (hasRemotePmScope() && !GmsPackageQueries.isBoundOwnPackage(
+                            adapter.activity.D2OperationPermission.authenticatedPackage())))
+                throw new SecurityException("Provider query requires the local package identity");
+            try {
+                // The M4-03 directory retains its enabled-provider-only query contract.
+                GmsProviderDirectory.Resolved provider = GmsProviderDirectory.resolve(arg0);
+                return provider != null && provider.enabled ? provider.info : null;
+            } catch (IllegalStateException unverified) {
+                if (!GmsProviderDirectory.ordinaryAcquisition()) throw unverified;
+                return null;
+            }
         }
         android.content.pm.ProviderInfo pi = AndroidPackageResolver.resolveContentProvider(arg0, (int) arg1);
         if (pi != null) {
@@ -3171,12 +3284,32 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         String json = gmsCommittedBundleInfo(packageName);
         try {
             org.json.JSONObject record = new org.json.JSONObject(json);
-            BmsInstallationIdentity identity = new BmsInstallationIdentity(record.getString("name"),
-                    record.getInt("uid"), record.getLong("installTime"), record.getLong("updateTime"), record.getString("codePath"));
-            if (!packageName.equals(identity.packageName)) throw new SecurityException("BMS returned another package");
-            return identity;
+            return identityFromCommittedRecord(packageName, record);
         } catch (org.json.JSONException invalid) {
             throw new IllegalStateException("BMS installation metadata incomplete", invalid);
+        }
+    }
+
+    private static BmsInstallationIdentity identityFromCommittedRecord(String packageName,
+            org.json.JSONObject record) throws org.json.JSONException {
+        BmsInstallationIdentity identity = new BmsInstallationIdentity(record.getString("name"),
+                record.getInt("uid"), record.getLong("installTime"), record.getLong("updateTime"), record.getString("codePath"));
+        if (!packageName.equals(identity.packageName)) throw new SecurityException("BMS returned another package");
+        return identity;
+    }
+
+    static long committedOwnVersion(BmsInstallationIdentity owner) {
+        try {
+            org.json.JSONObject record = new org.json.JSONObject(gmsCommittedBundleInfo(owner.packageName));
+            owner.requireSame(identityFromCommittedRecord(owner.packageName, record));
+            // OH versionCode alone contains only the low 32 bits.
+            Object fullVersion = record.get("longVersionCode");
+            if (!(fullVersion instanceof Integer || fullVersion instanceof Long)
+                    || ((Number) fullVersion).longValue() < 0)
+                throw new IllegalStateException("Full BMS installation version unavailable");
+            return ((Number) fullVersion).longValue();
+        } catch (org.json.JSONException invalid) {
+            throw new IllegalStateException("BMS installation version unavailable", invalid);
         }
     }
 
@@ -3199,9 +3332,20 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         return json;
     }
 
+    private static boolean hasRemotePmScope() {
+        return android.os.Binder.getCallingPid() != android.os.Process.myPid()
+                && adapter.activity.D2OperationPermission.hasOperationScope();
+    }
+
     private static boolean m403Visible(String packageName) {
         if(!adapter.core.GmsM403Flags.visibility())return true;
-        if(android.os.Binder.getCallingUid()!=android.os.Process.myUid())throw new SecurityException("Foreign PM caller requires an authenticated package route");
+        if(AndroidPackageResolver.PLATFORM_PACKAGE.equals(packageName))return AndroidPackageResolver.canResolve(packageName);
+        if(android.os.Binder.getCallingUid()!=android.os.Process.myUid()) {
+            String peer=adapter.activity.D2OperationPermission.authenticatedPackage();
+            if(peer==null)throw new SecurityException("Foreign PM caller requires an authenticated package route");
+            GmsPackageQueries.View view=new GmsPackageQueries.View(GmsPackageTrust.currentIdentity(peer));
+            boolean visible=view.visible(packageName);view.requireSnapshotCurrent();return visible;
+        }
         return GmsPackageQueries.visible(packageName);
     }
 

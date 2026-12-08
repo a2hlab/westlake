@@ -9,9 +9,14 @@ public final class D2OperationPermission {
     @FunctionalInterface
     interface Caller {
         Decision check(int uid, int pid, String permission);
+        default int uid(){return -1;}
+        default int pid(){return -1;}
+        default String packageName(){return null;}
     }
 
-    record Scope(Caller caller, String targetPackage) {}
+    record Scope(Caller caller, String targetPackage, String providerAuthority) {
+        Scope(Caller caller, String targetPackage) { this(caller, targetPackage, null); }
+    }
 
     private static final ThreadLocal<Scope> current = new ThreadLocal<>();
 
@@ -33,6 +38,35 @@ public final class D2OperationPermission {
             return Decision.DENIED;
         }
         return scope.caller().check(uid, pid, permission);
+    }
+
+    public static boolean hasOperationScope(){return current.get()!=null;}
+
+    public static String authenticatedPackage() {
+        Scope scope=current.get();
+        if(scope==null||scope.caller().uid()!=Binder.getCallingUid()||scope.caller().pid()!=Binder.getCallingPid())return null;
+        return scope.caller().packageName();
+    }
+
+    public static String authenticatedProviderPackage(String authority) {
+        Scope scope = current.get();
+        if (scope == null || scope.providerAuthority() == null
+                || (authority != null && !authority.equals(scope.providerAuthority()))) return null;
+        String caller = authenticatedPackage();
+        return caller == null || caller.isEmpty() ? null : caller;
+    }
+
+    public static boolean hasActiveAuthenticatedScope() {
+        return authenticatedProviderPackage(null) != null;
+    }
+
+    public static void withoutScope(Runnable callback) {
+        Scope previous = install(null);
+        try {
+            callback.run();
+        } finally {
+            install(previous);
+        }
     }
 
     static Scope install(Scope scope) {

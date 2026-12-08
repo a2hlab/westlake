@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Run real adapter methods and branches with host platform types for the P27 compatibility helpers."""
 import os
 from pathlib import Path
@@ -293,11 +294,12 @@ STUBS = {
     'android.os.Process': 'public static final int SYSTEM_UID=1000, ROOT_UID=0; '
         'public static int myUid(){return 1010123;}',
     'android.content.pm.PackageManager': 'public static final int PERMISSION_GRANTED=0;',
-    'android.content.pm.ApplicationInfo': 'public int uid; public String dataDir, credentialProtectedDataDir, deviceProtectedDataDir; '
+    'android.content.pm.ApplicationInfo': 'public int uid; public String packageName, dataDir, credentialProtectedDataDir, deviceProtectedDataDir; '
         'public ApplicationInfo() {} public ApplicationInfo(ApplicationInfo other) { uid=other.uid; '
-        'dataDir=other.dataDir; credentialProtectedDataDir=other.credentialProtectedDataDir; '
+        'packageName=other.packageName; dataDir=other.dataDir; credentialProtectedDataDir=other.credentialProtectedDataDir; '
         'deviceProtectedDataDir=other.deviceProtectedDataDir; }',
     'android.content.pm.PackageInfo': 'public ApplicationInfo applicationInfo;',
+    'adapter.packagemanager.GmsPackageTrust': 'public static boolean signedCore(String name, int uid){return false;}',
     'adapter.core.GmsM403Flags': 'public static boolean enabled; public static boolean visibility(){return enabled;}',
     'android.app.Application': 'public android.content.pm.ApplicationInfo getApplicationInfo(){'
         'var result=new android.content.pm.ApplicationInfo(); result.uid=ActivityThread.boundUid; return result;}',

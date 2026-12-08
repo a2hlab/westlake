@@ -56,6 +56,7 @@ final class PlatformPackage {
     /** A parse failure that is not retried: framework-res stays unparsed for the process. */
     private static volatile boolean sFailed;
     private static volatile Map<String, Integer> sPermissionLevels;
+    private static volatile Map<String, ParsedPermission> sPermissions;
 
     private PlatformPackage() {}
 
@@ -184,6 +185,52 @@ final class PlatformPackage {
         m = Collections.unmodifiableMap(out);
         sPermissionLevels = m;
         return m;
+    }
+
+    /**
+     * Real PermissionInfo declared by AOSP platform package "android" (framework-res.apk).
+     * Returns a fresh copy on each call; never fabricates or relaxes protection levels, and
+     * returns null for unknown or non-platform permissions.
+     */
+    static android.content.pm.PermissionInfo permissionInfo(String permissionName, int flags) {
+        if (permissionName == null || permissionName.isEmpty()) return null;
+        Map<String, ParsedPermission> map = sPermissions;
+        if (map == null) {
+            AndroidPackage p = parsed();
+            if (p == null) return null;
+            Map<String, ParsedPermission> built = new java.util.HashMap<>();
+            for (ParsedPermission perm : p.getPermissions()) {
+                if (perm != null && perm.getName() != null) {
+                    built.putIfAbsent(perm.getName(), perm);
+                }
+            }
+            map = Collections.unmodifiableMap(built);
+            sPermissions = map;
+        }
+        ParsedPermission perm = map.get(permissionName);
+        if (perm == null) return null;
+        android.content.pm.PermissionInfo pi = new android.content.pm.PermissionInfo(perm.getBackgroundPermission());
+        pi.name = perm.getName();
+        pi.packageName = "android";
+        pi.labelRes = perm.getLabelRes();
+        pi.nonLocalizedLabel = perm.getNonLocalizedLabel();
+        pi.icon = perm.getIcon();
+        pi.banner = perm.getBanner();
+        pi.logo = perm.getLogo();
+        pi.group = perm.getGroup();
+        pi.requestRes = perm.getRequestRes();
+        pi.protectionLevel = perm.getProtectionLevel();
+        pi.descriptionRes = perm.getDescriptionRes();
+        pi.flags = perm.getFlags();
+        Set<String> certs = perm.getKnownCerts();
+        pi.knownCerts = (certs == null || certs.isEmpty())
+                ? Collections.emptySet()
+                : Collections.unmodifiableSet(new java.util.HashSet<>(certs));
+        if ((flags & PackageManager.GET_META_DATA) != 0) {
+            android.os.Bundle meta = perm.getMetaData();
+            pi.metaData = (meta == null || meta.isEmpty()) ? null : new android.os.Bundle(meta);
+        }
+        return pi;
     }
 
     /** PackageManager.getPackageArchiveInfo's callback: no hidden-API / install-constraint lists, no change on. */

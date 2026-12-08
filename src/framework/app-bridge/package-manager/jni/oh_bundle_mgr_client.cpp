@@ -53,6 +53,9 @@ namespace {
 
 // V7 HiLogLabel is {LogType type, unsigned int domain, const char* tag}.
 
+// APP_ANDROID is a server wire value absent from the vendored Bionic enum.
+constexpr int32_t kAndroidBundleType = 10;
+
 std::mutex sMutex;
 
 // Only the BMS-owned metadata namespace can assert the group. Keep its
@@ -490,7 +493,7 @@ bool OHBundleMgrClient::readCommittedSelf(OHOS::AppExecFwk::BundleInfo& info) {
         const auto selfToken = static_cast<uint32_t>(GetSelfTokenID());
         const auto &app = info.applicationInfo;
         if (selfToken == 0 || selfToken == static_cast<uint32_t>(uid) || app.accessTokenId != selfToken
-                || app.appIndex != 0 || app.bundleType != OHOS::AppExecFwk::BundleType::APP_ANDROID) return false;
+                || app.appIndex != 0 || static_cast<int32_t>(app.bundleType) != kAndroidBundleType) return false;
     }
     return true;
 }
@@ -658,7 +661,7 @@ std::string OHBundleMgrClient::getAndroidCatalogue(const std::string& selfPackag
         const auto& app = info.applicationInfo;
         if (info.name.empty() || !seen.insert(info.name).second || info.uid < 0
                 || info.uid / 200000 != user || app.uid != info.uid || app.bundleName != info.name
-                || app.bundleType != OHOS::AppExecFwk::BundleType::APP_ANDROID
+                || static_cast<int32_t>(app.bundleType) != kAndroidBundleType
                 || info.appIndex != 0 || app.appIndex != 0 || app.accessTokenId != 0
                 || info.installTime <= 0 || info.updateTime < info.installTime || app.codePath.empty()) return "";
         if (info.name == selfPackage) {

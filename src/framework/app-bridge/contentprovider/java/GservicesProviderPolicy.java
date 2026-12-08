@@ -65,12 +65,16 @@ public final class GservicesProviderPolicy {
     /** The switch comes from the actual installed GMS resources, never an SDK-only guess. */
     public static Resolution resolve(int user, String authority, Boolean gservicesInGms,
             Collection<Provider> completeProviders) {
+        return resolve(user,authority,gservicesInGms,34,completeProviders);
+    }
+    public static Resolution resolve(int user,String authority,Boolean gservicesInGms,int sdk,
+            Collection<Provider> completeProviders) {
         if (user < 0) throw new IllegalArgumentException("Invalid user");
         Objects.requireNonNull(completeProviders, "Provider catalogue unavailable");
         if (!GSERVICES.equals(authority) && !SETTINGS.equals(authority)) {
             return new Resolution(Status.OUT_OF_SCOPE, null);
         }
-        if (GSERVICES.equals(authority) && gservicesInGms == null) {
+        if (sdk<35 && GSERVICES.equals(authority) && gservicesInGms == null) {
             return new Resolution(Status.UNKNOWN_CONFIGURATION, null);
         }
         Provider selected = null;
@@ -83,7 +87,7 @@ public final class GservicesProviderPolicy {
             selected = provider;
         }
         if (selected == null) return new Resolution(Status.ABSENT, null);
-        String expected = GSERVICES.equals(authority) && Boolean.TRUE.equals(gservicesInGms) ? GMS : GSF;
+        String expected = sdk>=35 || (GSERVICES.equals(authority) && Boolean.TRUE.equals(gservicesInGms)) ? GMS : GSF;
         if (!expected.equals(selected.packageName)) return new Resolution(Status.WRONG_OWNER, null);
         if (!selected.verifiedInstallation) return new Resolution(Status.UNVERIFIED_IDENTITY, null);
         return new Resolution(Status.RESOLVED, selected);

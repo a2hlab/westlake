@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of the netstats service (adapter.netstats.NetworkStatsAdapter over NetStatsLogic), S7 Phase A,
 R-ADP-051 / R-ADP-102.
 
@@ -1252,6 +1253,12 @@ public final class Parcel {
     public final Object[] args;
     public Object result;
     public Parcel(Object... args) { this.args = args; }
+}
+''',
+    # Netstats runs the real router with unrelated GMS routes closed.
+    'adapter/core/GmsM403Flags.java': '''package adapter.core;
+public final class GmsM403Flags {
+    public static boolean content() { return false; }
 }
 ''',
     'adapter/core/OHEnvironment.java': '''package adapter.core;

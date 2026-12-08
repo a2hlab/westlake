@@ -25,20 +25,70 @@ public final class D2ObserverRuntime {
     private static final LiveCallbackTasks workers=new LiveCallbackTasks(8,64,TimeUnit.SECONDS.toNanos(2),TimeUnit.MILLISECONDS.toNanos(250),e->AdapterLog.i("OH_D2Observer","host task terminal="+e.state+" owned_thread_active="+e.ownedThreadActive));
     private D2ObserverRuntime(){}
     public static void requireCaller(){
-        GmsM403Runtime.session().requireCurrent();
-        if(android.os.Binder.getCallingUid()!=Process.myUid())throw new SecurityException("Cross-UID observer permission backend unverified");
+        try {
+            GmsM403Runtime.session().requireCurrent();
+        } catch (IllegalStateException unavailable) {
+            throw new SecurityException("Observer caller evidence unavailable", unavailable);
+        }
+        if (android.os.Binder.getCallingUid() != Process.myUid()
+                && !adapter.activity.D2OperationPermission.hasActiveAuthenticatedScope())
+            throw new SecurityException("Cross-UID observer permission backend unverified");
     }
     public static int canonicalUser(int user){
         requireCaller();int own=GmsM403Runtime.session().user;
         if(user==0||user==android.os.UserHandle.USER_CURRENT||user==android.os.UserHandle.USER_CURRENT_OR_SELF||user==own)return own;
         throw new SecurityException("Cross-user observer backend unverified");
     }
-    public static void requireUri(Uri uri){
+    public static void requireUri(Uri uri){requireUri(uri,false);}
+    public static void requireUri(Uri uri,boolean write){
         requireCaller();if(uri==null||uri.getAuthority()==null)throw new IllegalArgumentException("Missing observed authority");
-        if("settings".equals(uri.getAuthority()))return; // Existing OH property-backed settings surface remains local.
-        GmsProviderDirectory.Resolved owner=GmsProviderDirectory.resolve(uri.getAuthority());
-        if(owner==null||owner.identity.uid!=Process.myUid())throw new SecurityException("Observer provider owner/permission UNKNOWN");
-        owner.requireEnabledCurrent();
+        String scopedCaller = null;
+        if (android.os.Binder.getCallingUid() != Process.myUid()) {
+            scopedCaller = adapter.activity.D2OperationPermission.authenticatedProviderPackage(uri.getAuthority());
+            if (scopedCaller == null || "settings".equals(uri.getAuthority()))
+                throw new SecurityException("Observer authority outside authenticated provider scope");
+        }
+        GmsProviderDirectory.Resolved owner;
+        if ("settings".equals(uri.getAuthority())) {
+            // An Android owner keeps its observer checks. The local OH route
+            // requires a current self declaration lookup even without a catalogue.
+            try {
+                owner = GmsProviderDirectory.resolve(uri.getAuthority());
+            } catch (GmsProviderDirectory.IncompleteProviderCatalogue incomplete) {
+                if (!GmsProviderDirectory.ordinaryAcquisition())
+                    throw new SecurityException("Settings observer owner evidence unavailable", incomplete);
+                owner = null;
+            } catch (IllegalStateException unavailable) {
+                throw new SecurityException("Settings observer owner evidence unavailable", unavailable);
+            }
+            if (owner == null) {
+                try {
+                    if (adapter.packagemanager.AndroidPackageResolver.findCurrentDeclaredProvider(uri.getAuthority()) != null)
+                        throw new SecurityException("Android settings observer owner unavailable");
+                } catch (IllegalStateException unavailable) {
+                    throw new SecurityException("Settings observer declaration unavailable", unavailable);
+                }
+                return;
+            }
+        } else {
+            owner = GmsProviderDirectory.requireResolved(uri.getAuthority());
+        }
+        if (scopedCaller != null) {
+            var peer = adapter.packagemanager.GmsPackageTrust.currentIdentity(scopedCaller);
+            if (peer.uid != android.os.Binder.getCallingUid()
+                    || !adapter.packagemanager.GmsPackageTrust.provider(peer, owner.identity, owner.info.exported))
+                throw new SecurityException("Authenticated provider observer permission UNKNOWN");
+            GmsProviderRuntime.requireObserverAccess(owner.info, write);
+        }
+        if(owner.identity.uid!=Process.myUid()&&!adapter.packagemanager.GmsPackageTrust.provider(GmsM403Runtime.session().identity,owner.identity,owner.info.exported))throw new SecurityException("Observer provider permission UNKNOWN");
+        // forceUriPermissions also applies within one UID; no authoritative URI grant is available.
+        if(owner.info.forceUriPermissions)GmsProviderRuntime.requireObserverAccess(owner.info,write);
+        if(owner.identity.uid!=Process.myUid()){GmsProviderRuntime.requireObserverAccess(owner.info,write);throw new SecurityException("UNSUPPORTED_CROSS_UID_OBSERVER_DELIVERY");}
+        try {
+            owner.requireEnabledCurrent();
+        } catch (IllegalStateException unavailable) {
+            throw new SecurityException("Observer owner evidence unavailable", unavailable);
+        }
     }
     public static boolean remoteFrame(String callingPackage){
         if(callingPackage==null||!callingPackage.startsWith(REMOTE))return false;
@@ -63,7 +113,7 @@ public final class D2ObserverRuntime {
     public static void notifyRemote(Uri[] supplied,IContentObserver observer,boolean wantsSelf,int flags,int user){
         requireCaller();GmsM403Runtime.Session session=GmsM403Runtime.session();
         if(supplied.length>256)throw new IllegalArgumentException("Observer notification limit");
-        Uri[] uris=supplied.clone();for(Uri uri:uris)if(uri!=null)requireUri(uri);
+        Uri[] uris=supplied.clone();for(Uri uri:uris)if(uri!=null)requireUri(uri,true);
         long until=SystemClock.elapsedRealtime()+2_000;
         workers.submit(session,new OwnSyncThreads.Work<Integer>(){
             public OwnSyncThreads.Outcome<Integer> run(OwnSyncThreads.Cancellation cancellation)throws Exception{

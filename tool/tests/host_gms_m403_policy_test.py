@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Compile the production M4-03 policy classes and kill targeted source mutations.
 
 No Android runtime, device, GMS process or database is executed. Run under the
@@ -101,7 +102,7 @@ D2_ROUTER = 'src/framework/app-bridge/activity/java/D2ServiceRouter.java'
 LEASE = 'src/framework/app-bridge/contentprovider/java/D2ProviderClient.java'
 LEASE_TEST = 'tool/tests/java/GmsProviderLeaseTest.java'
 LEASE_MUTANTS = [
-    ('L12_cross_uid_before_open', LEASE, 'if (caller.uid != provider.target.owner.uid)', 'if (false)', 1),
+    ('L12_cross_uid_before_open', LEASE, 'if (caller.uid != provider.target.owner.uid && (!provider.target.exported || !catalogue.crossUid(caller,provider)))', 'if (false)', 1),
     ('L11_disabled', LEASE, '!provider.enabled || ', '', 1),
     ('L01_cached_handle', LEASE, 'if (binding == null || closeRequested) throw new IOException("Provider lease closed");', 'if (false) throw new IOException("Provider lease closed");', 1),
     ('L02_no_use_generation', LEASE, 'if (!binding.isAlive() || !catalogue.isCurrent(provider)) {', 'if (!binding.isAlive()) {', 1),

@@ -89,6 +89,9 @@ jclass  g_adapterClass = nullptr;          // global ref
 jmethodID g_mAvailable = nullptr;
 jmethodID g_mCapChanged = nullptr;
 jmethodID g_mPropChanged = nullptr;
+
+jobjectArray PackProxy(JNIEnv* env, const HttpProxy& p);
+void AppendProxy(std::vector<std::string>& out, const HttpProxy& p);
 jmethodID g_mLost = nullptr;
 jmethodID g_mUnavailable = nullptr;
 jmethodID g_mBlockChanged = nullptr;
@@ -322,6 +325,7 @@ public:
         jstring iface = nullptr;
         jstring domains = nullptr;
         jstring tcpBuf = nullptr;
+        jobjectArray proxy = nullptr;
         jobjectArray addrs = nullptr;
         jobjectArray dnses = nullptr;
         jobjectArray routes = nullptr;
@@ -330,6 +334,7 @@ public:
             iface = env->NewStringUTF(info->ifaceName_.c_str());
             domains = env->NewStringUTF(info->domain_.c_str());
             tcpBuf = env->NewStringUTF(info->tcpBufferSizes_.c_str());
+            proxy = PackProxy(env, info->httpProxy_);
             mtu = static_cast<jint>(info->mtu_);
             addrs = ToAddrArray(env, info->netAddrList_);
             dnses = ToDnsArray(env, info->dnsList_);
@@ -338,11 +343,12 @@ public:
         env->CallStaticVoidMethod(g_adapterClass, g_mPropChanged,
             static_cast<jint>(requestId_),
             static_cast<jint>(netHandle != nullptr ? netHandle->GetNetId() : -1),
-            iface, domains, addrs, dnses, routes, mtu, tcpBuf);
+            iface, domains, addrs, dnses, routes, mtu, tcpBuf, proxy);
         ClearPendingException(env);
         if (iface != nullptr) env->DeleteLocalRef(iface);
         if (domains != nullptr) env->DeleteLocalRef(domains);
         if (tcpBuf != nullptr) env->DeleteLocalRef(tcpBuf);
+        if (proxy != nullptr) env->DeleteLocalRef(proxy);
         if (addrs != nullptr) env->DeleteLocalRef(addrs);
         if (dnses != nullptr) env->DeleteLocalRef(dnses);
         if (routes != nullptr) env->DeleteLocalRef(routes);
@@ -544,7 +550,7 @@ jboolean Init_impl(JNIEnv* env, jclass clazz)
     g_mCapChanged = env->GetStaticMethodID(g_adapterClass, "onNetCapabilitiesChange", "(II[I[III)V");
     g_mPropChanged = env->GetStaticMethodID(g_adapterClass, "onNetConnectionPropertiesChange",
         "(IILjava/lang/String;Ljava/lang/String;[Ljava/lang/String;[Ljava/lang/String;"
-        "[Ljava/lang/String;ILjava/lang/String;)V");
+        "[Ljava/lang/String;ILjava/lang/String;[Ljava/lang/String;)V");
     g_mLost = env->GetStaticMethodID(g_adapterClass, "onNetLost", "(II)V");
     g_mUnavailable = env->GetStaticMethodID(g_adapterClass, "onNetUnavailable", "(I)V");
     g_mBlockChanged = env->GetStaticMethodID(g_adapterClass, "onNetBlockStatusChange", "(IIZ)V");
@@ -672,6 +678,7 @@ jobjectArray GetConnectionProperties_impl(
                       + std::to_string(r.destination_.prefixlen_) + ","
                       + r.gateway_.address_ + "," + r.iface_);
     }
+    AppendProxy(out, info.httpProxy_);
     return PackStrings(env, out);
 }
 
@@ -791,7 +798,7 @@ jint UnregisterNetConnCallback_impl(
 // Proxy
 // ---------------------------------------------------------------------------
 
-jobjectArray PackProxy(JNIEnv* env, const HttpProxy& p)
+void AppendProxy(std::vector<std::string>& out, const HttpProxy& p)
 {
     std::string excl;
     for (const auto& e : p.GetExclusionList()) {
@@ -800,13 +807,18 @@ jobjectArray PackProxy(JNIEnv* env, const HttpProxy& p)
         }
         excl += e;
     }
-    std::vector<std::string> out;
     out.push_back(p.GetHost());
     out.push_back(std::to_string(p.GetPort()));
     out.push_back(excl);
     // OH's HttpProxy has no PAC URL concept; the slot exists so the Java side
     // keeps one stable layout for both getters.
-    out.push_back(std::string());
+    out.emplace_back();
+}
+
+jobjectArray PackProxy(JNIEnv* env, const HttpProxy& p)
+{
+    std::vector<std::string> out;
+    AppendProxy(out, p);
     return PackStrings(env, out);
 }
 
@@ -830,6 +842,35 @@ jobjectArray GetDefaultHttpProxy_impl(
         return nullptr;
     }
     return PackProxy(env, proxy);
+}
+
+jobjectArray GetBoundHttpProxy_impl(JNIEnv* env, jclass, jint netId)
+{
+    if (netId <= 0) return nullptr;
+    jclass utils = env->FindClass("android/net/NetworkUtils");
+    if (utils == nullptr) return nullptr;
+    jmethodID getBound = env->GetStaticMethodID(utils, "getBoundNetworkForProcess", "()I");
+    auto isBound = [&]() {
+        if (getBound == nullptr) return false;
+        jint bound = env->CallStaticIntMethod(utils, getBound);
+        return !env->ExceptionCheck() && bound == netId;
+    };
+    auto canReadBoundProxy = [&]() {
+        std::list<OHOS::sptr<NetHandle>> nets;
+        int32_t status = Client().GetAllNets(nets);
+        return status == OHOS::NetManagerStandard::NETMANAGER_SUCCESS
+            && std::any_of(nets.begin(), nets.end(), [netId](const auto& net) {
+                return net != nullptr && net->GetNetId() == netId;
+            });
+    };
+    HttpProxy proxy;
+    // OH falls back to the default network if the requested network disconnects.
+    // Prove the binding and connection on both sides of the query.
+    bool valid = isBound() && canReadBoundProxy()
+        && Client().GetDefaultHttpProxyForNetwork(netId, proxy) == OHOS::NetManagerStandard::NETMANAGER_SUCCESS
+        && canReadBoundProxy() && isBound();
+    env->DeleteLocalRef(utils);
+    return valid ? PackProxy(env, proxy) : nullptr;
 }
 
 jint SetGlobalHttpProxy_impl(
@@ -931,6 +972,7 @@ const JNINativeMethod kMethods[] = {
                                                     (void*)GetGlobalHttpProxy_impl},
     {"nativeGetDefaultHttpProxy",        "()[Ljava/lang/String;",
                                                     (void*)GetDefaultHttpProxy_impl},
+    {"nativeGetBoundHttpProxy",          "(I)[Ljava/lang/String;", (void*)GetBoundHttpProxy_impl},
     {"nativeSetGlobalHttpProxy",
         "(Ljava/lang/String;ILjava/lang/String;Ljava/lang/String;)I",
                                                     (void*)SetGlobalHttpProxy_impl},

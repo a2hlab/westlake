@@ -36,8 +36,7 @@ final class GmsModernMetadata {
         return read(identity,()->identity.requireSame(PackageManagerAdapter.d2InstalledIdentity(identity.packageName)));
     }
     static AndroidPackage read(BmsInstallationIdentity identity,Runnable requireCurrent) {
-        Context context=ActivityThread.currentApplication();
-        if (context==null) throw new IllegalStateException("Application unavailable for metadata parsing");
+        final Context context=parsingContext();
         String path=committedBase(identity).getAbsolutePath();
         requireCurrent.run();
         String key=identity.leaseIdentity()+":"+path+":"+context.getResources().getConfiguration();
@@ -77,6 +76,12 @@ final class GmsModernMetadata {
         requireCurrent.run();
         synchronized(CACHE){if(CACHE.size()>=128)CACHE.clear();CACHE.put(key,result);}
         return result;
+    }
+    static Context parsingContext() {
+        Context available=ActivityThread.currentApplication();
+        if(available==null){ActivityThread thread=ActivityThread.currentActivityThread();if(thread!=null)available=thread.getSystemContext();}
+        if(available==null)throw new IllegalStateException("Metadata parsing context unavailable");
+        return available;
     }
     static File committedBase(BmsInstallationIdentity identity) {
         try {

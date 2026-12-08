@@ -15,6 +15,7 @@ public final class D2ProviderClient<B> {
         Resolved resolve(String authority);
         /** Recheck installation identity; never just the package's version number. */
         boolean isCurrent(Resolved provider);
+        default boolean crossUid(D2ServiceRouter.App caller,Resolved provider){return false;}
     }
 
     public static final class Resolved {
@@ -80,7 +81,7 @@ public final class D2ProviderClient<B> {
                 || !catalogue.isCurrent(provider)) {
             throw new SecurityException("Provider resolution changed");
         }
-        if (caller.uid != provider.target.owner.uid) {
+        if (caller.uid != provider.target.owner.uid && (!provider.target.exported || !catalogue.crossUid(caller,provider))) {
             throw new SecurityException("UNSUPPORTED_CROSS_UID_PROVIDER_PERMISSION_BACKEND");
         }
         D2HandleTransport.Binding<B> binding = transport.open(caller,

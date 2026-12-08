@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of the reflective service routes: every adapter OHServiceManager hands out through getAdapterBinder(fqcn)
 must satisfy what getAdapterBinder does at run time -- Class.forName(fqcn).getMethod("getInstance").invoke(null),
 cast to IBinder -- or the route silently answers null (getAdapterBinder catches and logs) and the AOSP fetcher behind
@@ -390,6 +391,9 @@ CHAIN_PINS = [
 # and each routed adapter must be that interface's local implementation (raw-IBinder clients: none in AOSP 17 for
 # these routes; TrustManager takes the IBinder and applies ITrustManager.Stub.asInterface in its constructor).
 NAME_SOURCES = [
+    ('frameworks/base/core/java/android/permission/PermissionCheckerManager.java',
+     'mService = IPermissionChecker.Stub.asInterface(ServiceManager.getServiceOrThrow(\n'
+     '                Context.PERMISSION_CHECKER_SERVICE));'),
     (SSR,
      'IBinder iBinder = ServiceManager.getServiceOrThrow(\n'
      '                                Context.SUPERVISION_SERVICE);\n'
@@ -804,8 +808,8 @@ def chain_spec(text, names, adapter_iface):
     for name, fqcn in routes:
         if name not in names:
             fails.append('FAIL chain names: case "%s" is no service name an AOSP client requests (NAME_SOURCES)' % name)
-    if guarded != ['display']:
-        fails.append('FAIL chain parse: guarded routes %s; only the display bootstrap guard is modelled' % guarded)
+    if guarded != ['display', 'permission_checker']:
+        fails.append('FAIL chain parse: guarded routes %s; expected display and permission_checker' % guarded)
     want = sorted({f for _, f in routes if f})
     if want != routes_in(text):
         fails.append('FAIL chain parse: the switch parse %s and the getAdapterBinder scan %s disagree'
@@ -1349,7 +1353,18 @@ public final class ServiceManagerNative {
 ''',
     'android/os/SystemProperties.java': '''package android.os;
 public final class SystemProperties {
+    public static boolean gmsContent;
     public static int getInt(String key, int def) { return def; }
+    public static boolean getBoolean(String key, boolean def) {
+        return "persist.nanhaiplus.gms.content".equals(key) ? gmsContent : def;
+    }
+}
+''',
+    # The chain uses production GmsM403Flags and supplies both values of its D2 prerequisite.
+    'adapter/core/GmsD2Feature.java': '''package adapter.core;
+public final class GmsD2Feature {
+    public static boolean active;
+    public static boolean enabled() { return active; }
 }
 ''',
     'android/os/Process.java': '''package android.os;
@@ -1477,6 +1492,7 @@ public final class OHEnvironment {
     public static ThreadLocal<Boolean> bootstrapFlag() { return sSystemContextBootstrap; }
     /** A JVM error getAdapterBinder swallowed (it catches Throwable): a fault of the run, never a kill. */
     public static Throwable swallowedError;
+    public static int permissionCheckerConstructions;
     static void logCauseChain(String tag, String what, Throwable t) {
         Throwable f = jvmError(t, java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
         if (f != null && swallowedError == null) swallowedError = f;
@@ -1505,15 +1521,15 @@ public interface %(iface)s {
 
 ROUTE_FIXTURE = '''package %(pkg)s;
 /** Route fixture: a Binder with the public static getInstance() getAdapterBinder reflects on, answering one singleton
- *  created on the first call, with the interface the real adapter implements (%(how)s).  Like a permission-enforcing
+ *  with the interface the real adapter implements (%(how)s).  Like a permission-enforcing
  *  AIDL Stub, its constructor reads the system context: it records whether it had been established. */
 public final class %(cls)s extends %(base)s {
-    private static %(cls)s sInstance;
+    private static %(cls)s sInstance%(initializer)s;
     public static int constructed;
     public static boolean contextAtConstruction;
     private %(cls)s() {
         constructed++;
-        contextAtConstruction = android.app.ActivityThread.currentSystemContext() != null;
+%(construction_probe)s        contextAtConstruction = android.app.ActivityThread.currentSystemContext() != null;
     }
     public static synchronized %(cls)s getInstance() {
         if (sInstance == null) sInstance = new %(cls)s();
@@ -1633,6 +1649,23 @@ public class Main {
             }
             System.out.println("PROBE bootstrap display");
         });
+        final String checker = "permission_checker";
+        final android.os.IServiceManager manager = (android.os.IServiceManager) sm;
+        for (boolean d2 : new boolean[] {false, true}) {
+            adapter.core.GmsD2Feature.active = d2;
+            android.os.SystemProperties.gmsContent = !d2;
+            String where = d2 ? "content OFF" : "D2 OFF with content property ON";
+            probe("permission checker before opt-in: " + where, () -> {
+                notFound(checker, where);
+                check(!manager.checkServiceAccess(null, checker, "find"), where + " denies find");
+                check(!android.app.ActivityThread.displayProbed, where + " never bootstraps the adapter");
+                check(OHEnvironment.permissionCheckerConstructions == 0,
+                        where + " never constructs PermissionCheckerAdapter");
+                System.out.println("PROBE permission checker " + where);
+            });
+        }
+        adapter.core.GmsD2Feature.active = true;
+        android.os.SystemProperties.gmsContent = true;
         for (String[] r : ROUTES) {
             final String name = r[0], fqcn = r[1], iface = r[2];
             probe("route \"" + name + "\"", () -> {
@@ -1680,6 +1713,15 @@ public class Main {
                         + " iface=" + (implementsInterface(got == null ? null : got.getClass(), iface) ? iface : null));
             });
         }
+        probe("permission checker after opt-out", () -> {
+            check(manager.checkServiceAccess(null, checker, "find"), "content ON allows find");
+            android.os.SystemProperties.gmsContent = false;
+            notFound(checker, "content OFF after ON");
+            check(!manager.checkServiceAccess(null, checker, "find"), "content OFF after ON denies find");
+            check(OHEnvironment.permissionCheckerConstructions == 1,
+                    "content OFF after ON does not construct another adapter");
+            System.out.println("PROBE permission checker ON to OFF");
+        });
         for (String name : NO_ROUTE) {
             probe("no route \"" + name + "\"", () -> {
                 notFound(name, "no route");
@@ -1792,8 +1834,8 @@ CHAIN_SUMMARY = re.compile(r'^passed=(\d+) failed=(\d+)( .*)?$', re.M)
 
 
 # The harness's checks: the child flow (3) + install + sCache unseeded + the display bootstrap probe (3) + sCache still empty; ROUTE_CHECKS
-# per route; 3 per no-route name.
-FIXED_CHECKS, ROUTE_CHECKS, NO_ROUTE_CHECKS = 9, 9, 3
+# per route; 3 per no-route name. The permission checker probes add twelve checks before opt-in and six after it.
+FIXED_CHECKS, ROUTE_CHECKS, NO_ROUTE_CHECKS = 27, 9, 3
 
 
 def expected_checks(routes, no_route):
@@ -1819,7 +1861,9 @@ def evidence(stdout, routes, no_route):
     if sorted(got) != sorted(want) or len(set(got)) != len(got):
         return 'route lines %d (distinct %d), expected the %d routes' % (len(got), len(set(got)), len(want))
     probes = sorted(l for l in lines if l.startswith('PROBE '))
-    want_probes = sorted(['PROBE install', 'PROBE bootstrap display'] + ['PROBE no-route "%s"' % n for n in no_route])
+    want_probes = sorted(['PROBE install', 'PROBE bootstrap display', 'PROBE permission checker D2 OFF with content property ON',
+                          'PROBE permission checker content OFF',
+                          'PROBE permission checker ON to OFF'] + ['PROBE no-route "%s"' % n for n in no_route])
     if probes != want_probes:
         return 'probe lines %s, expected %s' % (probes[:4], want_probes[:4])
     return ''
@@ -1883,12 +1927,20 @@ def chain_run(jdk, generated, sources, java=None, javac=None):
             ifaces.add(iface)
         base = {'stub': 'fixture.aidl.%s.Stub' % iface, 'attach': 'android.os.Binder implements fixture.aidl.%s' % iface
                 }.get(how, 'android.os.Binder')
-        files[rel] = ROUTE_FIXTURE % {'pkg': pkg, 'cls': cls, 'fqcn': fqcn, 'base': base,
-                                      'how': '%s %s' % (how, iface or '')}
+        # Its production INSTANCE is eager. Observe construction without loading the class from the probe.
+        checker = fqcn == 'adapter.packagemanager.PermissionCheckerAdapter'
+        files[rel] = ROUTE_FIXTURE % {
+            'pkg': pkg, 'cls': cls, 'fqcn': fqcn, 'base': base, 'how': '%s %s' % (how, iface or ''),
+            'initializer': ' = new PermissionCheckerAdapter()' if checker else '',
+            'construction_probe': '        adapter.core.OHEnvironment.permissionCheckerConstructions++;\n'
+                                  if checker else '',
+        }
     for iface in sorted(ifaces):
         files['fixture/aidl/%s.java' % iface] = AIDL_FIXTURE % {'iface': iface}
     files.update({'android/os/IServiceManager.java': generated['IServiceManager'],
                   'android/os/ServiceManager.java': sources[ASM],
+                  'adapter/core/GmsM403Flags.java':
+                      (ROOT / 'src/framework/app-bridge/core/java/GmsM403Flags.java').read_text(),
                   'adapter/core/OHServiceManager.java': sources[OSM],
                   'Main.java': harness})
     with tempfile.TemporaryDirectory() as tmp:
@@ -1969,6 +2021,9 @@ INSTANCE = '            Object inst = cls.getMethod("getInstance").invoke(null);
 
 # Mutants of the chain: each must be KILLED by the harness (a CHECK or UNEXPECTED verdict of a completed JVM run).
 CHAIN_MUTATIONS = [
+    ('permission_checker discovered with content OFF', OSM,
+     '            case "permission_checker":\n                if (!GmsM403Flags.content()) return null;\n',
+     '            case "permission_checker":\n'),
     ('getService2 returns null', OSM, '        return wrapService(getService(name));\n', '        return null;\n'),
     ('wrapService drops the binder', OSM, '        swm.service = binder;\n', '        swm.service = null;\n'),
     ('getService skips lookupAdapter', OSM, '        IBinder b = lookupAdapter(name);\n', '        IBinder b = null;\n'),
