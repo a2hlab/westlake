@@ -38,7 +38,7 @@ mkdir -p "$OBJ_DIR" "$OUT_DIR"
     log_error "liboh_adapter_bridge.so missing — build --target=liboh_adapter_bridge.so first"
     exit 1
 }
-for k in liboh_kit_camera.so liboh_kit_surface.so liboh_kit_samgr.so libipc_single.z.so liboh_kit_hilog.so liboh_kit_utils.so; do
+for k in liboh_kit_camera.so liboh_kit_surface.so liboh_kit_samgr.so liboh_kit_ipc.so liboh_kit_hilog.so liboh_kit_utils.so; do
     [ -f "$SHIM_OUT/$k" ] || { log_error "$k missing — run build_oh_kit.sh first"; exit 1; }
 done
 
@@ -106,7 +106,7 @@ log_info "camera2ndk: linking libcamera2ndk.so"
     -Wl,--allow-shlib-undefined \
     "${LIB_DIRS[@]}" \
     "$OBJ_DIR/oh_camera2ndk.o" \
-    -loh_kit_camera -loh_kit_surface -loh_kit_samgr -lipc_single.z \
+    -loh_kit_camera -loh_kit_surface -loh_kit_samgr -loh_kit_ipc \
     -loh_kit_hilog -loh_kit_utils -loh_adapter_bridge \
     -lcamera_metadata -lnativewindow \
     -lc++ -lm -ldl -lc "$SHIM_BUILTINS" "$SHIM_UNWIND" \

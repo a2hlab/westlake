@@ -465,6 +465,10 @@ NAME_SOURCES = [
      '                                Context.DOMAIN_VERIFICATION_SERVICE);\n'
      '                        IDomainVerificationManager service =\n'
      '                                IDomainVerificationManager.Stub.asInterface(binder)'),
+    (SSR,
+     'IGrammaticalInflectionManager.Stub.asInterface(\n'
+     '                                        ServiceManager.getServiceOrThrow(\n'
+     '                                                Context.GRAMMATICAL_INFLECTION_SERVICE))'),
     (FB + 'core/java/android/view/inputmethod/IInputMethodManagerGlobalInvoker.java',
      'IInputMethodManager.Stub.asInterface(\n'
      '                    ServiceManager.getService(Context.INPUT_METHOD_SERVICE))'),
