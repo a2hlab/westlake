@@ -97,8 +97,8 @@ if [ ! -f "$FF_INST/lib/libavformat.a" ] || [ ! -f "$FF_INST/lib/libavcodec.a" ]
         printf '%q ' "${SHIM_CFLAGS_BASE[@]}"
         printf '%q ' "${SHIM_ARCH_LDFLAGS[@]}"
         printf -- '-fuse-ld=lld -nostdlib %q ' "$SHIM_CRTBEGIN_DYN"
-        printf -- '"$@" -L%q -L%q -lz -lc -lm -ldl %q %q\n' \
-            "$SHIM_BIONIC_LIBS" "$ADAPTER_OUT/aosp_lib/core" "$SHIM_BUILTINS" "$SHIM_CRTEND_EXE"
+        printf -- '"$@" -L%q -L%q -L%q -lz -lc -lm -ldl %q %q\n' \
+            "$SHIM_BIONIC_LIBS" "$ADAPTER_OUT/aosp_lib/core" "$ADAPTER_OUT/aosp_lib/spawn" "$SHIM_BUILTINS" "$SHIM_CRTEND_EXE"
         echo 'fi'
     } > "$CC_WRAP"
     chmod +x "$CC_WRAP"
