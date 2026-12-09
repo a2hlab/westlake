@@ -2568,7 +2568,8 @@ def run_gsf_bind(jdk, aosp, pm, metadata):
         'adapter/packagemanager/BmsInstallationIdentity.java': identity,
         'adapter/packagemanager/AndroidPackageResolver.java': 'package adapter.packagemanager; '
             'public class AndroidPackageResolver {public static int invalidations; '
-            'static void invalidate(String name) {invalidations++;}}',
+            'static void invalidate(String name) {invalidations++;} '
+            'public static void invalidateAuxiliary(String name) {}}',
         'android/content/pm/ApplicationInfo.java': 'package android.content.pm; public class ApplicationInfo {'
             'public int uid; public String packageName; public String sourceDir;}',
         'android/app/ActivityThread.java': 'package android.app; public class ActivityThread {'
