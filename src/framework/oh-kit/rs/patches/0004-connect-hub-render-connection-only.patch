@@ -1,0 +1,53 @@
+# oh-shim patch - B1 trim follow-up (client-to-service connection dropped) in
+# render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
+#
+# Stops requiring the RSIClientToServiceConnection half of CreateConnection.
+# The adapter use face - CREATE_NODE_AND_SURFACE (0x03) and COMMIT_TRANSACTION
+# (0x00) - lives entirely on the RENDER connection
+# (rs_client_to_render_connection_proxy.cpp:291 and :61). The service
+# connection carries screen management, virtual screens, surface capture,
+# profiler and memory statistics: all server-facing, all outside the use face,
+# so its 4966-line proxy TU is not compiled at all. That single exclusion is
+# what removes RSScreen* / RSVirtualScreenResolution / MemoryGraphic /
+# PixelMap::Unmarshalling / Typeface::GetHash / RSMarshallingHelper /
+# RSAshmemHelper from the link, instead of trimming ~150 method bodies by hand.
+#
+# Excluding the TU is necessary but NOT sufficient on its own: iface_cast
+# instantiates BrokerDelegator<RSClientToServiceConnectionProxy> from the
+# header and so references that proxy s constructor at LINK time. Patch 0005
+# removes that cast. ConnectDied already guards on if (conn_) at :185, so the
+# resulting null conn_ is safe, and the state is honest and observable: this
+# process has no screen-management capability.
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1, design SceneBoard_Window_Bridge_P1 4.3).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
+@@ -140,8 +140,9 @@
+         ROSEN_LOGI("token_ is deleted");
+         return;
+     }
+-    ROSEN_LOGI("RSRenderServiceConnectHub::RefCount: token_:%{public}d, conn_:%{public}d, renderConn_:%{public}d",
+-        token_->GetSptrRefCount(), conn_->GetSptrRefCount(), renderConn_->GetSptrRefCount());
++    ROSEN_LOGI("RSRenderServiceConnectHub::RefCount: token_:%{public}d, conn_:%{public}d, renderConn_:%{public}d",
++        token_->GetSptrRefCount(), conn_ ? conn_->GetSptrRefCount() : -1,
++        renderConn_ ? renderConn_->GetSptrRefCount() : -1);
+     ExecuteAndClearDiedCallbacks();
+     while (token_->GetSptrRefCount() != TOKEN_STRONG_REF_COUNT) {
+         token_->DecStrongRef(this);
+@@ -269,7 +270,7 @@
+     RSRenderServiceConnectHub::GetRenderServiceConnection()
+ {
+     std::lock_guard<std::mutex> lock(mutex_);
+-    if (conn_ != nullptr && renderConn_ != nullptr && renderService_ != nullptr) {
++    if (renderConn_ != nullptr && renderService_ != nullptr) {
+         return {conn_, renderConn_};
+     }
+ 
+@@ -327,7 +327,7 @@
+     ROSEN_LOGI("RSRenderServiceConnectHub call CreateConnection, needRefresh:[%{public}d]", needRefresh);
+     auto [conn, renderConn] = renderService->CreateConnection(token_, needRefresh);
+ 
+-    if (conn == nullptr || renderConn == nullptr) {
++    if (renderConn == nullptr) {
+         ROSEN_LOGD("RSRenderServiceConnectHub::Connect, failed to CreateConnection to render service.");
+         return false;
+     }

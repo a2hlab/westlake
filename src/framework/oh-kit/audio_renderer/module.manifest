@@ -1,0 +1,148 @@
+# ============================================================================
+# oh-kit module manifest — audio_renderer (liboh_kit_audio_renderer)
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: doc/design/sub-service/audio_adapter_design_v2.html ch6.1 / ch7.2 (甲) / ch7.4
+#
+# The OH audio_framework *stream/renderer* client stack on top of oh-kit/audio_policy:
+#   audio_renderer        — AudioRenderer facade (Create / Start / Write / Pause / Stop /
+#                           Flush / Drain / Release / GetLatency / GetAudioTime / SetVolume /
+#                           SetRendererCallback -> OnInterrupt)
+#   audio_stream_client   — RendererInClient (IPC to audio_server SA 3001:
+#                           CreateAudioProcess -> IIpcStream + OHAudioBuffer shared ring),
+#                           FastAudioStream / AudioProcessInClient, CapturerInClient (A4)
+#   audio_engine_manager  — AudioServerProxy (IStandardAudioService) + engine-side managers
+#   audio_client          — AudioSystemManager facade (A1.5: GetDevices / volume)
+# Shared headers come from the audio_policy pristine ("audio_policy:" prefix); the IDL-
+# generated service-side proxies/stubs are compiled from audio_policy's pristine/gen too
+# (generated code, never patched).
+# ============================================================================
+
+SHIM_NAME=audio_renderer
+SHIM_SA_ID=3001
+SHIM_TOKEN=OHOS.AudioStandard.IStandardAudioService
+
+SHIM_OUTBOUND=("AudioServerProxy (IStandardAudioService, IDL-generated)" "IpcStreamProxy (IIpcStream, IDL-generated)")
+SHIM_REVERSE=("IpcStreamListenerImpl (IIpcStreamListener stub)" "AudioManagerListenerStubImpl" "ProcessCbStub (fast path)")
+SHIM_VALUES=("AudioRendererOptions / AudioStreamInfo" "OHAudioBuffer (shared-memory ring, audio_policy)")
+
+SHIM_TRIMS=(
+    "AudioWorkgroup (audio_workgroup_client_manager / callback, qos_manager + frame_aware_sched
+     rtg) is not carried; AudioSystemManager answers ERR_NOT_SUPPORTED (patch 0001)."
+    "Server-side provider stubs (core_service_provider_stub.cpp / policy_provider_stub.cpp)
+     and audio_sasdk / resource_manager_adapter are audio_server-process code; not part of
+     a client stack."
+    "DFX side channels (hisysevent / xcollie / media_monitor SA edge) follow the audio_policy
+     module's treatment (patches there; media_monitor client is real)."
+)
+SHIM_DEPS=(utils hilog ipc samgr eventhandler begetutil ability bms accesstoken audio_policy)
+AF=foundation/multimedia/audio_framework
+AP="audio_policy:$AF"
+GEN="audio_policy:gen/$AF/services/audio_service/idl"
+
+SHIM_SRC_FILES=(
+    # ---- audio_renderer (frameworks/native/audiorenderer/BUILD.gn) ----
+    "$AF/frameworks/native/audiorenderer/src/audio_renderer.cpp"
+    "$AF/frameworks/native/audiorenderer/src/audio_renderer_proxy_obj.cpp"
+    # ---- audio_stream_client (services/audio_service/BUILD.gn:audio_stream_client) ----
+    "$AF/services/audio_service/client/src/i_audio_stream.cpp"
+    "$AF/services/audio_service/client/src/renderer_in_client.cpp"
+    "$AF/services/audio_service/client/src/renderer_in_client_public.cpp"
+    "$AF/services/audio_service/client/src/ipc_stream_listener_impl.cpp"
+    "$AF/services/audio_service/client/src/audio_stream_tracker.cpp"
+    "$AF/services/audio_service/client/src/audio_spatial_channel_converter.cpp"
+    "$AF/services/audio_service/client/src/fast_audio_stream.cpp"
+    "$AF/services/audio_service/client/src/audio_process_in_client.cpp"
+    "$AF/services/audio_service/client/src/capturer_in_client.cpp"
+    "$AF/services/audio_service/client/src/offline_stream_in_client.cpp"
+    # ---- audio_engine_manager: MOVED to audio_policy (2026-11-04).  In 7.0.0.39
+    #      audio_policy_manager depends on audio_engine_manager (AudioServiceProxy),
+    #      so it belongs to the lower shim; together with it went the interface-layer
+    #      standard_audio_service_proxy / standard_audio_server_manager_listener_stub. ----
+    # ---- audio_client (services/audio_service/BUILD.gn:audio_client) ----
+    "$AF/services/audio_service/client/src/audio_routing_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_system_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_session_manager.cpp"
+    # (audio_stream_manager / audio_group_manager / audio_session_client_manager already live in audio_policy)
+    # ---- IDL-generated, service side (audio_policy pristine/gen, never patched) ----
+    "$GEN/ipc_stream_proxy.cpp"
+    "$GEN/ipc_stream_listener_stub.cpp"
+    "$GEN/ipc_offline_stream_proxy.cpp"
+    "$GEN/audio_process_proxy.cpp"
+    "$GEN/process_cb_stub.cpp"
+    # (audio_engine_callback_handle_stub.cpp moved to audio_policy with audio_engine_client_manager.cpp)
+)
+SHIM_SRC_GLOBS=()
+SHIM_SRC_EXCLUDE=()
+
+SHIM_INC_TREES=(
+    "ability:foundation/ability/ability_base/interfaces/kits/native/want/include"
+    "ability:foundation/ability/ability_base/interfaces/kits/native/uri/include"
+    "ability:foundation/ability/ability_base/interfaces/inner_api/base/include"
+    "ability:base/notification/common_event_service/interfaces/inner_api"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include"
+)
+SHIM_INC_DIRS=(
+    # this module
+    "$AF/frameworks/native/audiorenderer/include"
+    "$AF/frameworks/native/audiostream/include"
+    "$AF/interfaces/inner_api/native/audiorenderer/include"
+    "$AF/interfaces/inner_api/native/audiocapturer/include"   # i_audio_stream.h -> audio_capturer.h (headers only)
+    "$AF/services/audio_service/client/include"
+    # audio_policy (shared headers + generated)
+    "$GEN"
+    "$AP/services/audio_service/idl"
+    "$AP/interfaces/inner_api/native/audiocommon/include"
+    "$AP/interfaces/inner_api/native/audiomanager/include"
+    "$AP/frameworks/native/audioutils/include"
+    "$AP/frameworks/native/audiodefinitions/include"
+    "$AP/frameworks/native/audiodefinitions/include/common"
+    "$AP/frameworks/native/audioschedule/include"
+    "$AP/frameworks/native/audiopolicy/include"
+    "$AP/frameworks/native/hdiadapter_new/include/common"
+    "$AP/services/audio_policy/client/interface"
+    "$AP/services/audio_policy/client/service/include"
+    "$AP/services/audio_policy/client/stub/include"
+    "$AP/services/audio_policy/common/include"
+    "$AP/services/audio_policy/common/definitions/include"
+    "$AP/services/audio_policy/server/include"
+    "$AP/services/audio_policy/server/include/service"
+    "$AP/services/audio_policy/server/include/service/common"
+    "$AP/services/audio_policy/server/domain/device/include"
+    "$AP/services/audio_policy/server/domain/effect/include"
+    "$AP/services/audio_policy/server/domain/volume/include"
+    "$AP/services/audio_policy/server/infra/ipc_proxy/include"
+    "$AP/services/audio_policy/server/service/service_main/include"
+    "$AP/services/audio_service/common/include"
+    "$AP/services/audio_service/common/include/limiter"
+    "$AP/services/audio_service/common/include/dfx"
+    "$AP/services/audio_service/server/include"
+    "$AP/services/audio_engine/plugin/resample/include"
+    # 7.0.0.39: audio_renderer.cpp includes audio_debug_manager.h (impl in liboh_kit_audio_policy)
+    "audio_policy:foundation/multimedia/audio_framework/interfaces/inner_api/native/audio_debug_manager/include"
+    "audio_policy:foundation/multimedia/media_foundation/services/media_monitor/client/include"
+    "audio_policy:foundation/multimedia/media_foundation/services/media_monitor/common/include"
+    "audio_policy:gen/foundation/multimedia/media_foundation/services/media_monitor"
+    "audio_policy:third_party/sonic"
+    "audio_policy:third_party/json/include"   # want_params.h -> nlohmann/json.hpp
+    # sibling shims
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_single/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace_meter"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
+    "eventhandler:base/notification/eventhandler/interfaces/inner_api"
+    "eventhandler:base/notification/eventhandler/frameworks/eventhandler/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include/syspara"
+    "ability:gen-idl/appexecfwk_core"
+    "accesstoken:base/security/access_token/interfaces/innerkits/accesstoken/include"
+    "accesstoken:base/security/access_token/interfaces/innerkits/privacy/include"
+    "accesstoken:base/security/access_token/frameworks/common/include"
+    "accesstoken:base/security/access_token/frameworks/accesstoken/include"
+    "media_foundation:foundation/multimedia/media_foundation/interface/inner_api/common"
+)
+SHIM_CXX_DEFINES=(-std=c++20 -include vector)
+SHIM_DEFINES=(-DOHOS_PLATFORM -DMEDIA_OHOS -DFEATURE_DTMF_TONE -DHAS_FEATURE_INNERCAPTURER -DMULTI_ALARM_LEVEL -DSUPPORT_3DA -DFEATURE_HITRACE_METER -DAUDIO_BUILD_VARIANT_ROOT -DSUPPORT_OLD_ENGINE -DFEATURE_AUDIO_ZONE -DSUPPORT_LOW_LATENCY)

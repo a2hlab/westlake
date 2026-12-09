@@ -1,0 +1,24 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/clone/bundle_clone_installer.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/clone/bundle_clone_installer.h
+@@ -55,8 +55,12 @@
+      */
+     ErrCode UninstallAllCloneApps(const std::string &bundleName, bool sync, bool isKeepData,
+         int32_t userId = Constants::INVALID_USERID);
++    ErrCode UninstallAllCloneApps(const std::string &bundleName, bool sync, bool isKeepData,
++        int32_t userId, const InnerBundleUserInfo *expectedUser);
+ 
+ private:
++    ErrCode UninstallCloneApp(const std::string &bundleName, int32_t userId, int32_t appIndex, bool sync,
++        const DestroyAppCloneParam &destroyAppCloneParam, const InnerBundleCloneInfo *expected);
+     ErrCode CreateCloneDataDir(
+         InnerBundleInfo &info, const int32_t userId, const int32_t &uid, const int32_t &appIndex) const;
+     ErrCode RemoveCloneDataDir(const std::string bundleName, int32_t userId, int32_t appIndex, bool sync);
+@@ -69,7 +73,7 @@
+ 
+     ErrCode ProcessCloneBundleInstall(const std::string &bundleName, const int32_t userId, int32_t &appIndex);
+     ErrCode ProcessCloneBundleUninstall(const std::string &bundleName, int32_t userId, int32_t appIndex, bool sync,
+-        const DestroyAppCloneParam &destroyAppCloneParam);
++        const DestroyAppCloneParam &destroyAppCloneParam, const InnerBundleCloneInfo *expected = nullptr);
+ 
+     void SendBundleSystemEvent(const std::string &bundleName, BundleEventType bundleEventType,
+         int32_t userId, int32_t appIndex, bool isPreInstallApp, bool isFreeInstallMode,

@@ -1,0 +1,44 @@
+diff -ru a/base/inputmethod/imf/common/src/string_utils.cpp b/base/inputmethod/imf/common/src/string_utils.cpp
+--- a/base/inputmethod/imf/common/src/string_utils.cpp	2026-09-22 09:29:25.890530900 +0800
++++ b/base/inputmethod/imf/common/src/string_utils.cpp	2026-09-22 09:29:25.940642000 +0800
+@@ -18,8 +18,38 @@
+ #include <iomanip>
+ #include <sstream>
+ 
+-#include "unicode/ustring.h"
+-#include "unicode/unistr.h"
++// oh-kit (Bionic app process): no ICU in this world (the device TU links
++// libicuuc for u_countChar32 and the U16_NEXT macro).  Both uses are plain
++// UTF-16 surrogate arithmetic, reimplemented here with the same semantics:
++// count code points, and stop a truncation on a code-point boundary.
++namespace {
++using UChar = char16_t;
++using UChar32 = int32_t;
++constexpr UChar32 U_SENTINEL = -1;
++inline bool IsLeadSurrogate(UChar c) { return (c & 0xFC00) == 0xD800; }
++inline bool IsTrailSurrogate(UChar c) { return (c & 0xFC00) == 0xDC00; }
++// Mirrors ICU U16_NEXT: advance offset by one code point, yield it in c.
++inline void U16_NEXT(const UChar *s, size_t &i, size_t length, UChar32 &c)
++{
++    c = s[i++];
++    if (IsLeadSurrogate(static_cast<UChar>(c)) && i < length && IsTrailSurrogate(s[i])) {
++        c = 0x10000 + ((c - 0xD800) << 10) + (s[i] - 0xDC00);
++        ++i;
++    }
++}
++// Mirrors ICU u_countChar32 for a non-negative length.
++inline int32_t u_countChar32(const UChar *s, size_t length)
++{
++    int32_t count = 0;
++    size_t i = 0;
++    while (i < length) {
++        UChar32 c;
++        U16_NEXT(s, i, length, c);
++        ++count;
++    }
++    return count;
++}
++} // namespace
+ 
+ #include "global.h"
+ 

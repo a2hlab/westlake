@@ -1,0 +1,8 @@
+# oh_adapter override (cp2a: ENABLED).  Keep the WMS-returned window surface
+# (IWindowSession.relayout).  Legacy item: revisit -> ENABLED.  See Android.bp.
+flag_value {
+  package: "com.android.window.flags"
+  name: "use_client_surface"
+  state: DISABLED
+  permission: READ_ONLY
+}

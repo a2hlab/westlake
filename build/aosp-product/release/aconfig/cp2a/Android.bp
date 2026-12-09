@@ -1,0 +1,9 @@
+// oh_adapter aconfig value overrides for the cp2a release.
+// Each package directory below holds an aconfig_values module.
+
+aconfig_value_set {
+    name: "aconfig_value_set-oh_adapter-cp2a",
+    srcs: [
+        "*/Android.bp",
+    ],
+}

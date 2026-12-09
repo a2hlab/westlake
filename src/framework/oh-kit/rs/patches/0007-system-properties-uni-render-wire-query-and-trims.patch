@@ -1,0 +1,97 @@
+# oh-shim patch - rs_system_properties.cpp: real GetUniRenderEnabled without
+# the RSRenderServiceClient wrapper, plus two dead-export trims.
+#
+# 1. GetUniRenderEnabled(): the original goes
+#    RSIRenderClient::CreateRenderServiceClient() -> RSRenderServiceClient::
+#    GetUniRenderEnabled() -> RSRenderServiceConnectHub::
+#    GetClientToServiceConnection() -> proxy GetUniRenderEnabled(). The wrapper
+#    TU (rs_render_service_client.cpp, 1968 lines, VSync/RSSurface deps) is not
+#    ported and the service-connection proxy TU is not compiled (patch 0004),
+#    so the body is rewritten to carry the same wire call directly: TF_SYNC,
+#    interface token ohos.rosen.ClientToServiceConnection, code
+#    GET_UNI_RENDER_ENABLED = 0x000001
+#    (rs_iclient_to_service_connection_ipc_interface_code.h:28), no args,
+#    reply = bool - byte-identical to the excluded proxy's method
+#    (rs_client_to_service_connection_proxy.cpp:47-69). The raw remote comes
+#    from g_ohShimServiceConnRemote, stashed by CreateConnection (patch 0005);
+#    GetClientToServiceConnection() is called first so the hub connects and the
+#    stash is populated -- the same entry the upstream path goes through
+#    (RSRenderServiceClient::GetUniRenderEnabled -> RSConnectHub::
+#    GetClientToServiceConnection).  NOT GetClientToRenderConnection(): in
+#    7.0.0.39 that function begins with
+#    `static bool isUniRender = RSSystemProperties::GetUniRenderEnabled();`, so
+#    calling it from here closes a cycle; measured 2026-11-10 (HelloWorld,
+#    oh_rs_create_vsync_connection first): "__cxa_guard_acquire detected
+#    recursive initialization" -> SIGABRT. Latch-once semantics (inited flag) preserved exactly,
+#    including latching false when the connection is unavailable - same as the
+#    original's null-conn path.
+#
+# 2. (2026-11-05) IsSceneBoardEnabled() is KEPT as upstream: the .39
+#    rs_ui_context_manager.cpp (re-added for the wm link) calls it, so the
+#    earlier removal is withdrawn; SceneBoardJudgement moved down into rs
+#    (scene_board_judgement.cpp compiled here, wm links it from rs - one
+#    definition, dependency still wm -> rs; user decision A).
+#
+# 3. The rs_render_service_client.h include drops with its last use.
+# 7.0.0.39 GetUniRenderEnabled wraps the query in std::call_once; the wire call is
+# placed inside it and its flags follow the .39 service proxy (TF_SYNC | TF_IMAGE).
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1, design SceneBoard_Window_Bridge_P1 4.3).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_system_properties.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_system_properties.cpp
+@@ -22,9 +22,13 @@
+ #include <parameters.h>
+ #include "param/sys_param.h"
+ #include "platform/common/rs_log.h"
+-#include "transaction/rs_render_service_client.h"
+ #include "scene_board_judgement.h"
+ #include "pipeline/rs_uni_render_judgement.h"
++#include "ipc_types.h"
++#include "message_option.h"
++#include "message_parcel.h"
++#include "platform/ohos/rs_render_service_connect_hub.h"
++#include "platform/ohos/transaction/rs_iclient_to_service_connection_ipc_interface_code.h"
+ 
+ namespace OHOS {
+ namespace Rosen {
+@@ -89,6 +93,10 @@
+     return isSCBEnabled;
+ }
+ 
++// oh-shim: raw service-connection remote stashed by rs_render_service_proxy.cpp
++// (patch 0005). Consumed by GetUniRenderEnabled() below.
++extern sptr<IRemoteObject> g_ohShimServiceConnRemote;
++
+ // used by clients
+ int RSSystemProperties::GetDumpFrameNum()
+ {
+@@ -195,8 +203,28 @@
+ {
+     static std::once_flag onceFlag;
+     std::call_once(onceFlag, []() {
+-        isUniRenderEnabled_ = std::static_pointer_cast<RSRenderServiceClient>(
+-            RSIRenderClient::CreateRenderServiceClient())->GetUniRenderEnabled();
++        // oh-shim route C: carry the GET_UNI_RENDER_ENABLED wire call directly on
++        // the raw service-connection remote (see patch header for the format
++        // provenance). Real IPC, real value - no assumption about uni render.
++        // Connect through the service connection, as upstream does -- never through
++        // GetClientToRenderConnection(), whose static init calls back into here.
++        RSRenderServiceConnectHub::GetClientToServiceConnection();
++        bool enable = false;
++        sptr<IRemoteObject> remote = g_ohShimServiceConnRemote;
++        if (remote != nullptr) {
++            MessageParcel data;
++            MessageParcel reply;
++            MessageOption option;
++            option.SetFlags(MessageOption::TF_SYNC | MessageOption::TF_IMAGE);
++            if (data.WriteInterfaceToken(RSIClientToServiceConnection::GetDescriptor())) {
++                uint32_t code =
++                    static_cast<uint32_t>(RSIClientToServiceConnectionInterfaceCode::GET_UNI_RENDER_ENABLED);
++                if (remote->SendRequest(code, data, reply, option) != NO_ERROR || !reply.ReadBool(enable)) {
++                    enable = false;
++                }
++            }
++        }
++        isUniRenderEnabled_ = enable;
+         ROSEN_LOGD("RSSystemProperties::GetUniRenderEnabled:%{public}d", isUniRenderEnabled_);
+     });
+     return isUniRenderEnabled_;

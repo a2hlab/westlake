@@ -1,0 +1,29 @@
+diff --git a/frameworks/base/libs/hwui/hwui/Bitmap.cpp b/frameworks/base/libs/hwui/hwui/Bitmap.cpp
+--- a/frameworks/base/libs/hwui/hwui/Bitmap.cpp
++++ b/frameworks/base/libs/hwui/hwui/Bitmap.cpp
+@@ -199,7 +199,24 @@
+ 
+ sk_sp<Bitmap> Bitmap::allocateHardwareBitmap(const SkBitmap& bitmap) {
+ #ifdef __ANDROID__  // Layoutlib does not support hardware acceleration
+-    return uirenderer::HardwareBitmapUploader::allocateHardwareBitmap(bitmap);
++    sk_sp<Bitmap> hw = uirenderer::HardwareBitmapUploader::allocateHardwareBitmap(bitmap);
++    if (hw) return hw;
++
++    if (bitmap.isNull() || !bitmap.getPixels() || bitmap.width() <= 0 || bitmap.height() <= 0 ||
++        bitmap.colorType() == kUnknown_SkColorType) {
++        return nullptr;
++    }
++    const size_t rowBytes = bitmap.info().minRowBytes();
++    size_t size = 0;
++    if (!computeAllocationSize(rowBytes, bitmap.height(), &size)) {
++        return nullptr;
++    }
++    sk_sp<Bitmap> dest = Bitmap::allocateHeapBitmap(size, bitmap.info(), rowBytes);
++    if (!dest || !bitmap.pixmap().readPixels(dest->getSkBitmap().pixmap())) {
++        return nullptr;
++    }
++    dest->setImmutable();
++    return dest;
+ #else
+     sk_sp<Bitmap> dest = Bitmap::allocateHeapBitmap(bitmap.info());
+ 

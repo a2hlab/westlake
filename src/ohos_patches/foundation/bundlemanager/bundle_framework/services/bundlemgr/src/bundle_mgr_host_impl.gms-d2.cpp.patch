@@ -1,0 +1,109 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
+@@ -389,6 +389,28 @@
+     return dataMgr->GetBaseSharedBundleInfos(bundleName, baseSharedBundleInfos, flag);
+ }
+ 
++#ifdef OH_ADAPTER_ANDROID
++static inline bool IsGmsD2Enabled() { return false; }
++
++static bool IsD2AndroidCaller(const std::shared_ptr<BundleDataMgr> &dataMgr, int32_t uid)
++{
++    std::vector<std::string> callers;
++    if (dataMgr == nullptr || !dataMgr->GetBundlesForUid(uid, callers)) {
++        return false;
++    }
++    for (const auto &name : callers) {
++        BundleInfo record;
++        if (dataMgr->GetBundleInfoV9(name, 0x01, record, uid / Constants::BASE_USER_RANGE) == ERR_OK &&
++            record.name == name && record.applicationInfo.uid == uid &&
++            record.applicationInfo.bundleType == BundleType::APP_ANDROID &&
++            record.applicationInfo.enabled) {
++            return true;
++        }
++    }
++    return false;
++}
++#endif
++
+ ErrCode BundleMgrHostImpl::GetBundleInfoV9(
+     const std::string &bundleName, int32_t flags, BundleInfo &bundleInfo, int32_t userId)
+ {
+@@ -411,6 +433,45 @@
+         }
+         return false;
+     }();
++#ifdef OH_ADAPTER_ANDROID
++    // This exception to the stock gate is restricted to the D2 install view.
++    // All other flags and users still require the stock permissions.
++    constexpr int32_t d2Identity = 0x81; // APP + SIGNATURE
++    constexpr int32_t d2WithRequests = 0x91; // APP + SIGNATURE + REQUESTS
++    const int32_t callingUid = IPCSkeleton::GetCallingUid();
++    if (!permissionVerify && (flags == d2Identity || flags == d2WithRequests) &&
++        callingUid >= 0 && userId == callingUid / Constants::BASE_USER_RANGE &&
++        IsGmsD2Enabled()) {
++        auto dataMgr = GetDataMgrFromService();
++        BundleInfo record;
++        if (!IsD2AndroidCaller(dataMgr, callingUid) ||
++            dataMgr->GetBundleInfoV9(bundleName, flags, record, userId) != ERR_OK ||
++            record.name != bundleName || record.applicationInfo.bundleType != BundleType::APP_ANDROID ||
++            record.applicationInfo.uid < 0 ||
++            record.applicationInfo.uid / Constants::BASE_USER_RANGE != userId) {
++            return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++        }
++        bundleInfo = BundleInfo {};
++        bundleInfo.name = record.name;
++        bundleInfo.uid = record.applicationInfo.uid;
++        bundleInfo.appIndex = record.appIndex;
++        bundleInfo.installTime = record.installTime;
++        bundleInfo.updateTime = record.updateTime;
++        bundleInfo.versionCode = record.versionCode;
++        bundleInfo.signatureInfo.fingerprint = record.signatureInfo.fingerprint;
++        bundleInfo.applicationInfo.bundleName = record.name;
++        bundleInfo.applicationInfo.uid = record.applicationInfo.uid;
++        bundleInfo.applicationInfo.bundleType = record.applicationInfo.bundleType;
++        bundleInfo.applicationInfo.enabled = record.applicationInfo.enabled;
++        bundleInfo.applicationInfo.appIndex = record.applicationInfo.appIndex;
++        bundleInfo.applicationInfo.accessTokenId = record.applicationInfo.accessTokenId;
++        bundleInfo.applicationInfo.codePath = record.applicationInfo.codePath;
++        if (flags == d2WithRequests) {
++            bundleInfo.reqPermissions = std::move(record.reqPermissions);
++        }
++        return ERR_OK;
++    }
++#endif
+     if (!permissionVerify) {
+         APP_LOGE("verify permission failed");
+         return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
+@@ -791,6 +852,31 @@
+     }
+ #endif
+     if (!BundlePermissionMgr::IsSystemApp()) {
++#ifdef OH_ADAPTER_ANDROID
++        const int32_t callingUid = IPCSkeleton::GetCallingUid();
++        if (uid >= 0 && callingUid >= 0 && uid / Constants::BASE_USER_RANGE ==
++            callingUid / Constants::BASE_USER_RANGE &&
++            IsGmsD2Enabled()) {
++            // The M4-02 committed shared-member path, when present, already
++            // returned all members above. This path admits ordinary Android UID records.
++            auto dataMgr = GetDataMgrFromService();
++            std::vector<std::string> members;
++            if (!IsD2AndroidCaller(dataMgr, callingUid) ||
++                !dataMgr->GetBundlesForUid(uid, members) || members.empty()) {
++                return false;
++            }
++            for (const auto &name : members) {
++                BundleInfo record;
++                if (dataMgr->GetBundleInfoV9(name, 0x01, record, uid / Constants::BASE_USER_RANGE) != ERR_OK ||
++                    record.name != name || record.applicationInfo.uid != uid ||
++                    record.applicationInfo.bundleType != BundleType::APP_ANDROID) {
++                    return false;
++                }
++            }
++            bundleNames = std::move(members);
++            return true;
++        }
++#endif
+         APP_LOGE("non-system app calling system api");
+         return false;
+     }

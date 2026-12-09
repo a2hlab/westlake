@@ -1,0 +1,26 @@
+Match Bionic's fts_open comparator prototype.
+
+FreeBSD/OH declare the comparator as
+    int (*)(const FTSENT * const *, const FTSENT * const *)
+while Bionic declares it as
+    int (*)(const FTSENT **, const FTSENT **)
+(bionic/libc/include/fts.h:127).  The difference is only the const-ness of the
+pointed-to pointer, which changes nothing about the call ABI -- fts(3) passes
+the same two addresses either way -- so the comparator keeps its original
+(safer, const-correct) signature and the cast happens at the call site, where
+the mismatch is visible next to the reason for it.
+
+--- a/base/security/selinux_adapter/framework/policycoreutils/src/restore_task.cpp
++++ b/base/security/selinux_adapter/framework/policycoreutils/src/restore_task.cpp
+@@ -233,7 +233,10 @@
+     std::string lastPath = "";
+     bool skipping = !pathInfo->finished.empty();
+     char *paths[2] = {const_cast<char*>(pathInfo->target.c_str()), nullptr};
+-    FTS *fts = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR, CompareFtsEnt);
++    // Bionic drops the inner const from the comparator prototype; the call ABI
++    // is identical, so cast rather than weaken CompareFtsEnt itself.
++    FTS *fts = fts_open(paths, FTS_PHYSICAL | FTS_NOCHDIR,
++        reinterpret_cast<int (*)(const FTSENT **, const FTSENT **)>(CompareFtsEnt));
+     if (fts == nullptr) { // malloc failed
+         selinux_log(SELINUX_ERROR, "fts_open failed on %s, errno: %s\n",
+             paths[0], strerror(errno));

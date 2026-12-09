@@ -1,0 +1,75 @@
+# oh-kit/ces patch 0001 - common_event_listener: replace the ffrt::queue
+# dispatch (non-HANDLER thread mode) with an EventHandler bound to the
+# existing GetCommonRunner() serial runner.  Equivalent capability:
+# same async serial dispatch, no ffrt in the Bionic app process.
+--- a/base/notification/common_event_service/frameworks/core/src/common_event_listener.cpp	2026-04-04 08:40:48.000000000 +0800
++++ b/base/notification/common_event_service/frameworks/core/src/common_event_listener.cpp	2026-08-07 08:46:09.499399994 +0800
+@@ -17,12 +17,13 @@
+ #include "event_log_wrapper.h"
+ #include "event_trace_wrapper.h"
+ #include "hitrace_meter_adapter.h"
+-#include "ffrt.h"
++// [oh-kit/ces patch 0001] ffrt removed: the non-HANDLER dispatch path now
++// runs on an EventHandler bound to GetCommonRunner() ("OS_cesComLstnr"), a
++// serial task queue equivalent to the ffrt::queue it replaces.
+ 
+ namespace OHOS {
+ namespace EventFwk {
+ std::shared_ptr<AppExecFwk::EventRunner> CommonEventListener::commonRunner_ = nullptr;
+-std::atomic<int> ffrtIndex = 0;
+ 
+ CommonEventListener::CommonEventListener(const std::shared_ptr<CommonEventSubscriber> &commonEventSubscriber)
+     : commonEventSubscriber_(commonEventSubscriber)
+@@ -58,9 +59,6 @@
+         handler_->PostTask(onReceiveEventFunc, "CommonEvent" + commonEventData.GetWant().GetAction());
+     }
+ 
+-    if (listenerQueue_) {
+-        static_cast<ffrt::queue*>(listenerQueue_)->submit(onReceiveEventFunc);
+-    }
+     return ERR_NONE;
+ }
+ 
+@@ -90,10 +88,13 @@
+             }
+         }
+     } else {
+-        InitListenerQueue();
+-        if (listenerQueue_ == nullptr) {
+-            EVENT_LOGE(LOG_TAG_CES, "Failed to init due to create ffrt queue error");
+-            return ERR_INVALID_OPERATION;
++        // [patch 0001] serial dispatch on the shared CES listener runner
++        if (!handler_) {
++            handler_ = std::make_shared<EventHandler>(GetCommonRunner());
++            if (!handler_) {
++                EVENT_LOGE(LOG_TAG_CES, "Failed to init due to create handler error");
++                return ERR_INVALID_OPERATION;
++            }
+         }
+     }
+     return ERR_OK;
+@@ -110,11 +111,8 @@
+ 
+ void CommonEventListener::InitListenerQueue()
+ {
+-    if (listenerQueue_ == nullptr) {
+-        ffrtIndex.fetch_add(1);
+-        std::string id = "ces_queue_" + std::to_string(ffrtIndex.load());
+-        listenerQueue_ = static_cast<void*>(new ffrt::queue(id.c_str()));
+-    }
++    // [patch 0001] ffrt queue removed; listenerQueue_ stays nullptr (the
++    // handler_ on GetCommonRunner() carries the non-HANDLER dispatch).
+     return;
+ }
+ 
+@@ -172,9 +170,7 @@
+         commonEventSubscriber_ = nullptr;
+         runner_ = nullptr;
+     }
+-    if (queue) {
+-        delete static_cast<ffrt::queue*>(queue);
+-    }
++    (void)queue;  // [patch 0001] always nullptr — ffrt queue removed
+ }
+ }  // namespace EventFwk
+ }  // namespace OHOS

@@ -1,0 +1,131 @@
+
+####################################
+# build.prop of the Android side (AOSP /system/etc/build.prop), loaded by
+# zygote-x at boot (oh_zygote_bootstrap.cpp loadBuildProps) the way AOSP init's
+# PropertyLoadBootDefaults loads build.prop: "key=value" lines, '#' comments,
+# a later value overrides an earlier one, then all are written to the property
+# area.  Java SystemProperties and native __system_property_get read that area.
+#
+# This file holds only facts OH cannot provide: those of the Android framework
+# build and those the device integrator chooses. It supplies ro.build.id,
+# the boot defaults ro.{bootloader,baseband,bootmode,revision}, and the constants
+# ro.actionable_compatible_property.enabled, ro.postinstall.fstab.prefix and
+# ro.force.debuggable. Facts OH already holds are
+# derived from OH parameters instead (zygote.cfg boot job ->
+# /data/service/el1/public/zygote/props -> seedDerivedProperties):
+#   ro.product.{model,brand,manufacturer,name,device,board}, ro.hardware,
+#   ro.product.vendor.{model,brand,manufacturer,name,device} (same OH inputs),
+#   ro.product.cpu.abilist{,32,64}, ro.build.type, ro.build.display.id,
+#   ro.build.characteristics, ro.serialno, ro.sf.lcd_density,
+#   ro.product.locale, persist.sys.{locale,timezone}, ro.opengles.version,
+#   ro.surface_flinger.supports_background_blur.
+# After both sources are loaded, finalizeBuildFingerprint derives ro.build.fingerprint
+# from the seeded components when no nonempty fingerprint was supplied.
+####################################
+
+####################################
+# Android platform
+####################################
+
+# AOSP build/make/core/build_id.mk:21 (AOSP 17.0.0_r1).
+ro.build.id=CP2A.260605.016
+
+# ro.build.version.* -- the AOSP 17 build this framework is compiled from
+# (out/soong/soong.oh_adapter.variables, U3 build 2026-10-28:
+# Platform_sdk_version 37, Platform_sdk_version_full "37.0",
+# Platform_version_name "17", Platform_sdk_codename REL, the full
+# Platform_version_known_codenames list, Platform_security_patch 2026-06-05,
+# RELEASE_PLATFORM_MIN_SUPPORTED_TARGET_SDK_VERSION 28;
+# incremental = out/soong/build_number.txt).
+# Build.VERSION.<clinit> reads this family and two absences are fatal:
+#   all_codenames -- getStringList returns String[0] for an empty value and
+#     Build.java indexes [0] -> ExceptionInInitializerError (zx8.log);
+#   sdk_full (new in AOSP 17) -- parseFullVersion("") throws.
+ro.build.version.sdk=37
+ro.build.version.sdk_full=37.0
+ro.build.version.release=17
+ro.build.version.release_or_codename=17
+ro.build.version.release_or_preview_display=17
+ro.build.version.codename=REL
+ro.build.version.all_codenames=REL
+ro.build.version.known_codenames=Base,Base11,Cupcake,Donut,Eclair,Eclair01,EclairMr1,Froyo,Gingerbread,GingerbreadMr1,Honeycomb,HoneycombMr1,HoneycombMr2,IceCreamSandwich,IceCreamSandwichMr1,JellyBean,JellyBeanMr1,JellyBeanMr2,Kitkat,KitkatWatch,Lollipop,LollipopMr1,M,N,NMr1,O,OMr1,P,Q,R,S,Sv2,Tiramisu,UpsideDownCake,VanillaIceCream,Baklava,CANARY,CinnamonBun
+ro.build.version.preview_sdk=0
+ro.build.version.preview_sdk_fingerprint=REL
+ro.build.version.incremental=260605016
+ro.build.version.security_patch=2026-06-05
+ro.build.version.base_os=
+ro.build.version.min_supported_target_sdk=28
+
+# AOSP system/core/init/property_service.cpp, ExportKernelBootProps defaults.
+ro.bootloader=unknown
+ro.baseband=unknown
+ro.bootmode=unknown
+ro.revision=0
+
+# System constants from build/soong/scripts/gen_build_prop.py.
+ro.actionable_compatible_property.enabled=true
+ro.postinstall.fstab.prefix=/system
+ro.force.debuggable=0
+
+# Boot image (AndroidRuntime -> -Ximage:).  Booting ART without it makes the
+# ClassLinker resolve the whole BCP from raw dex and blow the stack.
+dalvik.vm.boot-image=/system/android/framework/boot.art
+
+# File prefetch for the ART runtime, verbatim from AOSP runtime_libart.mk
+# (PRODUCT_SYSTEM_PROPERTIES).  ART's own defaults are 0: no MADV_WILLNEED on
+# vdex / odex / boot .art (measured 2026-09-14, Toutiao cold start: 7.4 s of
+# major faults on the main thread).
+dalvik.vm.madvise.vdexfile.size=104857600
+dalvik.vm.madvise.odexfile.size=104857600
+dalvik.vm.madvise.artfile.size=4294967295
+
+# DIAGNOSTIC, NOT A FIX -- deliberate deviation from AOSP: background collector
+# equal to the foreground one, so no SemiSpace compaction and no PROT_NONE
+# from-space window (2026-08-24, Toutiao detail page SIGSEGV inside the old
+# space after going to background).  Remove or re-justify once the stale
+# reference is named (-Xgc:postverify is the next instrument).
+dalvik.vm.backgroundgctype=CMS
+
+# No JDWP: AndroidRuntime appends -XjdwpProvider: in zygote mode; the default
+# provider loads libadbconnection.so, which is not built here (LOG(FATAL) on a
+# failed plugin load).  "none" is ART's documented value for this case.
+dalvik.vm.jdwp-provider=none
+
+# Skip zygote's GL driver preload (ZygoteInit.maybePreloadGraphicsDriver), a
+# warm-up only; re-enable once the Mali GPU stack is verified
+# (zygote_x_design_v2 9.5).
+ro.zygote.disable_gl_preload=true
+
+# Skip the RenderScript-only libcompiler_rt.so preload (ZygoteInit
+# preloadSharedLibraries; AOSP TODO b/206676167): not ported, no consumer.
+config.disable_renderscript=true
+
+# Shared memory through memfd (libcutils ashmem-dev __use_memfd): OH has no
+# memfd_class policy capability, and /dev/ashmem is not open to the appspawn
+# domain.  update_build_debug_report R-006.
+sys.use_memfd=true
+
+####################################
+# Device (DAYU600) -- the device integrator's choices (AOSP: device makefile
+# -> /vendor/etc/build.prop); OH has no parameter for these.
+####################################
+
+# Dalvik heap: AOSP frameworks/native/build/phone-xhdpi-6144-dalvik-heap.mk,
+# verbatim (DAYU600 has 8 GB, MemTotal 7.2 GB).  OH has no memory-size
+# parameter.  Unset, AndroidRuntime falls back to -Xmx16m and every real app
+# dies with OutOfMemoryError "growth limit 16777216" (Toutiao, 2026-08-11 and
+# again 2026-11-13).  update_build_debug_report R-014.
+dalvik.vm.heapstartsize=16m
+dalvik.vm.heapgrowthlimit=256m
+dalvik.vm.heapsize=512m
+dalvik.vm.heaptargetutilization=0.5
+dalvik.vm.heapminfree=8m
+dalvik.vm.heapmaxfree=32m
+
+# GLES driver suffix: the deployed Android-side driver is
+# /system/android/lib64/egl/libGLES_mali.so.  Loader::open aborts when the
+# native driver is selected and this is empty (2026-11-10, HelloWorld).
+ro.hardware.egl=mali
+
+# API level this device first shipped the Android side with (AOSP 17).
+ro.product.first_api_level=37

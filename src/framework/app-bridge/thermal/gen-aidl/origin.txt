@@ -1,0 +1,64 @@
+# framework/app-bridge/thermal/gen-aidl/ — VENDORED AOSP AIDL C++ 生成物（头 + 实现）
+#
+# 用途：native ThermalServiceAdapter（thermal/jni/thermal_service_adapter.*）继承 AOSP
+# 生成的 android::os::BnThermalService，在 bridge 内自带 thermal AIDL C++ 层（include/ +
+# src/），供原生 tier-A thermalservice 路由使用（设计见
+# doc/design/sub-service/thermal_native_route_design_v1.html）。
+# 受 feedback_no_out_gen_include 约束：不得 -I 到 AOSP out/ 生成目录，故 vendored 进 repo、
+# 构建时 -I 本目录 include/（生成码用 #include <android/os/X.h>）。
+#
+# ABI 一致性（关键）：这些绑定取自 libandroid 实际链接的同一 libpowermanager 构建——
+# libandroid（frameworks/base/native/android/Android.bp，编 thermal.cpp）shared_libs 含
+# libpowermanager；libpowermanager（frameworks/native/services/powermanager/Android.bp，
+# cc_library，srcs 含 :libpowermanager_aidl + Temperature.cpp/CoolingDevice.cpp，
+# export_aidl_headers=true）由 filegroup libpowermanager_aidl（frameworks/base/core/java/
+# Android.bp）生成 C++。本目录即该模块 gen/aidl 的 thermal 子集，故
+# interface_cast<IThermalService> 的方法序号 / parcel 布局与 libandroid 一致。
+#
+# 版本：AOSP 17（android-17.0.0_r1），product oh_adapter，release cp2a，
+# lunch oh_adapter-cp2a-userdebug，变体 android_arm64_armv8-a_shared。
+# AOSP 17.0.0_r1 ($AOSP_ROOT)（其 git HEAD 记于本次 run 的 origin.json）。
+#
+# 子集（仅 thermal 路由所需，排除 IPowerManager / IWakeLockCallback /
+# IScreenTimeoutPolicyListener——已核实 thermal 头不引用它们，自洽）：
+#   IThermalService, IThermalEventListener, IThermalStatusListener,
+#   IThermalHeadroomListener（各含 I/Bn/Bp 头 + I*.cpp），
+#   parcelable Temperature, CoolingDevice（各含 I-less 头 + Bn/Bp 头 + .cpp）。
+#   总量：include/ 18 个 .h，src/ 6 个 .cpp；逐文件 sha256 见 files.md5，模块见 modules.txt。
+#
+# 再生方法（AOSP 升级需刷新时，Linux 交叉编译宿主上执行；先确认 libpowermanager 模块与 .aidl 清单）：
+#   在 AOSP 17.0.0_r1 的 bwrap overlay 内（upper 落任务目录，不动共享 lower），
+#   取 build-resource-admission 的 build.lock（flock -n，与 Alex #211 共用），然后：
+#     source build/envsetup.sh; lunch oh_adapter-cp2a-userdebug; m -jN libpowermanager
+#   产物 gen/aidl 在 out/soong/.intermediates/frameworks/native/services/powermanager/
+#     libpowermanager/android_arm64_armv8-a_shared/gen/aidl/android/os/ ；
+#   取出上面子集，.h 入 include/android/os/，.cpp 入 src/android/os/，重算 files.md5。
+#   驱动脚本：scratchpad gen-thermal-aidl-bn1.py（本次用；run 产物含 origin.json 记录
+#   aosp_git_head / 命令 / 锁）。
+#
+# ---------------------------------------------------------------------------
+# 第二来源：Temperature / CoolingDevice 的手写 parcelable 头与编解码实现
+# ---------------------------------------------------------------------------
+# aidl-cpp 对 parcelable 只生成占位头（android/os/Temperature.h 内容为
+# `#error TODO(b/111362593) parcelables do not have headers`，对应 .cpp 为空占位），
+# 真实的 C++ 类声明与 read/writeFromParcel 是 AOSP 手写源，不在 aidl 产物里。生成的
+# IThermalService 绑定用 `#include <android/Temperature.h>` / `<android/CoolingDevice.h>`
+# （注意路径是 android/，非 android/os/）。因此本目录的占位头/占位 .cpp 已删除，改为
+# vendored 下列手写源：
+#   AOSP 源：frameworks/native/services/powermanager/
+#     include/android/Temperature.h    md5 eda9c809892ecd7b50dd350f8c175dfb
+#     include/android/CoolingDevice.h  md5 ed2aef5b526a8fc8028f19d2edc5cd87
+#     Temperature.cpp                  md5 027dbc9d1597f009136f8cd71c207ab3
+#     CoolingDevice.cpp                md5 a47149c4d77dac3a23c3e4a65fabf1eb
+#   vendored 落点：include/android/{Temperature,CoolingDevice}.h、
+#                 src/android/{Temperature,CoolingDevice}.cpp（sha256 见 files.md5）。
+# 字段序（wire 布局，host 测试锁定）：Temperature { float mValue; int32_t mType;
+#   String16 mName; int32_t mStatus; }；CoolingDevice { float mValue; uint32_t mType;
+#   String16 mName; }（无 status；mType 为 uint32_t）。两者只有默认构造函数、公有字段。
+# ABI 论据（给复验方）：libandroid 的 BpThermalService（来自 libpowermanager）与本桥的
+#   BnThermalService 用的是同一份手写 Temperature/CoolingDevice 编解码码，故跨对象 parcel
+#   布局一致——这正是取自同一 AOSP 源、同一 powermanager 模块的原因。
+#
+# 注意：本目录属 adapter repo，repo sync 不触及，不进 restore_after_sync.sh；仅当 AOSP
+# 版本升级时用上面方法刷新（parcelable 手写源随 libpowermanager 一同刷新）。首次 vendoring：
+# Alvin，2026-11-22（r11 Genshin thermal 原生路由修复）。

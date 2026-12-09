@@ -1,0 +1,22 @@
+--- a/foundation/multimedia/av_codec/services/dfx/avcodec_xcollie.cpp	2026-09-16 18:09:15.631558085 +0800
++++ b/foundation/multimedia/av_codec/services/dfx/avcodec_xcollie.cpp	2026-09-16 18:09:15.631558085 +0800
+@@ -67,6 +67,7 @@
+     CHECK_AND_RETURN_RET_LOG(!destroyed_.load(std::memory_order_relaxed), COLLIE_INVALID_INDEX,
+                              "AVCodecXCollie is destructed");
+ 
++#ifdef HICOLLIE_ENABLE
+     unsigned int flag = HiviewDFX::XCOLLIE_FLAG_NOOP;
+     flag |= (recovery ? HiviewDFX::XCOLLIE_FLAG_RECOVERY : 0);
+     flag |= (dumpLog ? HiviewDFX::XCOLLIE_FLAG_LOG : 0);
+@@ -79,6 +80,11 @@
+         dfxDumper_.emplace(id, timerInfo);
+     }
+     return id;
++#else
++    // oh-kit: hicollie watchdog disabled in the IPC-only client.
++    (void)name; (void)recovery; (void)dumpLog; (void)timeout; (void)callback;
++    return COLLIE_INVALID_INDEX;
++#endif
+ }
+ 
+ int32_t AVCodecXCollie::SetInterfaceTimer(const std::string &name, bool isService, bool recovery, uint32_t timeout)

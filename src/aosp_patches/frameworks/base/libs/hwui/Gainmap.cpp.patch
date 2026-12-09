@@ -1,0 +1,60 @@
+diff --git a/frameworks/base/libs/hwui/Gainmap.cpp b/frameworks/base/libs/hwui/Gainmap.cpp
+--- a/frameworks/base/libs/hwui/Gainmap.cpp
++++ b/frameworks/base/libs/hwui/Gainmap.cpp
+@@ -25,7 +25,7 @@
+ 
+ namespace android::uirenderer {
+ 
+-sp<Gainmap> Gainmap::allocateHardwareGainmap(const sp<Gainmap>& srcGainmap) {
++static sp<Gainmap> allocateGainmap(const sp<Gainmap>& srcGainmap, bool hardwareOnly) {
+     auto gainmap = sp<Gainmap>::make();
+     gainmap->info = srcGainmap->info;
+     SkBitmap skSrcBitmap = srcGainmap->bitmap->getSkBitmap();
+@@ -36,7 +36,9 @@
+         // the data of an rgba buffer differently as we'll only look at the rgb channels
+         // So we need to map alpha8 to rgbx_8888 essentially
+         SkBitmap bitmap;
+-        bitmap.allocPixels(skSrcBitmap.info().makeColorType(kN32_SkColorType));
++        if (!bitmap.tryAllocPixels(skSrcBitmap.info().makeColorType(kN32_SkColorType))) {
++            return nullptr;
++        }
+         SkCanvas canvas(bitmap);
+         SkPaint paint;
+         const float alphaToOpaque[] = {0, 0, 0, 1, 0, 0, 0, 0, 1, 0,
+@@ -46,7 +48,14 @@
+                          SkSamplingOptions{}, &paint);
+         skSrcBitmap = bitmap;
+     }
+-    sk_sp<Bitmap> skBitmap(Bitmap::allocateHardwareBitmap(skSrcBitmap));
++    sk_sp<Bitmap> skBitmap;
++    if (hardwareOnly) {
++#ifdef __ANDROID__
++        skBitmap = HardwareBitmapUploader::allocateHardwareBitmap(skSrcBitmap);
++#endif
++    } else {
++        skBitmap = Bitmap::allocateHardwareBitmap(skSrcBitmap);
++    }
+     if (!skBitmap.get()) {
+         return nullptr;
+     }
+@@ -54,4 +63,19 @@
+     return gainmap;
+ }
+ 
++sp<Gainmap> Gainmap::allocateHardwareGainmap(const sp<Gainmap>& srcGainmap) {
++    return allocateGainmap(srcGainmap, false);
++}
++
++sp<Gainmap> Gainmap::allocateHardwareGainmapOrKeep(const sp<Gainmap>& srcGainmap,
++                                                 bool hardwareDestination) {
++    if (hardwareDestination) {
++        auto gainmap = allocateGainmap(srcGainmap, true);
++        if (gainmap) {
++            return gainmap;
++        }
++    }
++    return srcGainmap;
++}
++
+ }  // namespace android::uirenderer
+\ No newline at end of file

@@ -1,0 +1,243 @@
+# ============================================================================
+# oh-kit module manifest — audio_policy (liboh_kit_audio_policy)
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: doc/design/sub-service/audio_adapter_design_v2.html ch6.1 / ch7.2 (甲) / ch7.4
+#
+# The OH audio_framework *policy-side* client stack, ported to Bionic:
+#   audio_policy_client   — AudioPolicyManager (IPC proxy to audio policy SA 3009,
+#                           IDL-generated AudioPolicyProxy) + client callback stubs
+#   audio_policy_manager  — per-domain client managers (volume / devices / interrupt /
+#                           routing / session / spatialization ...) over the proxy
+#   audio_common          — OHAudioBuffer (shared-memory ring), futex, ring cache,
+#                           volume tools, format converter, process config, dfx ...
+#   audio_utils / audio_definitions / audio_schedule / audio_foundation subset
+# This is the base for oh-kit/audio_renderer (stream/renderer stack) and gives the
+# adapter the A1.5 faces (GetDevices / volume / OnDeviceChange) for free.
+# ============================================================================
+
+SHIM_NAME=audio_policy
+SHIM_SA_ID=3009
+SHIM_TOKEN=OHOS.AudioStandard.IAudioPolicy
+
+SHIM_OUTBOUND=("AudioPolicyManager (IAudioPolicy proxy, IDL-generated)")
+SHIM_REVERSE=("AudioPolicyClientStubImpl" "AudioPolicyManagerListenerStubImpl" "AudioClientTrackerCallbackService")
+SHIM_VALUES=("AudioDeviceDescriptor" "AudioStreamInfo / AudioRendererInfo / AudioInterrupt" "OHAudioBuffer")
+
+SHIM_TRIMS=(
+    "DFX / scheduling side channels (hicollie watchdog, hisysevent, media_monitor,
+     frame_aware_sched rtg, qos_manager, hiappevent) are no-op'd by patches: they
+     are observation, not behaviour, and each drags an SA client the App process
+     does not have."
+    "bundle_framework lookups (AppBundleManager::GetBundleNameFromUid, audio_bundle_manager)
+     are patched to the caller-provided name: BMS is a separate oh-kit module and the
+     policy service resolves the bundle by uid on its side anyway."
+)
+SHIM_DEPS=(utils hilog ipc samgr eventhandler begetutil ability bms accesstoken)   # accesstoken: AccessTokenKit (token type / hap info) for PermissionUtil / AudioBundleManager   # bms: AudioBundleManager/AppBundleManager use the real IBundleMgr proxy (interrupt owner bundle name)
+AF=foundation/multimedia/audio_framework
+GEN=gen/$AF/services/audio_service/idl
+MM=foundation/multimedia/media_foundation/services/media_monitor
+MMGEN=gen/$MM
+
+SHIM_SRC_FILES=(
+    # ---- audio_utils (frameworks/native/audioutils/BUILD.gn:audio_utils) ----
+    "$AF/frameworks/native/audioutils/src/async_action_handler.cpp"
+    "$AF/frameworks/native/audioutils/src/audio_channel_blend.cpp"
+    "$AF/frameworks/native/audioutils/src/audio_format_utils.cpp"
+    "$AF/frameworks/native/audioutils/src/audio_sink_latency_fetcher.cpp"
+    "$AF/frameworks/native/audioutils/src/audio_params_utils.cpp"
+    "$AF/frameworks/native/audioutils/src/audio_performance_monitor.cpp"
+    "$AF/frameworks/native/audioutils/src/audio_speed.cpp"
+    "$AF/frameworks/native/audioutils/src/audio_utils.cpp"
+    "$AF/frameworks/native/audioutils/src/dfx_stat.cpp"
+    "$AF/frameworks/native/audioutils/src/dfx_utils.cpp"
+    "$AF/frameworks/native/audioutils/src/volume_ramp.cpp"
+    "$AF/frameworks/native/audioutils/src/xperf_adapter.cpp"   # xperf notify patched to no-op (0006)
+    "$AF/frameworks/native/audioutils/src/audio_bundle_manager.cpp"
+    "$AF/frameworks/native/audioutils/src/volume_utils.cpp"
+    # ---- audio_definitions ----
+    "$AF/frameworks/native/audiodefinitions/src/audio_pipe_info.cpp"
+    "$AF/frameworks/native/audiodefinitions/src/audio_stream_common.cpp"
+    "$AF/frameworks/native/audiodefinitions/src/audio_stream_descriptor.cpp"
+    # ---- audio_schedule ----
+    "$AF/frameworks/native/audioschedule/audio_schedule.cpp"
+    # ---- audio_foundation (services/audio_policy:audio_foundation) ----
+    "$AF/services/audio_policy/server/domain/device/src/audio_device_descriptor.cpp"   # once (OH builds it into 3 libs)
+    "$AF/services/audio_policy/server/domain/device/src/audio_device_type.cpp"
+    "$AF/services/audio_policy/server/domain/effect/src/audio_effect_map.cpp"
+    "$AF/services/audio_service/client/src/audio_filter.cpp"
+    "$AF/services/audio_service/client/src/audio_manager_util.cpp"
+    "$AF/services/audio_service/client/src/microphone_descriptor.cpp"
+    # ---- audio_policy_client (services/audio_policy/BUILD.gn:audio_policy_client) ----
+    "$AF/services/audio_policy/client/service/src/audio_policy_manager.cpp"
+    "$AF/services/audio_policy/client/service/src/audio_policy_manager_device.cpp"
+    "$AF/services/audio_policy/client/service/src/audio_policy_manager_zone.cpp"
+    "$AF/services/audio_policy/client/service/src/audio_routing_manager_listener.cpp"
+    "$AF/services/audio_policy/client/service/src/audio_anahs_manager_listener.cpp"
+    "$AF/services/audio_policy/client/service/src/audio_zone_manager.cpp"
+    "$AF/services/audio_policy/server/domain/volume/src/audio_volume_group_info.cpp"
+    "$AF/services/audio_policy/client/stub/src/audio_policy_client_stub_impl.cpp"
+    "$AF/services/audio_policy/client/stub/src/audio_policy_manager_listener_stub_impl.cpp"
+    "$AF/services/audio_policy/client/stub/src/audio_zone_client.cpp"
+    "$AF/services/audio_policy/client/stub/src/sle_audio_operation_callback_stub_impl.cpp"
+    "$AF/services/audio_policy/server/src/audio_client_tracker_callback_service.cpp"
+    "$AF/services/audio_policy/server/src/audio_spatialization_state_change_listener.cpp"
+    # ---- audio_policy_manager (services/audio_service/BUILD.gn:audio_policy_manager) ----
+    "$AF/services/audio_service/client/src/audio_collaborative_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_combine_denoising_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_effect_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_group_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_routing_client_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_session_client_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_spatialization_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_devices_client_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_device_enhance_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_system_client_policy_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_interrupt_client_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_volume_client_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_focus_info_change_callback_impl.cpp"
+    "$AF/services/audio_service/client/src/audio_type_convert.cpp"
+    "$AF/services/audio_service/client/src/audio_stream_manager.cpp"
+    # ---- audio_engine_manager (services/audio_service/BUILD.gn:audio_engine_manager),
+    #      moved here from audio_renderer 2026-11-04: 7.0.0.39 audio_policy_manager
+    #      depends on it (AudioServiceProxy).  workgroup TUs stay excluded as before. ----
+    "$AF/services/audio_service/client/src/audio_engine_client_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_manager_listener_stub_impl.cpp"
+    "$AF/services/audio_service/client/src/audio_service_proxy.cpp"
+    "$AF/services/audio_service/client/src/audio_system_client_engine_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_asr_client_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_stream_client_manager.cpp"
+    "$AF/services/audio_service/client/src/audio_wakeup_client_manager.cpp"
+    # interface layer used by both shims (IStandardAudioService proxy; listener stub base)
+    "$GEN/standard_audio_service_proxy.cpp"
+    "$GEN/standard_audio_server_manager_listener_stub.cpp"
+    # ---- audio_definitions 5th TU (AudioRendererChangeInfo / AudioCapturerChangeInfo) ----
+    "$AF/services/audio_policy/server/domain/device/src/audio_stream_change_info.cpp"
+    # ---- audio_debug_manager (7.0.0.39 new; deps definitions + utils only) ----
+    "$AF/frameworks/native/audio_debug_manager/src/audio_debug_manager.cpp"
+    # ---- audio_policy client stub (services/audio_policy/BUILD.gn:667) ----
+    "$AF/services/audio_policy/client/stub/src/va_device_broker_wrapper_impl.cpp"
+    "$AF/services/audio_policy/client/stub/src/va_device_controller_stub_impl.cpp"   # used by the wrapper (same GN target, BUILD.gn:668)
+    "$AF/services/audio_policy/client/stub/src/va_input_stream_stub_impl.cpp"       # used by the controller stub impl (BUILD.gn:669)
+    "$AF/services/audio_policy/client/service/src/audio_record_control_manager.cpp"  # used by audio_renderer.cpp (same GN target, BUILD.gn:658)
+    # engine callback stub, used by audio_engine_client_manager.cpp (moved from audio_renderer)
+    "$GEN/audio_engine_callback_handle_stub.cpp"
+    # NOTE audio_common's audio_pitch_processor.cpp (7.0.0.39 new) enters via the
+    # common/src/*.cpp glob.  Plan A (user decision 2026-11-04): upstream code kept;
+    # it dlopens the OH musl /system/lib64/libaudio_pitch_change.z.so at runtime,
+    # which is expected to fail inside the Bionic app process -> upstream failure
+    # path, pitch change unavailable.  Known gap, to confirm on device.
+    # ---- IDL-generated (pristine/gen, see origin.txt) — policy side ----
+    "$GEN/audio_policy_proxy.cpp"
+    "$GEN/audio_policy_client_stub.cpp"
+    "$GEN/standard_audio_policy_manager_listener_stub.cpp"
+    "$GEN/standard_audio_routing_manager_listener_stub.cpp"
+    "$GEN/standard_audio_anahs_manager_listener_stub.cpp"
+    "$GEN/standard_client_tracker_stub.cpp"
+    "$GEN/standard_spatialization_state_change_listener_stub.cpp"
+    "$GEN/standard_sle_audio_operation_callback_stub.cpp"
+    "$GEN/standard_audio_zone_client_stub.cpp"
+    "$GEN/va_device_broker_stub.cpp"
+    "$GEN/va_device_controller_stub.cpp"
+    "$GEN/va_input_stream_stub.cpp"
+    "$GEN/va_stream_proxy.cpp"
+    "$GEN/audio_service_types.cpp"
+    # ---- media_monitor client (media_foundation; DFX telemetry IPC to MEDIA_MONITOR_SERVICE_ID, ported as-is) ----
+    "$MM/client/src/media_monitor_manager.cpp"
+    "$MM/common/src/event_bean.cpp"
+    "$MM/common/src/monitor_utils.cpp"
+    "$MM/common/src/string_converter.cpp"
+    "$MMGEN/media_monitor_proxy.cpp"
+    # ---- accesstoken: TokenIdKit is a pure bit test not exported by liboh_kit_accesstoken; compiled here from its pristine ----
+    "accesstoken:base/security/access_token/interfaces/innerkits/accesstoken/src/tokenid_kit.cpp"
+    # ---- third_party ----
+    "third_party/sonic/sonic.c"          # AudioSpeed (audio_speed.cpp) time-stretch
+)
+# audio_common: whole dir (services/audio_service/BUILD.gn:audio_common, 37 cpp)
+SHIM_SRC_GLOBS=(
+    "$AF/services/audio_service/common/src/*.cpp"
+    "$AF/services/audio_service/common/src/dfx/*.cpp"
+    "$AF/services/audio_service/common/src/limiter/*.cpp"
+)
+SHIM_SRC_EXCLUDE=(
+    "audio_resample.cpp"   # AudioResample (ProResampler, audio_engine plugin) has no client-side user in the ported set
+)
+
+SHIM_INC_TREES=(
+    "ability:foundation/ability/ability_base/interfaces/kits/native/want/include"   # want.h (skill.h via bundle_mgr_interface.h)
+    "ability:foundation/ability/ability_base/interfaces/kits/native/uri/include"
+    "ability:foundation/ability/ability_base/interfaces/inner_api/base/include"
+    "ability:base/notification/common_event_service/interfaces/inner_api"   # common_event_data.h (bundle_event_callback_interface.h)
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include"   # bundlemgr/ app_control/ ... (bundle_mgr_interface.h closure)
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include"   # ability_info.h & friends (bundle_mgr_interface.h closure)
+)
+SHIM_INC_DIRS=(
+    "$GEN"
+    "$MMGEN"
+    "$MM/client/include"
+    "$MM/common/include"
+    "third_party/sonic"
+    "third_party/json/include"
+    "$AF/services/audio_service/idl"
+    "$AF/interfaces/inner_api/native/audiocommon/include"
+    "$AF/interfaces/inner_api/native/audiomanager/include"
+    # 7.0.0.39: new audio_debug_manager.h dir (audio_session_client_manager.cpp)
+    "$AF/interfaces/inner_api/native/audio_debug_manager/include"
+    # audio_debug_manager's own private header dir (its GN include_dirs)
+    "$AF/frameworks/native/audio_debug_manager/include"
+    # 7.0.0.39: audio_policy_manager.h includes audio_capturer.h, which lives in
+    # the audio_renderer pristine (headers only - no link edge, no build cycle)
+    "audio_renderer:foundation/multimedia/audio_framework/interfaces/inner_api/native/audiocapturer/include"
+    # 7.0.0.39: audio_device_enhance_manager.cpp includes audio_renderer.h (interface type only)
+    "audio_renderer:foundation/multimedia/audio_framework/interfaces/inner_api/native/audiorenderer/include"
+    "$AF/frameworks/native/audioutils/include"
+    "$AF/frameworks/native/audiodefinitions/include"
+    "$AF/frameworks/native/audiodefinitions/include/common"
+    "$AF/frameworks/native/audioschedule/include"
+    "$AF/frameworks/native/audiopolicy/include"
+    "$AF/frameworks/native/hdiadapter_new/include/common"
+    "$AF/services/audio_policy/client/interface"
+    "$AF/services/audio_policy/client/service/include"
+    "$AF/services/audio_policy/client/stub/include"
+    "$AF/services/audio_policy/common/include"
+    "$AF/services/audio_policy/common/definitions/include"
+    "$AF/services/audio_policy/server/include"
+    "$AF/services/audio_policy/server/include/service"
+    "$AF/services/audio_policy/server/include/service/common"
+    "$AF/services/audio_policy/server/domain/device/include"
+    "$AF/services/audio_policy/server/domain/effect/include"
+    "$AF/services/audio_policy/server/domain/volume/include"
+    "$AF/services/audio_policy/server/infra/ipc_proxy/include"
+    "$AF/services/audio_policy/server/service/service_main/include"
+    "$AF/services/audio_service/client/include"
+    "$AF/services/audio_service/common/include"
+    "$AF/services/audio_service/common/include/limiter"
+    "$AF/services/audio_service/common/include/dfx"
+    "$AF/services/audio_service/server/include"
+    "$AF/services/audio_engine/plugin/resample/include"
+    # sibling shims
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_single/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace_meter"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
+    "eventhandler:base/notification/eventhandler/interfaces/inner_api"
+    "eventhandler:base/notification/eventhandler/frameworks/eventhandler/include"  # event_runner.h -> local_handle_adapter.h
+    "begetutil:base/startup/init/interfaces/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include/syspara"
+    "ability:gen-idl/appexecfwk_core"   # ibundle_mgr_ext.h etc. (IDL-generated, vendored in the ability module)
+    "accesstoken:base/security/access_token/interfaces/innerkits/accesstoken/include"
+    "accesstoken:base/security/access_token/interfaces/innerkits/accesstoken/src"
+    "accesstoken:base/security/access_token/interfaces/innerkits/privacy/include"   # privacy_kit.h (NotifyPrivacyStart/Stop, capture side)
+    "accesstoken:base/security/access_token/frameworks/common/include"
+    "accesstoken:base/security/access_token/frameworks/accesstoken/include"
+    "media_foundation:foundation/multimedia/media_foundation/interface/inner_api/common"   # log.h (MEDIA_LOG_*) for the media_monitor client
+)
+# Defines: union of the OH GN targets folded here (audio_policy_client: FEATURE_DTMF_TONE
+# HAS_FEATURE_INNERCAPTURER; audio_common: MULTI_ALARM_LEVEL SUPPORT_3DA; audio_utils:
+# FEATURE_HITRACE_METER AUDIO_BUILD_VARIANT_ROOT SUPPORT_OLD_ENGINE; audio_policy_manager:
+# FEATURE_AUDIO_ZONE).  AUDIO_BUILD_VARIANT_ROOT matches the rk3568 root build.
+# C++-only: OH builds audio_framework as C++20 (std::map::contains, defaulted operator==)
+SHIM_CXX_DEFINES=(-std=c++20 -include vector)   # -include vector: access_token.h (accesstoken pristine, not patchable here) uses std::vector bare
+SHIM_DEFINES=(-DOHOS_PLATFORM -DMEDIA_OHOS -DFEATURE_DTMF_TONE -DHAS_FEATURE_INNERCAPTURER -DMULTI_ALARM_LEVEL -DSUPPORT_3DA -DFEATURE_HITRACE_METER -DAUDIO_BUILD_VARIANT_ROOT -DSUPPORT_OLD_ENGINE -DFEATURE_AUDIO_ZONE)

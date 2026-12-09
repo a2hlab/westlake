@@ -1,0 +1,42 @@
+# oh-shim/bms patch 0003 - define StringParcelable in the proxy TU.
+# 7.0.0.39 BundleMgrProxy reads a vector<StringParcelable> (label list) from the
+# reply, but StringParcelable::{ReadFromParcel,Marshalling,Unmarshalling} live in
+# the server-side bundle_mgr_host.cpp, which this shim does not compile (BMS
+# server stub; large closure, no adapter use).  The three definitions are
+# copied VERBATIM from 7.0.0.39 bundle_mgr_host.cpp - real implementation, not a
+# stub; no ODR clash since bundle_mgr_host.cpp is never part of this library.
+# Applies on top of 0001 (same file).  Added 2026-11-04 against OH 7.0.0.39.
+--- a/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/src/bundlemgr/bundle_mgr_proxy.cpp
++++ b/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/src/bundlemgr/bundle_mgr_proxy.cpp
+@@ -52,6 +52,31 @@
+ 
+ namespace OHOS {
+ namespace AppExecFwk {
++// oh-shim (patch 0003): StringParcelable is defined upstream in the server-side
++// bundle_mgr_host.cpp, which this shim never compiles; this proxy unmarshals it
++// (labelListParcelable). Verbatim copy of the 7.0.0.39 definitions.
++bool StringParcelable::ReadFromParcel(Parcel &parcel)
++{
++    value = parcel.ReadString();
++    return !value.empty();
++}
++
++bool StringParcelable::Marshalling(Parcel &parcel) const
++{
++    return parcel.WriteString(value);
++}
++
++StringParcelable *StringParcelable::Unmarshalling(Parcel &parcel)
++{
++    auto *info = new (std::nothrow) StringParcelable();
++    if (info && !info->ReadFromParcel(parcel)) {
++        APP_LOGW("read from parcel failed");
++        delete info;
++        info = nullptr;
++    }
++    return info;
++}
++
+ namespace {
+ constexpr int32_t MAX_SHORTCUT_INFO_SIZE = 100;
+ constexpr size_t MAX_PARCEL_CAPACITY_OF_ASHMEM = 1024 * 1024 * 1024; // allow max 1GB resource size

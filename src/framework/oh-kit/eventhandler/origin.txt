@@ -1,0 +1,60 @@
+# origin.txt — pristine file provenance + md5 baseline for oh-shim/eventhandler
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-08-05 (tar -h).
+# Format: <md5>  <path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+a7959cede55d00fe32890859e88e8e17 *base/notification/eventhandler/frameworks/eventhandler/BUILD.gn
+ed58f05244d6146139031ed151a27c41 *base/notification/eventhandler/frameworks/eventhandler/handler_blocklist.txt
+b41fc1f575c75d6deb8515bc62fa6ab0 *base/notification/eventhandler/frameworks/eventhandler/include/async_stack_adapter.h
+ac04692f438b9f57f21bc4a89256d140 *base/notification/eventhandler/frameworks/eventhandler/include/deamon_io_waiter.h
+adcb4209d226e66830fdece4d1528165 *base/notification/eventhandler/frameworks/eventhandler/include/epoll_io_waiter.h
+2bf8b9e9147d0295b9e6113795390b13 *base/notification/eventhandler/frameworks/eventhandler/include/event_handler_utils.h
+7c9e438d8d8ab21d90aadb1e374c71d7 *base/notification/eventhandler/frameworks/eventhandler/include/event_hitrace_meter_adapter.h
+58a1193c01a9dc4a4053fc3ab2fb5c81 *base/notification/eventhandler/frameworks/eventhandler/include/event_inner_runner.h
+87ee83b3237aec06fb99d751ed8e997a *base/notification/eventhandler/frameworks/eventhandler/include/event_queue_base.h
+17849f0c8b9f21badeb9a89e598523d2 *base/notification/eventhandler/frameworks/eventhandler/include/event_queue_ffrt.h
+4b472303784a19c0fdb7409b5e36bc2a *base/notification/eventhandler/frameworks/eventhandler/include/ffrt_descriptor_listener.h
+deb35e2fcb18c6070c1d806f4e7f221d *base/notification/eventhandler/frameworks/eventhandler/include/frame_report_sched.h
+f136bca671fd47303986540b9080b564 *base/notification/eventhandler/frameworks/eventhandler/include/io_waiter.h
+b77655a2c97bc25959b6ebdb2348e652 *base/notification/eventhandler/frameworks/eventhandler/include/local_handle_adapter.h
+fb65f768575bd6243735dbfba587ccf0 *base/notification/eventhandler/frameworks/eventhandler/include/none_io_waiter.h
+056b2285b38b8b1c2dd47fe38ed4c036 *base/notification/eventhandler/frameworks/eventhandler/include/priority_inheritance_lock.h
+bb36e442c6bbf46bc8360ac7cacc2114 *base/notification/eventhandler/frameworks/eventhandler/include/std_lock.h
+35277a9e04dcffee1f43ceb082cabc4b *base/notification/eventhandler/frameworks/eventhandler/include/thread_local_data.h
+04ea0dd9f3ac52ab62ecd5db9326b4c5 *base/notification/eventhandler/frameworks/eventhandler/inner_api_sources.gni
+1d9da52e8e9e8351193c3022e5d5192b *base/notification/eventhandler/frameworks/eventhandler/src/async_stack_adapter.cpp
+2ef4e9b9c9d537ebc89a1bca77987ab8 *base/notification/eventhandler/frameworks/eventhandler/src/deamon_io_waiter.cpp
+59341a24c11ab1bd379fd9854968681e *base/notification/eventhandler/frameworks/eventhandler/src/epoll_io_waiter.cpp
+462605bde095c5f12dc01dc415e8d357 *base/notification/eventhandler/frameworks/eventhandler/src/event_handler.cpp
+0f3ffb43a8ea9fbee39beb693711911c *base/notification/eventhandler/frameworks/eventhandler/src/event_queue.cpp
+43302839fcc60b63e1a6246312a28138 *base/notification/eventhandler/frameworks/eventhandler/src/event_queue_base.cpp
+609e39bb93372cf252f282f2a61be477 *base/notification/eventhandler/frameworks/eventhandler/src/event_queue_ffrt.cpp
+b581af29f4029d57ac8a1b87c2f3807a *base/notification/eventhandler/frameworks/eventhandler/src/event_runner.cpp
+58df37d02f469536155786005b96ce1b *base/notification/eventhandler/frameworks/eventhandler/src/ffrt_descriptor_listener.cpp
+958297a0093a863538a85ab7a9adb057 *base/notification/eventhandler/frameworks/eventhandler/src/file_descriptor_listener.cpp
+9ffad8d4a73d2f275ce38c29a713e1c1 *base/notification/eventhandler/frameworks/eventhandler/src/frame_report_sched.cpp
+91c69c5c89562fb7cbcf3e439aeb71f7 *base/notification/eventhandler/frameworks/eventhandler/src/inner_event.cpp
+398b249af5874305ea9f24d4eb6d273c *base/notification/eventhandler/frameworks/eventhandler/src/local_handle_adapter.cpp
+c492545f498c869cb4c89da93d51dcf0 *base/notification/eventhandler/frameworks/eventhandler/src/native_implement_eventhandler.cpp
+cc64b00f683f0a0a69d3b54193529122 *base/notification/eventhandler/frameworks/eventhandler/src/none_io_waiter.cpp
+b2f607f99c62e102f9269591bdb97a62 *base/notification/eventhandler/frameworks/eventhandler/test/BUILD.gn
+dca3929a7c3211f810c4fb096b1aa72f *base/notification/eventhandler/frameworks/eventhandler/test/unittest/lib_event_epoll_io_waiter_test.cpp
+2309b5ded963f67004a6f609b41d5021 *base/notification/eventhandler/frameworks/eventhandler/test/unittest/lib_event_handler_checker_test.cpp
+0d3c1b65a2c0204147e7ab3c86553c72 *base/notification/eventhandler/frameworks/eventhandler/test/unittest/lib_event_handler_event_queue_test.cpp
+5bb6b8da7511b4970b2cf10400b60ed9 *base/notification/eventhandler/frameworks/eventhandler/test/unittest/lib_event_handler_event_runner_test.cpp
+3ef376e21bb6a2b05234abe19e4dc4e6 *base/notification/eventhandler/frameworks/eventhandler/test/unittest/lib_event_handler_event_test.cpp
+daed223d4cf32d4b0c1cd76461903bde *base/notification/eventhandler/frameworks/eventhandler/test/unittest/lib_event_handler_inner_event_test.cpp
+7fc84dd14af21b8360963380a3bb6eba *base/notification/eventhandler/frameworks/eventhandler/test/unittest/lib_event_handler_test.cpp
+3d5ce6caf5ee5d21982b91af0807c67a *base/notification/eventhandler/frameworks/eventhandler/test/unittest/lib_event_handler_trace_test.cpp
+b18c2e5608160897b40df85c74d31514 *base/notification/eventhandler/frameworks/eventhandler/test/unittest/lib_frame_report_sched_test.cpp
+5c2485846ef71642b2c1887f5e1b9e60 *base/notification/eventhandler/interfaces/inner_api/dumper.h
+52e37ad9ba2666c6ab470ed05248f1dd *base/notification/eventhandler/interfaces/inner_api/event_handler.h
+26cec97f48e246cfe068228327cd029b *base/notification/eventhandler/interfaces/inner_api/event_handler_errors.h
+a80599dbaf327f51f41e0badcbe66f7d *base/notification/eventhandler/interfaces/inner_api/event_inner_logger.h
+bde692901aa04f5d7fcf8f70595c02e5 *base/notification/eventhandler/interfaces/inner_api/event_logger.h
+0bb7d2587fe39a074fcac37cdbaf8ec0 *base/notification/eventhandler/interfaces/inner_api/event_queue.h
+21239c950f7384a950233133b6c87329 *base/notification/eventhandler/interfaces/inner_api/event_runner.h
+2eaa62bb6e674fcdb939793d6ee56a3c *base/notification/eventhandler/interfaces/inner_api/file_descriptor_listener.h
+b5cdea6cbe3311edea8339422b7bc1b2 *base/notification/eventhandler/interfaces/inner_api/inner_event.h
+640a461e1284659ececb0557f63fde9e *base/notification/eventhandler/interfaces/inner_api/lock_base.h
+791b6cc80089cee7d181e378b2363e9e *base/notification/eventhandler/interfaces/inner_api/native_implement_eventhandler.h

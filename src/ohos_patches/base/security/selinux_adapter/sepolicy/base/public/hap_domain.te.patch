@@ -1,0 +1,70 @@
+--- a/base/security/selinux_adapter/sepolicy/base/public/hap_domain.te
++++ b/base/security/selinux_adapter/sepolicy/base/public/hap_domain.te
+@@ -265,3 +265,67 @@
+ 
+ neverallow hiview normal_hap_data_file_attr:file read;
+ neverallow hiview system_basic_hap_data_file_attr:file read;
++
++# ============================================================================
++# adapter project (direction 2 / Bionic): stat() on /data/app
++# ============================================================================
++# Measured on device 2026-08-24 (Enforcing, permissive=0):
++#
++#   avc: denied { getattr } for pid=6264 comm="ThreadPoolForeg"
++#        path="/data/app" dev="mmcblk0p15" ino=76
++#        scontext=u:r:normal_hap:s0 tcontext=u:object_r:data_app_file:s0
++#        tclass=dir permissive=0
++#
++# Why an app reaches /data/app at all
++# -----------------------------------
++# An OH-native application never names this path: appspawn builds a per-app
++# sandbox and the bundle's data appears inside it as /data/storage/el2/base
++# (verified by comparing /proc/<pid>/mounts of com.ohos.launcher, which has the
++# whole /data/storage/* set, against an adapter-spawned Android process, which
++# has none of it).  Android processes spawned by zygote-x get no such sandbox,
++# so their ApplicationInfo.dataDir is the real path
++# /data/app/el2/100/base/<bundle> and every absolute path they build walks
++# through /data/app.
++#
++# Why `search` alone is not enough
++# --------------------------------
++# Line 68 above already grants `data_app_file:dir search`, which is what path
++# TRAVERSAL needs, and traversal is all an OH process would ever do here.  But
++# recursive directory creation does more than traverse: chromium's
++# base::CreateDirectory (and leveldb's, reached through the same helper) walks
++# the path from the root down and stat()s each component before deciding
++# whether to mkdir it.  stat() is `getattr`, not `search`, so the walk fails at
++# /data/app and the whole call returns false -- for EVERY not-yet-existing
++# directory under the app's own data dir, even though the app has full rights
++# on data_app_el2_file (lines 62-63) where the directory would actually be
++# created.  Observed consequences, all from one run:
++#   simple_backend_impl.cc(79)  Failed to create directory: .../Code Cache/js
++#   simple_backend_impl.cc(738) Simple Cache Backend: wrong file structure
++#   disk_cache.cc(205)          Unable to create cache
++#   simple_index_file.cc(302)   Could not create a directory to hold the index
++#   leveldb_database.cc(123)    Unable to open .../shared_proto_db
++# Directories that already exist are unaffected, because CreateDirectory
++# short-circuits on them -- which is why creating the three missing Code Cache
++# subdirectories by hand made exactly those three messages disappear while all
++# the others stayed.  A single `setenforce 0` run silenced the whole list,
++# confirming SELinux as the only cause.
++#
++# Why this is the right grant
++# ---------------------------
++# getattr on a directory reveals its mode, owner and timestamps and nothing
++# about its contents; `search` (already granted) is the stronger of the two for
++# reaching children.  No neverallow covers it: the two hap_domain neverallows
++# on this type constrain { create write setattr relabelfrom relabelto append
++# unlink link rename } (lines 173 and 249) and the chipset_domain neverallows
++# (chipset_domain.te:36-42) constrain a different attribute.  The alternative --
++# giving adapter-spawned processes a real OH sandbox so /data/app never appears
++# in their paths -- is the structurally correct fix but requires zygote-x to
++# reproduce appspawn's sandbox construction; it is tracked separately.
++allow hap_domain data_app_file:dir { getattr };
++
++# NOTE (2026-09-08): an `allow normal_hap self:process ptrace` rule used to live
++# here, for a design where crash_dump32 stayed in the app's own domain and
++# ptraced its parent.  It is gone because that design is gone: crash_dump32 is
++# labelled processdump_exec, so exec'ing it auto-transitions into the
++# processdump domain (OH faultloggerd type.te), and stock OH policy already lets
++# processdump ptrace every domain but itself and kernel.  Do not re-add it.

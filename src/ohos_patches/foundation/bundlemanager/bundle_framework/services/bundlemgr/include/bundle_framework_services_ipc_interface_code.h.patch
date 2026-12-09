@@ -1,0 +1,10 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_framework_services_ipc_interface_code.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_framework_services_ipc_interface_code.h
+@@ -108,6 +108,7 @@
+     CHECK_HSP_PLUGIN_CERT_VALIDITY = 80,
+     DELETE_OLD_CACHE_FILES = 82,
+     GET_CACHE_DISK_USAGE_FROM_PATH = 83,
++    ADAPTER_OPEN_GALLERY_INSTALL_FILE = 9001,
+ };
+ 
+ } // namespace AppExecFwk

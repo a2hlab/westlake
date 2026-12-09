@@ -1,0 +1,28 @@
+--- a/foundation/multimedia/media_foundation/services/media_monitor/client/src/media_monitor_manager.cpp
++++ b/foundation/multimedia/media_foundation/services/media_monitor/client/src/media_monitor_manager.cpp
+@@ -100,10 +100,7 @@
+     hiviewUeEnable_.store(OHOS::system::GetBoolParameter("persist.hiviewdfx.hiview.ue.enable", false),
+         std::memory_order_release);
+ 
+-    // Register parameter change callback
+-    int32_t ret = WatchParameter("persist.hiviewdfx.hiview.ue.enable",
+-        HiviewUeEnableChangeCallback, this);
+-    FALSE_RETURN_MSG(ret == SUCCESS, "WatchHiviewUeEnableParameter failed!");
++    // oh-kit(audio_policy): no WatchParameter in the App-side begetutil port; the value read above stands
+     MEDIA_LOG_I("WatchHiviewUeEnableParameter success, current value: %{public}d",
+         hiviewUeEnable_.load(std::memory_order_relaxed));
+ }
+--- a/foundation/multimedia/audio_framework/services/audio_service/common/src/dfx/dfx_msg_manager.cpp
++++ b/foundation/multimedia/audio_framework/services/audio_service/common/src/dfx/dfx_msg_manager.cpp
+@@ -753,10 +753,7 @@
+     hiviewUeEnable_.store(OHOS::system::GetBoolParameter("persist.hiviewdfx.hiview.ue.enable", false),
+         std::memory_order_release);
+ 
+-    // Register parameter change callback
+-    int32_t ret = WatchParameter("persist.hiviewdfx.hiview.ue.enable",
+-        HiviewUeEnableChangeCallback, this);
+-    CHECK_AND_RETURN_LOG(ret == SUCCESS, "WatchHiviewUeEnableParameter failed!");
++    // oh-kit(audio_policy): no WatchParameter in the App-side begetutil port; the value read above stands
+     AUDIO_INFO_LOG("WatchHiviewUeEnableParameter success, current value: %{public}d",
+         hiviewUeEnable_.load(std::memory_order_relaxed));
+ }

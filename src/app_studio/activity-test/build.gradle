@@ -1,0 +1,50 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Task and Activity semantics test APK (doc/verify/test_apk_design_v3.html
+// chapter 5).  Pure vanilla Android: platform SDK + the in-repo testlib only.
+android {
+    compileSdk 31
+
+    defaultConfig {
+        applicationId "com.example.activitytest"
+        minSdk 21
+        targetSdk 31
+        versionCode 1
+        versionName "1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+    // Package visibility variants (test_apk_design_v3 chapter 5, A-S cases).
+    // noquery: no QUERY_ALL_PACKAGES, the app cannot resolve another app's
+    // Activity before starting it.  allpkgs: declares QUERY_ALL_PACKAGES
+    // (src/allpkgs/AndroidManifest.xml); own applicationId so both variants
+    // can be installed side by side.
+    flavorDimensions "visibility"
+    productFlavors {
+        noquery {
+            dimension "visibility"
+        }
+        allpkgs {
+            dimension "visibility"
+            applicationIdSuffix ".allpkgs"
+        }
+    }
+    // testlib is a shared source directory (no library module: keeps the
+    // build to the application toolchain, which works offline).
+    sourceSets {
+        main.java.srcDirs += ['../testlib/src/main/java']
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+}

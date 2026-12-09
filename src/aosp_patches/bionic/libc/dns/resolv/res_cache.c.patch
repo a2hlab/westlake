@@ -1,0 +1,54 @@
+--- a/bionic/libc/dns/resolv/res_cache.c
++++ b/bionic/libc/dns/resolv/res_cache.c
+@@ -1332,39 +1332,18 @@
+ static int
+ _cache_check_pending_request_locked( struct resolv_cache** cache, Entry* key, unsigned netid )
+ {
+-    struct pending_req_info *ri, *prev;
+-    int exist = 0;
+-
+-    if (*cache && key) {
+-        ri = (*cache)->pending_requests.next;
+-        prev = &(*cache)->pending_requests;
+-        while (ri) {
+-            if (ri->hash == key->hash) {
+-                exist = 1;
+-                break;
+-            }
+-            prev = ri;
+-            ri = ri->next;
+-        }
+-
+-        if (!exist) {
+-            ri = calloc(1, sizeof(struct pending_req_info));
+-            if (ri) {
+-                ri->hash = key->hash;
+-                pthread_cond_init(&ri->cond, NULL);
+-                prev->next = ri;
+-            }
+-        } else {
+-            struct timespec ts = {0,0};
+-            XLOG("Waiting for previous request");
+-            ts.tv_sec = _time_now() + PENDING_REQUEST_TIMEOUT;
+-            pthread_cond_timedwait(&ri->cond, &_res_cache_list_lock, &ts);
+-            /* Must update *cache as it could have been deleted. */
+-            *cache = _find_named_cache_locked(netid);
+-        }
+-    }
+-
+-    return exist;
++    /* RC-55: Disable unsafe per-request PendingReqInfo condvar coalescing.
++     * _cache_notify_waiting_tid_locked() and _cache_flush_pending_requests_locked()
++     * call pthread_cond_destroy(&ri->cond) + free(ri) immediately after
++     * pthread_cond_broadcast(), while waking waiters inside pthread_cond_timedwait()
++     * still decrement cond.waiters (offset +8 of the freed 64-byte chunk) before
++     * re-acquiring _res_cache_list_lock, corrupting recycled Scudo 64-byte chunks
++     * (ICU UVector::elements, BoringSSL bio_bio_st, etc.) by -1/-2.
++     * Returning 0 preserves the full 640-entry LRU DNS cache with zero UAF. */
++    (void)cache;
++    (void)key;
++    (void)netid;
++    return 0;
+ }
+ 
+ /* notify any waiting thread that waiting on a request

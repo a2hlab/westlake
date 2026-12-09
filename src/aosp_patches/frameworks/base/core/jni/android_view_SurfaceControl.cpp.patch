@@ -1,0 +1,809 @@
+--- a/frameworks/base/core/jni/android_view_SurfaceControl.cpp
++++ b/frameworks/base/core/jni/android_view_SurfaceControl.cpp
+@@ -74,6 +74,48 @@
+ 
+ // ----------------------------------------------------------------------------
+ 
++
++// ---- oh-adapter safety net --------------------------------------------------
++//
++// This process has no SurfaceFlinger.  SurfaceControl and Transaction handles
++// arriving from Java are adapter-owned objects, and every native below that
++// takes one reinterpret_casts it to android::SurfaceControl / Transaction and
++// dereferences it -- a SIGSEGV or SIGBUS inside libgui/libutils with no adapter
++// log to explain it (observed on nativeGetHandle, nativeSetTransformHint and
++// nativeSetExtendedRangeBrightness, all on the cold-start path).
++//
++// Direction 1 avoided this by replacing this whole translation unit, so its own
++// (mostly empty) bodies ran and nothing was ever cast.  That gave safety at the
++// cost of silently discarding state, which the No-Stub rule forbids.  The net
++// below keeps the coverage and drops the silence: an adapter-owned handle makes
++// the native return early *and say so by name*, so an unimplemented call shows
++// up as a named gap in the log instead of a crash or a lie.
++//
++// Natives the adapter genuinely implements are re-registered afterwards and
++// never reach these bodies at all.
++#include <dlfcn.h>
++namespace {
++typedef int (*OhIsOursFn)(long long);
++
++void* ohNetHandle() {
++    static void* h = dlopen("liboh_adapter_bridge.so", RTLD_NOW | RTLD_NOLOAD);
++    return h;
++}
++bool ohScIsOurs(jlong handle) {
++    static OhIsOursFn fn = ohNetHandle()
++            ? reinterpret_cast<OhIsOursFn>(dlsym(ohNetHandle(), "oh_sc_is_ours")) : nullptr;
++    return fn != nullptr && fn(static_cast<long long>(handle)) != 0;
++}
++bool ohTxIsOurs(jlong handle) {
++    static OhIsOursFn fn = ohNetHandle()
++            ? reinterpret_cast<OhIsOursFn>(dlsym(ohNetHandle(), "oh_tx_is_ours")) : nullptr;
++    return fn != nullptr && fn(static_cast<long long>(handle)) != 0;
++}
++void ohNetLog(const char* fn) {
++    ALOGE("oh-adapter: %s not bridged - called with an adapter-owned handle", fn);
++}
++}  // namespace
++
+ namespace android {
+ 
+ using gui::FocusRequest;
+@@ -568,6 +610,7 @@
+ }
+ 
+ static void nativeDisconnect(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    if (ohScIsOurs(nativeObject)) { ohNetLog("nativeDisconnect"); return; }
+     SurfaceControl* const ctrl = reinterpret_cast<SurfaceControl *>(nativeObject);
+     if (ctrl != NULL) {
+         ctrl->disconnect();
+@@ -576,6 +619,7 @@
+ 
+ static void nativeSetDefaultBufferSize(JNIEnv* env, jclass clazz, jlong nativeObject,
+                                        jint width, jint height) {
++    if (ohScIsOurs(nativeObject)) { ohNetLog("nativeSetDefaultBufferSize"); return; }
+     SurfaceControl* const ctrl = reinterpret_cast<SurfaceControl *>(nativeObject);
+     if (ctrl != NULL) {
+         ctrl->updateDefaultBufferSize(width, height);
+@@ -584,12 +628,14 @@
+ 
+ static void nativeApplyTransaction(JNIEnv* env, jclass clazz, jlong transactionObj, jboolean sync,
+                                    jboolean oneWay) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeApplyTransaction"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     transaction->apply(sync, oneWay);
+ }
+ 
+ static void nativeMergeTransaction(JNIEnv* env, jclass clazz,
+         jlong transactionObj, jlong otherTransactionObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeMergeTransaction"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto otherTransaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(
+             otherTransactionObj);
+@@ -597,12 +643,14 @@
+ }
+ 
+ static void nativeSetAnimationTransaction(JNIEnv* env, jclass clazz, jlong transactionObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetAnimationTransaction"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     transaction->setAnimationTransaction();
+ }
+ 
+ static void nativeSetEarlyWakeupStart(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                       jobject infoObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetEarlyWakeupStart"); return; }
+     Parcel* infoParcel = parcelForJavaObject(env, infoObj);
+     if (infoParcel == NULL) {
+         doThrowNPE(env);
+@@ -621,6 +669,7 @@
+ 
+ static void nativeSetEarlyWakeupEnd(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                     jobject infoObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetEarlyWakeupEnd"); return; }
+     Parcel* infoParcel = parcelForJavaObject(env, infoObj);
+     if (infoParcel == NULL) {
+         doThrowNPE(env);
+@@ -638,12 +687,14 @@
+ }
+ 
+ static jlong nativeGetTransactionId(JNIEnv* env, jclass clazz, jlong transactionObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeGetTransactionId"); return 0; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     return transaction->getId();
+ }
+ 
+ static void nativeSetLayer(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jint zorder) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetLayer"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -653,6 +704,7 @@
+ static void nativeSetRelativeLayer(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject,
+         jlong relativeToObject, jint zorder) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetRelativeLayer"); return; }
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     auto relative = SpFromRawPtr<SurfaceControl>(relativeToObject);
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+@@ -661,6 +713,7 @@
+ 
+ static void nativeSetPosition(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jfloat x, jfloat y) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetPosition"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -669,6 +722,7 @@
+ 
+ static void nativeSetScale(JNIEnv* env, jclass clazz, jlong transactionObj, jlong nativeObject,
+                            jfloat xScale, jfloat yScale) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetScale"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -677,6 +731,7 @@
+ 
+ static void nativeSetGeometry(JNIEnv* env, jclass clazz, jlong transactionObj, jlong nativeObject,
+         jobject sourceObj, jobject dstObj, jlong orientation) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetGeometry"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+ 
+@@ -748,6 +803,7 @@
+ 
+ static void nativeSetBuffer(JNIEnv* env, jclass clazz, jlong transactionObj, jlong nativeObject,
+                             jobject bufferObject, jlong fencePtr, jobject releaseCallback) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetBuffer"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     sp<GraphicBuffer> graphicBuffer;
+@@ -764,6 +820,7 @@
+ }
+ 
+ static void nativeUnsetBuffer(JNIEnv* env, jclass clazz, jlong transactionObj, jlong nativeObject) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeUnsetBuffer"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     transaction->unsetBuffer(ctrl);
+@@ -771,6 +828,7 @@
+ 
+ static void nativeSetBufferTransform(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                      jlong nativeObject, jint transform) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetBufferTransform"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     transaction->setTransform(ctrl, transform);
+@@ -781,6 +839,7 @@
+ 
+ static void nativeSetDataSpace(JNIEnv* env, jclass clazz, jlong transactionObj, jlong nativeObject,
+                                jint dataSpace) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDataSpace"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     ui::Dataspace dataspace = static_cast<ui::Dataspace>(dataSpace);
+@@ -790,6 +849,7 @@
+ static void nativeSetExtendedRangeBrightness(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                              jlong nativeObject, float currentBufferRatio,
+                                              float desiredRatio) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetExtendedRangeBrightness"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     transaction->setExtendedRangeBrightness(ctrl, currentBufferRatio, desiredRatio);
+@@ -797,6 +857,7 @@
+ 
+ static void nativeSetDesiredHdrHeadroom(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                         jlong nativeObject, float desiredRatio) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDesiredHdrHeadroom"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     transaction->setDesiredHdrHeadroom(ctrl, desiredRatio);
+@@ -804,6 +865,7 @@
+ 
+ static void nativeSetDesiredMaxHdrHeadroom(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                            jlong nativeObject, float maxDesiredHdrSdrRatio) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDesiredMaxHdrHeadroom"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     transaction->setDesiredMaxHdrHeadroom(ctrl, maxDesiredHdrSdrRatio);
+@@ -813,6 +875,7 @@
+                           jfloatArray jbufferArray, jintArray joffsetArray,
+                           jintArray jdimensionArray, jintArray jsizeArray,
+                           jintArray jsamplingKeyArray) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetLuts"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+ 
+@@ -880,6 +943,7 @@
+ 
+ static void nativeSetPictureProfileId(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                       jlong surfaceControlObj, jlong pictureProfileId) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetPictureProfileId"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto surfaceControl = SpFromRawPtr<SurfaceControl>(surfaceControlObj);
+     PictureProfileHandle handle(pictureProfileId);
+@@ -888,6 +952,7 @@
+ 
+ static void nativeSetContentPriority(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                      jlong surfaceControlObj, jint priority) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetContentPriority"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto surfaceControl = SpFromRawPtr<SurfaceControl>(surfaceControlObj);
+     transaction->setContentPriority(surfaceControl, priority);
+@@ -895,6 +960,7 @@
+ 
+ static void nativeSetSystemContentPriority(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                            jlong surfaceControlObj, jint priority) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetSystemContentPriority"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto surfaceControl = SpFromRawPtr<SurfaceControl>(surfaceControlObj);
+     transaction->setSystemContentPriority(surfaceControl, priority);
+@@ -902,6 +968,7 @@
+ 
+ static void nativeSetCompositionFilterFlag(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                            jlong surfaceControlObj, jint compositionFilterFlag) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetCompositionFilterFlag"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto surfaceControl = SpFromRawPtr<SurfaceControl>(surfaceControlObj);
+     transaction->setCompositionFilterFlag(surfaceControl,
+@@ -910,6 +977,7 @@
+ 
+ static void nativeSetCachingHint(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                  jlong nativeObject, jint cachingHint) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetCachingHint"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     transaction->setCachingHint(ctrl, static_cast<gui::CachingHint>(cachingHint));
+@@ -917,6 +985,7 @@
+ 
+ static void nativeSetBlurRegions(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                  jlong nativeObject, jobjectArray regions, jint regionsLength) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetBlurRegions"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+ 
+@@ -966,6 +1035,7 @@
+                                    jfloat maxStretchAmountX, jfloat maxStretchAmountY,
+                                    jfloat childRelativeLeft, jfloat childRelativeTop,
+                                    jfloat childRelativeRight, jfloat childRelativeBottom) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetStretchEffect"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     auto stretch = StretchEffect{
+@@ -984,6 +1054,7 @@
+ static void nativeSetEdgeExtensionEffect(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                          jlong nativeObj, jboolean leftEdge, jboolean rightEdge,
+                                          jboolean topEdge, jboolean bottomEdge) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetEdgeExtensionEffect"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObj);
+ 
+@@ -997,6 +1068,7 @@
+ 
+ static void nativeSetFlags(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jint flags, jint mask) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetFlags"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1005,6 +1077,7 @@
+ 
+ static void nativeSetFrameRateSelectionPriority(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jint priority) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetFrameRateSelectionPriority"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1013,6 +1086,7 @@
+ 
+ static void nativeSetTransparentRegionHint(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jobject regionObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetTransparentRegionHint"); return; }
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     graphics::RegionIterator iterator(env, regionObj);
+     if (!iterator.isValid()) {
+@@ -1038,6 +1112,7 @@
+ 
+ static void nativeSetDamageRegion(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                   jlong nativeObject, jobject regionObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDamageRegion"); return; }
+     auto surfaceControl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+@@ -1069,6 +1144,7 @@
+ 
+ static void nativeSetDimmingEnabled(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                     jlong nativeObject, jboolean dimmingEnabled) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDimmingEnabled"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1077,6 +1153,7 @@
+ 
+ static void nativeSetAlpha(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jfloat alpha) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetAlpha"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1085,6 +1162,7 @@
+ 
+ static void nativeSetInputWindowInfo(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jobject inputWindow) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetInputWindowInfo"); return; }
+     if (!inputWindow) {
+         jniThrowNullPointerException(env, "InputWindowHandle is null");
+         return;
+@@ -1099,6 +1177,7 @@
+ 
+ static void nativeAddTransactionBarrier(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                         jobject barrierObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeAddTransactionBarrier"); return; }
+     Parcel* barrierParcel = parcelForJavaObject(env, barrierObj);
+     if (barrierParcel == NULL) {
+         doThrowNPE(env);
+@@ -1119,6 +1198,7 @@
+ 
+ static void nativeAddWindowInfosReportedListener(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                                  jobject runnable) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeAddWindowInfosReportedListener"); return; }
+     auto listener = sp<WindowInfosReportedListenerWrapper>::make(env, runnable);
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     transaction->addWindowInfosReportedListener(listener);
+@@ -1126,6 +1206,7 @@
+ 
+ static void nativeSetMetadata(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jint id, jobject parcelObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetMetadata"); return; }
+     Parcel* parcel = parcelForJavaObject(env, parcelObj);
+     if (!parcel) {
+         jniThrowNullPointerException(env, "attribute data");
+@@ -1145,6 +1226,7 @@
+ 
+ static void nativeSetColor(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jfloatArray fColor) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetColor"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+ 
+@@ -1157,6 +1239,7 @@
+ static void nativeSetMatrix(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject,
+         jfloat dsdx, jfloat dtdx, jfloat dtdy, jfloat dsdy) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetMatrix"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1165,6 +1248,7 @@
+ 
+ static void nativeSetColorTransform(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jfloatArray fMatrix, jfloatArray fTranslation) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetColorTransform"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto surfaceControl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     float* floatMatrix = env->GetFloatArrayElements(fMatrix, 0);
+@@ -1180,6 +1264,7 @@
+ 
+ static void nativeSetColorSpaceAgnostic(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jboolean agnostic) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetColorSpaceAgnostic"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto surfaceControl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     transaction->setColorSpaceAgnostic(surfaceControl, agnostic);
+@@ -1188,6 +1273,7 @@
+ static void nativeSetWindowCrop(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject,
+         jint l, jint t, jint r, jint b) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetWindowCrop"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1197,6 +1283,7 @@
+ 
+ static void nativeSetCrop(JNIEnv* env, jclass clazz, jlong transactionObj, jlong nativeObject,
+                           jfloat l, jfloat t, jfloat r, jfloat b) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetCrop"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1206,6 +1293,7 @@
+ 
+ static void nativeSetCornerRadius(JNIEnv* env, jclass clazz, jlong transactionObj,
+          jlong nativeObject, jfloat cornerRadius) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetCornerRadius"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1214,6 +1302,7 @@
+ 
+ static void nativeSetCornerRadius(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                   jlong nativeObject, jfloat tl, jfloat tr, jfloat bl, jfloat br) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetCornerRadius"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1224,6 +1313,7 @@
+                                              jlong nativeObject, jfloat tl, jfloat tr, jfloat bl,
+                                              jfloat br, jfloat cropTop, jfloat cropLeft,
+                                              jfloat cropRight, jfloat cropBottom) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetClientDrawnCornerRadius"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1233,6 +1323,7 @@
+ 
+ static void nativeSetBackgroundBlurRadius(JNIEnv* env, jclass clazz, jlong transactionObj,
+          jlong nativeObject, jint blurRadius) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetBackgroundBlurRadius"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1241,6 +1332,7 @@
+ 
+ static void nativeSetBackgroundBlurScale(JNIEnv* env, jclass clazz, jlong transactionObj,
+          jlong nativeObject, jfloat blurScale) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetBackgroundBlurScale"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1249,6 +1341,7 @@
+ 
+ static void nativeSetLayerStack(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject, jint layerStack) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetLayerStack"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1257,6 +1350,7 @@
+ 
+ static void nativeSetShadowRadius(JNIEnv* env, jclass clazz, jlong transactionObj,
+          jlong nativeObject, jfloat shadowRadius) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetShadowRadius"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     const auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1265,6 +1359,7 @@
+ 
+ static void nativeToggleRoundedCornerOpt(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                          jlong nativeObject, jboolean enable) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeToggleRoundedCornerOpt"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     const auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1273,6 +1368,7 @@
+ 
+ static void nativeSetBoxShadowSettings(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                        jlong nativeObject, jobject settingsObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetBoxShadowSettings"); return; }
+     Parcel* settingsParcel = parcelForJavaObject(env, settingsObj);
+     if (settingsParcel == NULL) {
+         doThrowNPE(env);
+@@ -1294,6 +1390,7 @@
+ 
+ static void nativeSetBorderSettings(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                     jlong nativeObject, jobject settingsObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetBorderSettings"); return; }
+     Parcel* settingsParcel = parcelForJavaObject(env, settingsObj);
+     if (settingsParcel == NULL) {
+         doThrowNPE(env);
+@@ -1314,6 +1411,7 @@
+ 
+ static void nativeSetTrustedOverlay(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                     jlong nativeObject, jint trustedOverlay) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetTrustedOverlay"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1322,6 +1420,7 @@
+ 
+ static void nativeSetFrameRate(JNIEnv* env, jclass clazz, jlong transactionObj, jlong nativeObject,
+                                jfloat frameRate, jint compatibility, jint changeFrameRateStrategy) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetFrameRate"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     const auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1334,6 +1433,7 @@
+ 
+ static void nativeSetDefaultFrameRateCompatibility(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                                    jlong nativeObject, jint compatibility) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDefaultFrameRateCompatibility"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     const auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1344,6 +1444,7 @@
+ static void nativeSetFrameRateCategory(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                        jlong nativeObject, jint category,
+                                        jboolean smoothSwitchOnly) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetFrameRateCategory"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     const auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     transaction->setFrameRateCategory(ctrl, static_cast<int8_t>(category), smoothSwitchOnly);
+@@ -1351,6 +1452,7 @@
+ 
+ static void nativeSetFrameRateSelectionStrategy(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                                 jlong nativeObject, jint strategy) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetFrameRateSelectionStrategy"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     const auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     transaction->setFrameRateSelectionStrategy(ctrl, static_cast<int8_t>(strategy));
+@@ -1358,6 +1460,7 @@
+ 
+ static void nativeSetFixedTransformHint(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                         jlong nativeObject, jint transformHint) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetFixedTransformHint"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+@@ -1366,23 +1469,27 @@
+ 
+ static void nativeSetDropInputMode(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                    jlong nativeObject, jint mode) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDropInputMode"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     transaction->setDropInputMode(ctrl, static_cast<gui::DropInputMode>(mode));
+ }
+ 
+ static void nativeSurfaceFlushJankData(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    if (ohScIsOurs(nativeObject)) { ohNetLog("nativeSurfaceFlushJankData"); return; }
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     SurfaceComposerClient::Transaction::sendSurfaceFlushJankDataTransaction(ctrl);
+ }
+ 
+ static void nativeSanitize(JNIEnv* env, jclass clazz, jlong transactionObj, jint pid, jint uid) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSanitize"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     transaction->sanitize(pid, uid);
+ }
+ 
+ static void nativeSetDestinationFrame(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                       jlong nativeObject, jint l, jint t, jint r, jint b) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDestinationFrame"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     Rect crop(l, t, r, b);
+@@ -1460,6 +1567,7 @@
+ static void nativeSetDisplaySurface(JNIEnv* env, jclass clazz,
+         jlong transactionObj,
+         jobject tokenObj, jlong nativeSurfaceObject) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDisplaySurface"); return; }
+     sp<IBinder> token(ibinderForJavaObject(env, tokenObj));
+     if (token == NULL) return;
+     sp<IGraphicBufferProducer> bufferProducer;
+@@ -1484,6 +1592,7 @@
+ static void nativeSetDisplayLayerStack(JNIEnv* env, jclass clazz,
+         jlong transactionObj,
+         jobject tokenObj, jint layerStack) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDisplayLayerStack"); return; }
+ 
+     sp<IBinder> token(ibinderForJavaObject(env, tokenObj));
+     if (token == NULL) return;
+@@ -1496,6 +1605,7 @@
+ 
+ static void nativeSetDisplayFlags(JNIEnv* env, jclass clazz, jlong transactionObj, jobject tokenObj,
+                                   jint flags) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDisplayFlags"); return; }
+     sp<IBinder> token(ibinderForJavaObject(env, tokenObj));
+     if (token == NULL) return;
+ 
+@@ -1510,6 +1620,7 @@
+         jobject tokenObj, jint orientation,
+         jint layerStackRect_left, jint layerStackRect_top, jint layerStackRect_right, jint layerStackRect_bottom,
+         jint displayRect_left, jint displayRect_top, jint displayRect_right, jint displayRect_bottom) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDisplayProjection"); return; }
+     sp<IBinder> token(ibinderForJavaObject(env, tokenObj));
+     if (token == NULL) return;
+     Rect layerStackRect(layerStackRect_left, layerStackRect_top, layerStackRect_right, layerStackRect_bottom);
+@@ -1525,6 +1636,7 @@
+ static void nativeSetDisplaySize(JNIEnv* env, jclass clazz,
+         jlong transactionObj,
+         jobject tokenObj, jint width, jint height) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDisplaySize"); return; }
+     sp<IBinder> token(ibinderForJavaObject(env, tokenObj));
+     if (token == NULL) return;
+ 
+@@ -1594,6 +1706,7 @@
+ }
+ 
+ static jobject nativeGetStaticDisplayInfo(JNIEnv* env, jclass clazz, jlong id) {
++    if (ohScIsOurs(id)) { ohNetLog("nativeGetStaticDisplayInfo"); return nullptr; }
+     ui::StaticDisplayInfo info;
+     if (SurfaceComposerClient::getStaticDisplayInfo(id, &info) != NO_ERROR) {
+         return nullptr;
+@@ -1667,6 +1780,7 @@
+ }
+ 
+ static jobject nativeGetDynamicDisplayInfo(JNIEnv* env, jclass clazz, jlong displayId) {
++    if (ohScIsOurs(displayId)) { ohNetLog("nativeGetDynamicDisplayInfo"); return nullptr; }
+     ui::DynamicDisplayInfo info;
+     if (SurfaceComposerClient::getDynamicDisplayInfoFromId(displayId, &info) != NO_ERROR) {
+         return nullptr;
+@@ -1986,6 +2100,7 @@
+ }
+ 
+ static jboolean nativeClearContentFrameStats(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    if (ohScIsOurs(nativeObject)) { ohNetLog("nativeClearContentFrameStats"); return JNI_FALSE; }
+     SurfaceControl* const ctrl = reinterpret_cast<SurfaceControl *>(nativeObject);
+     status_t err = ctrl->clearLayerFrameStats();
+ 
+@@ -2003,6 +2118,7 @@
+ 
+ static jboolean nativeGetContentFrameStats(JNIEnv* env, jclass clazz, jlong nativeObject,
+     jobject outStats) {
++    if (ohScIsOurs(nativeObject)) { ohNetLog("nativeGetContentFrameStats"); return JNI_FALSE; }
+     FrameStats stats;
+ 
+     SurfaceControl* const ctrl = reinterpret_cast<SurfaceControl *>(nativeObject);
+@@ -2133,6 +2249,7 @@
+ static void nativeReparent(JNIEnv* env, jclass clazz, jlong transactionObj,
+         jlong nativeObject,
+         jlong newParentObject) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeReparent"); return; }
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+     auto newParent = SpFromRawPtr<SurfaceControl>(newParentObject);
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+@@ -2190,6 +2307,7 @@
+ }
+ 
+ static jlong nativeCopyFromSurfaceControl(JNIEnv* env, jclass clazz, jlong surfaceControlNativeObj) {
++    if (ohScIsOurs(surfaceControlNativeObj)) { ohNetLog("nativeCopyFromSurfaceControl"); return 0; }
+     auto surface = SpFromRawPtr<SurfaceControl>(surfaceControlNativeObj);
+     if (surface == nullptr) {
+         return 0;
+@@ -2202,6 +2320,7 @@
+ 
+ static void nativeWriteToParcel(JNIEnv* env, jclass clazz,
+         jlong nativeObject, jobject parcelObj) {
++    if (ohScIsOurs(nativeObject)) { ohNetLog("nativeWriteToParcel"); return; }
+     Parcel* parcel = parcelForJavaObject(env, parcelObj);
+     if (parcel == NULL) {
+         doThrowNPE(env);
+@@ -2240,6 +2359,7 @@
+ 
+ static void nativeWriteTransactionToParcel(JNIEnv* env, jclass clazz, jlong nativeObject,
+         jobject parcelObj) {
++    if (ohTxIsOurs(nativeObject)) { ohNetLog("nativeWriteTransactionToParcel"); return; }
+     Parcel* parcel = parcelForJavaObject(env, parcelObj);
+     if (parcel == NULL) {
+         doThrowNPE(env);
+@@ -2253,6 +2373,7 @@
+ }
+ 
+ static void nativeClearTransaction(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    if (ohTxIsOurs(nativeObject)) { ohNetLog("nativeClearTransaction"); return; }
+     SurfaceComposerClient::Transaction* const self =
+             reinterpret_cast<SurfaceComposerClient::Transaction*>(nativeObject);
+     if (self != nullptr) {
+@@ -2273,6 +2394,7 @@
+ }
+ 
+ static jlong nativeMirrorSurface(JNIEnv* env, jclass clazz, jlong mirrorOfObj, jlong stopAtObj) {
++    if (ohScIsOurs(mirrorOfObj)) { ohNetLog("nativeMirrorSurface"); return 0; }
+     sp<SurfaceComposerClient> client = SurfaceComposerClient::getDefault();
+     SurfaceControl *mirrorOf = reinterpret_cast<SurfaceControl*>(mirrorOfObj);
+     SurfaceControl* stopAt = reinterpret_cast<SurfaceControl*>(stopAtObj);
+@@ -2348,12 +2470,14 @@
+ }
+ 
+ static jlong nativeGetHandle(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    if (ohScIsOurs(nativeObject)) { ohNetLog("nativeGetHandle"); return 0; }
+     SurfaceControl *surfaceControl = reinterpret_cast<SurfaceControl*>(nativeObject);
+     return reinterpret_cast<jlong>(surfaceControl->getHandle().get());
+ }
+ 
+ static void nativeRemoveCurrentInputFocus(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                           jint displayId) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeRemoveCurrentInputFocus"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     FocusRequest request;
+     request.timestamp = systemTime(SYSTEM_TIME_MONOTONIC);
+@@ -2364,6 +2488,7 @@
+ 
+ static void nativeSetFocusedWindow(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                    jobject toTokenObj, jstring windowNameJstr, jint displayId) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetFocusedWindow"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     if (toTokenObj == NULL) return;
+ 
+@@ -2383,6 +2508,7 @@
+ 
+ static void nativeSetFrameTimelineVsync(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                         jlong frameTimelineVsyncId) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetFrameTimelineVsync"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     FrameTimelineInfo ftInfo;
+@@ -2392,6 +2518,7 @@
+ 
+ static void nativeSetDesiredPresentTimeNanos(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                              jlong desiredPresentTimeNanos) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetDesiredPresentTimeNanos"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     transaction->setDesiredPresentTime(desiredPresentTimeNanos);
+@@ -2399,6 +2526,7 @@
+ 
+ static void nativeAddTransactionCommittedListener(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                                   jobject transactionCommittedListenerObject) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeAddTransactionCommittedListener"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     void* context =
+@@ -2410,6 +2538,7 @@
+ 
+ static void nativeAddTransactionCompletedListener(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                                   jobject transactionCompletedListenerObject) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeAddTransactionCompletedListener"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+ 
+     void* context =
+@@ -2423,6 +2552,7 @@
+                                                  jlong nativeObject,
+                                                  jlong trustedPresentationCallbackObject,
+                                                  jobject trustedPresentationThresholds) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetTrustedPresentationCallback"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+ 
+@@ -2449,6 +2579,7 @@
+ 
+ static void nativeClearTrustedPresentationCallback(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                                    jlong nativeObject) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeClearTrustedPresentationCallback"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+ 
+@@ -2571,6 +2702,7 @@
+ 
+ static jlong nativeCreateJankDataListenerWrapper(JNIEnv* env, jclass clazz,
+                                                  jlong nativeSurfaceControl, jobject listener) {
++    if (ohScIsOurs(nativeSurfaceControl)) { ohNetLog("nativeCreateJankDataListenerWrapper"); return 0; }
+     auto surface = SpFromRawPtr<SurfaceControl>(nativeSurfaceControl);
+     if (surface == nullptr) {
+         return 0;
+@@ -2620,6 +2752,7 @@
+ 
+ static void nativeSetTransformHint(JNIEnv* env, jclass clazz, jlong nativeSurfaceControl,
+                                    jint transformHint) {
++    if (ohScIsOurs(nativeSurfaceControl)) { ohNetLog("nativeSetTransformHint"); return; }
+     auto surface = reinterpret_cast<SurfaceControl*>(nativeSurfaceControl);
+     if (surface == nullptr) {
+         return;
+@@ -2628,11 +2761,13 @@
+ }
+ 
+ static jint nativeGetTransformHint(JNIEnv* env, jclass clazz, jlong nativeSurfaceControl) {
++    if (ohScIsOurs(nativeSurfaceControl)) { ohNetLog("nativeGetTransformHint"); return 0; }
+     auto surface = reinterpret_cast<SurfaceControl*>(nativeSurfaceControl);
+     return surface->getTransformHint();
+ }
+ 
+ static jint nativeGetLayerId(JNIEnv* env, jclass clazz, jlong nativeSurfaceControl) {
++    if (ohScIsOurs(nativeSurfaceControl)) { ohNetLog("nativeGetLayerId"); return 0; }
+     auto surface = reinterpret_cast<SurfaceControl*>(nativeSurfaceControl);
+     return surface->getLayerId();
+ }
+@@ -2713,6 +2848,7 @@
+ }
+ 
+ static jstring nativeGetName(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    if (ohScIsOurs(nativeObject)) { ohNetLog("nativeGetName"); return nullptr; }
+     SurfaceControl* const ctrl = reinterpret_cast<SurfaceControl*>(nativeObject);
+     if (ctrl == nullptr) {
+         return env->NewStringUTF("<null>");
+@@ -2756,6 +2892,7 @@
+ }
+ 
+ static void nativeEnableDebugLogCallPoints(JNIEnv* env, jclass clazz, jlong transactionObj) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeEnableDebugLogCallPoints"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     transaction->enableDebugLogCallPoints();
+ }
+@@ -2763,6 +2900,7 @@
+ static void nativeSetPostProcess(JNIEnv* env, jclass clazz, jlong transactionObj,
+                                  jlong nativeObject, jobject shader, jbyteArray uniformsByteArray,
+                                  jint target) {
++    if (ohTxIsOurs(transactionObj)) { ohNetLog("nativeSetPostProcess"); return; }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionObj);
+     auto ctrl = SpFromRawPtr<SurfaceControl>(nativeObject);
+ 

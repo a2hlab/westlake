@@ -1,0 +1,1131 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_data_mgr.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_data_mgr.cpp
+@@ -14,8 +14,17 @@
+  */
+ 
+ #include "bundle_data_mgr.h"
++#ifdef GLOBAL_RESMGR_ENABLE
++#include <fstream>  // adapter project: iconPath fallback
++#endif
+ 
+ #include <algorithm>
++#ifdef OH_ADAPTER_ANDROID
++#include <cerrno>
++#include <dirent.h>
++#include <fcntl.h>
++#include <unistd.h>
++#endif
+ #include <sys/stat.h>
+ #include <tuple>
+ 
+@@ -26,6 +35,9 @@
+ #endif
+ #include "ability_manager_helper.h"
+ #include "accesstoken_kit.h"
++#ifdef OH_ADAPTER_ANDROID
++#include "access_token_error.h"
++#endif
+ #include "account_helper.h"
+ #include "app_install_extended_info.h"
+ #include "app_log_tag_wrapper.h"
+@@ -222,12 +234,30 @@
+     // Judge whether bundleState json db exists.
+     // If it does not exist, create it and return the judgment result.
+     bool bundleStateDbExist = bundleStateStorage_->HasBundleUserInfoJsonDb();
+-    if (!dataStorage_->LoadAllData(bundleInfos_)) {
++    const bool complete = dataStorage_->LoadAllData(bundleInfos_);
++    if (!complete) {
+         APP_LOGW("LoadAllData failed");
++#ifdef OH_ADAPTER_ANDROID
++        // A partial read can publish healthy committed rows, but cannot
++        // establish that the remaining packages, journals or UIDs are absent.
++        {
++            std::unique_lock<std::shared_mutex> uidLock(bundleIdMapMutex_);
++            gmsJournalReadable_ = false;
++            gmsUidRecordsValid_ = false;
++        }
++        if (bundleInfos_.empty()) {
++            RestoreGmsTransactions();
++            return false;
++        }
++#else
+         return false;
++#endif
+     }
+ 
+     if (bundleInfos_.empty()) {
++#ifdef OH_ADAPTER_ANDROID
++        RecoverGmsTransactionsOnStartup(lock);
++#endif
+         APP_LOGW("persistent data is empty");
+         return false;
+     }
+@@ -240,8 +270,10 @@
+ 
+     RestoreUidAndGid();
+     if (!bundleStateDbExist) {
+-        // Compatible old bundle status in kV db
+-        CompatibleOldBundleStateInKvDb();
++        // Compatible old bundle status in kV db after a complete read.
++        if (complete) {
++            CompatibleOldBundleStateInKvDb();
++        }
+     } else {
+         ResetBundleStateData();
+         // Load all bundle status from json db.
+@@ -251,6 +283,13 @@
+     SetInitialUserFlag(true);
+ 
+     RestoreSandboxUidAndGid(bundleIdMap_);
++#ifdef OH_ADAPTER_ANDROID
++    if (complete) {
++        RecoverGmsTransactionsOnStartup(lock);
++    } else {
++        RestoreGmsTransactions();
++    }
++#endif
+     return true;
+ }
+ 
+@@ -344,8 +383,10 @@
+             APP_LOGD("update succeed, current:%{public}d, state:%{public}d",
+                 static_cast<int32_t>(previousState->second), static_cast<int32_t>(state));
+             if (IsDeleteDataState(state)) {
++                if (!DeleteBundleInfo(bundleName, state, isKeepData)) {
++                    return false;
++                }
+                 installStates_.erase(item);
+-                DeleteBundleInfo(bundleName, state, isKeepData);
+                 return true;
+             }
+             item->second = state;
+@@ -806,6 +847,9 @@
+             bundleInfos_.at(bundleName) = info;
+             return true;
+         }
++#ifdef OH_ADAPTER_ANDROID
++        return false;
++#endif
+     }
+     return true;
+ }
+@@ -4195,6 +4239,55 @@
+     return find;
+ }
+ 
++#ifdef OH_ADAPTER_ANDROID
++ErrCode BundleDataMgr::GetAccountUninstallBundleInfos(int32_t userId, std::vector<BundleInfo> &bundleInfos,
++    const AccountBundleInventory *admitted) const
++{
++    if (!HasUserId(userId)) {
++        return ERR_APPEXECFWK_USER_NOT_EXIST;
++    }
++
++    // Match the runtime plan to a complete durable read under the same cache lock.
++    // In particular, an empty query or an app disabled for this user is not a filter.
++    std::shared_lock<std::shared_mutex> lock(bundleInfoMutex_);
++    AccountBundleInventory installed;
++    if (dataStorage_ == nullptr || !dataStorage_->ReadAccountBundleInventory(userId, installed)) {
++        return ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++    }
++
++    if (admitted != nullptr && installed != *admitted) {
++        return ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++    }
++
++    std::vector<BundleInfo> plan;
++    for (const auto &[name, info] : bundleInfos_) {
++        const auto type = info.GetApplicationBundleType();
++        const InnerBundleUserInfo *userInfo = nullptr;
++        if (type == BundleType::SHARED || !info.GetInnerBundleUserInfo(userId, userInfo)) {
++            continue;
++        }
++        const auto stored = installed.find(name);
++        std::set<int32_t> cloneIndexes;
++        if (name.empty() || name != info.GetBundleName() || userInfo == nullptr || stored == installed.end() ||
++            !GetAccountUninstallCloneIndexes(*userInfo, cloneIndexes) || stored->second != cloneIndexes) {
++            return ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++        }
++        installed.erase(stored);
++        if (type != BundleType::SKILL) {
++            auto &bundle = plan.emplace_back();
++            bundle.name = name;
++            bundle.isPreInstallApp = info.IsPreInstallApp();
++        }
++    }
++    if (!installed.empty()) {
++        return ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++    }
++
++    bundleInfos = std::move(plan);
++    return ERR_OK;
++}
++#endif
++
+ bool BundleDataMgr::GetBundleInfos(
+     int32_t flags, std::vector<BundleInfo> &bundleInfos, int32_t userId) const
+ {
+@@ -5657,29 +5750,46 @@
+     return false;
+ }
+ 
+-void BundleDataMgr::DeleteBundleInfo(const std::string &bundleName, const InstallState state, const bool isKeepData)
++bool BundleDataMgr::DeleteBundleInfo(const std::string &bundleName, const InstallState state, const bool isKeepData)
+ {
+     if (InstallState::INSTALL_FAIL == state) {
+         APP_LOGW("del fail, bundle:%{public}s has no installed info", bundleName.c_str());
+-        return;
++        return true;
+     }
+ 
+     auto infoItem = bundleInfos_.find(bundleName);
+     if (infoItem == bundleInfos_.end()) {
+         APP_LOGW("create infoItem fail, bundleName:%{public}s", bundleName.c_str());
+-        return;
++        return true;
+     }
++    const InnerBundleInfo &innerBundleInfo = infoItem->second;
++    const bool android = innerBundleInfo.GetApplicationBundleType() == BundleType::APP_ANDROID;
++#ifdef OH_ADAPTER_ANDROID
++    if (IsGmsPackage(bundleName) && IsGmsUidMember(bundleName)) {
++        // Shared members are removed only through the durable cleanup transaction.
++        return false;
++    }
++    const bool persistBeforeRemoval = state == InstallState::UNINSTALL_SUCCESS;
++    if (persistBeforeRemoval && !android && !dataStorage_->DeleteStorageBundleInfo(innerBundleInfo)) {
++        APP_LOGW("delete bundle storage failed: %{public}s", bundleName.c_str());
++        return false;
++    }
++#else
++    constexpr bool persistBeforeRemoval = false;
++#endif
++    if (android && !dataStorage_->DeleteStorageBundleInfo(innerBundleInfo)) {
++        APP_LOGW("delete storage error name:%{public}s", bundleName.c_str());
++        return false;
++    }
+ #ifdef BUNDLE_FRAMEWORK_OVERLAY_INSTALLATION
+     // remove external overlay bundle info and connection
+     RemoveOverlayInfoAndConnection(infoItem->second, bundleName);
+ #endif
+     APP_LOGI("del bundle name:%{public}s", bundleName.c_str());
+-    const InnerBundleInfo &innerBundleInfo = infoItem->second;
+     if (!isKeepData) {
+         RecycleUidAndGid(innerBundleInfo);
+     }
+-    bool ret = dataStorage_->DeleteStorageBundleInfo(innerBundleInfo);
+-    if (!ret) {
++    if (!persistBeforeRemoval && !android && !dataStorage_->DeleteStorageBundleInfo(innerBundleInfo)) {
+         APP_LOGW("delete storage error name:%{public}s", bundleName.c_str());
+     }
+     bundleInfos_.erase(bundleName);
+@@ -5695,6 +5805,7 @@
+         EventReport::SendDesktopShortcutEvent(DesktopShortcutOperation::DELETE, Constants::ALL_USERID, bundleName,
+             0, Constants::EMPTY_STRING, IPCSkeleton::GetCallingUid(), deleteDesktopRes);
+     }
++    return true;
+ }
+ 
+ bool BundleDataMgr::GetInnerBundleInfoWithFlags(const std::string &bundleName,
+@@ -6385,6 +6496,16 @@
+ ErrCode BundleDataMgr::GenerateBundleId(const std::string &bundleName, int32_t &bundleId)
+ {
+     std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++#ifdef OH_ADAPTER_ANDROID
++    return GenerateBundleIdLocked(bundleName, bundleId);
++}
++
++ErrCode BundleDataMgr::GenerateBundleIdLocked(const std::string &bundleName, int32_t &bundleId, bool installFsConfig)
++{
++    if (!gmsJournalReadable_ || !gmsUidRecordsValid_) {
++        return ERR_APPEXECFWK_INSTALL_BUNDLEID_EXCEED_MAX_NUMBER;
++    }
++#endif
+     if (bundleIdMap_.empty()) {
+         APP_LOGD("first app install");
+         bundleId = baseAppUid_;
+@@ -6404,8 +6525,18 @@
+                 APP_LOGD("the %{public}d app install bundleName:%{public}s", i, bundleName.c_str());
+                 bundleId = i;
+                 bundleIdMap_.emplace(bundleId, bundleName);
+-                BundleUtil::MakeFsConfig(bundleName, bundleId, ServiceConstants::HMDFS_CONFIG_PATH);
+-                BundleUtil::MakeFsConfig(bundleName, bundleId, ServiceConstants::SHAREFS_CONFIG_PATH);
++            
++#ifdef OH_ADAPTER_ANDROID
++                if (installFsConfig) {
++            
++#endif
++                    BundleUtil::MakeFsConfig(bundleName, bundleId, ServiceConstants::HMDFS_CONFIG_PATH);
++                    BundleUtil::MakeFsConfig(bundleName, bundleId, ServiceConstants::SHAREFS_CONFIG_PATH);
++            
++#ifdef OH_ADAPTER_ANDROID
++                }
++            
++#endif
+                 return ERR_OK;
+             }
+         }
+@@ -6415,11 +6546,723 @@
+ 
+     bundleId = bundleIdMap_.rbegin()->first + 1;
+     bundleIdMap_.emplace(bundleId, bundleName);
+-    BundleUtil::MakeFsConfig(bundleName, bundleId, ServiceConstants::HMDFS_CONFIG_PATH);
+-    BundleUtil::MakeFsConfig(bundleName, bundleId, ServiceConstants::SHAREFS_CONFIG_PATH);
++
++#ifdef OH_ADAPTER_ANDROID
++    if (installFsConfig) {
++
++#endif
++        BundleUtil::MakeFsConfig(bundleName, bundleId, ServiceConstants::HMDFS_CONFIG_PATH);
++        BundleUtil::MakeFsConfig(bundleName, bundleId, ServiceConstants::SHAREFS_CONFIG_PATH);
++
++#ifdef OH_ADAPTER_ANDROID
++    }
++
++#endif
++    return ERR_OK;
++}
++
++#ifdef OH_ADAPTER_ANDROID
++bool BundleDataMgr::IsGmsPackage(const std::string &name)
++{
++    return name == "com.google.android.gsf" || name == "com.google.android.gms";
++}
++
++bool BundleDataMgr::GmsSharedUidEnabled()
++{
++    return OHOS::system::GetBoolParameter("persist.nanhaiplus.bms.gms_shared_uid", false);
++}
++
++InstallIdentityStatus BundleDataMgr::ReadInstallIdentity(const std::string &name, InnerBundleInfo &info)
++{
++    if (dataStorage_ == nullptr) {
++        return InstallIdentityStatus::UNKNOWN;
++    }
++    const auto status = dataStorage_->ReadInstallIdentity(name, info);
++    if (status == InstallIdentityStatus::UNKNOWN) {
++        return status;
++    }
++    // The installation state machine still uses in-memory records. A stored
++    // record that could not be loaded cannot be updated as a first install.
++    InnerBundleInfo loaded;
++    const bool found = FetchInnerBundleInfo(name, loaded);
++    if (found != (status == InstallIdentityStatus::PRESENT) ||
++        (found && (loaded.GetApplicationBundleType() != info.GetApplicationBundleType() ||
++                   loaded.GetCertificateFingerprint() != info.GetCertificateFingerprint() ||
++                   loaded.GetVersionCode() != info.GetVersionCode() ||
++                   loaded.GetAppCodePath() != info.GetAppCodePath()))) {
++        return InstallIdentityStatus::UNKNOWN;
++    }
++    if (status == InstallIdentityStatus::PRESENT) {
++        const auto signer = info.GetCertificateFingerprint();
++        if (name == "com.android.vending" && signer.empty()) {
++            // There is no durable way to distinguish an explicit empty legacy
++            // Vending fingerprint from a previously verified fingerprint lost to a default.
++            return InstallIdentityStatus::UNKNOWN;
++        }
++        if (IsGmsPackage(name)) {
++            const auto app = info.GetBaseApplicationInfo();
++            const auto marker = app.metadata.find(ADAPTER_GMS_METADATA);
++            const bool storedMember = marker != app.metadata.end();
++            const bool member = IsGmsUidMember(name);
++            const std::string generationRoot = std::string(Constants::BUNDLE_CODE_DIR) + "/" + name + "/gms-";
++            const bool generation = app.codePath.compare(0, generationRoot.size(), generationRoot) == 0;
++            // PRESENT needs positive protected identity evidence. Equal defaults
++            // in RDB and cache cannot select the ordinary OFF update path.
++            if (!member || !storedMember || signer.empty() || !generation ||
++                marker->second.size() != 1 || marker->second.front().name != ADAPTER_GMS_GROUP ||
++                marker->second.front().value.empty()) {
++                return InstallIdentityStatus::UNKNOWN;
++            }
++        }
++    }
++    return status;
++}
++
++bool BundleDataMgr::IsGmsUidMember(const std::string &name) const
++{
++    std::shared_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++    return gmsUidMembers_.find(name) != gmsUidMembers_.end();
++}
++
++bool BundleDataMgr::HasGmsUidMembers() const
++{
++    std::shared_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++    return !gmsUidMembers_.empty();
++}
++
++bool BundleDataMgr::IsBundleIdAllocationAllowed() const
++{
++    std::shared_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++    return gmsJournalReadable_ && gmsUidRecordsValid_;
++}
++
++ErrCode BundleDataMgr::ReserveGmsUid(InnerBundleUserInfo &userInfo, bool isUpdate)
++{
++    const int32_t user = userInfo.bundleUserInfo.userId;
++    const std::string &name = userInfo.bundleName;
++    std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++    if (!IsGmsPackage(name) || !gmsUidRecordsValid_ || user < 0) {
++        return ERR_APPEXECFWK_INSTALL_FAILED_INCONSISTENT_SIGNATURE;
++    }
++    const auto member = gmsUidMembers_.find(name);
++    if (isUpdate) {
++        if (member == gmsUidMembers_.end() || !member->second.committed ||
++            member->second.uid / Constants::BASE_USER_RANGE != user) {
++            return ERR_APPEXECFWK_INSTALL_FAILED_INCONSISTENT_SIGNATURE;
++        }
++        userInfo.uid = member->second.uid;
++    } else {
++        if (member != gmsUidMembers_.end()) {
++            return ERR_APPEXECFWK_INSTALL_FAILED_INCONSISTENT_SIGNATURE;
++        }
++        // A keep-data install has a reserved stock UID and data ownership.
++        UninstallBundleInfo previous;
++        if (GetUninstallBundleInfo(name, previous) ||
++            std::any_of(bundleIdMap_.begin(), bundleIdMap_.end(), [&name](const auto &entry) {
++                return entry.second == name;
++            })) {
++            return ERR_APPEXECFWK_INSTALL_FAILED_INCONSISTENT_SIGNATURE;
++        }
++        if (gmsUidMembers_.empty()) {
++            int32_t id = INVALID_BUNDLEID;
++            const ErrCode rc = GenerateBundleIdLocked(name, id, false);
++            if (rc != ERR_OK) {
++                return rc;
++            }
++            userInfo.uid = user * Constants::BASE_USER_RANGE + id % Constants::BASE_USER_RANGE;
++        } else {
++            userInfo.uid = gmsUidMembers_.begin()->second.uid;
++            if (userInfo.uid / Constants::BASE_USER_RANGE != user) {
++                return ERR_APPEXECFWK_INSTALL_FAILED_INCONSISTENT_SIGNATURE;
++            }
++        }
++        gmsUidMembers_.emplace(name, GmsUidMember{userInfo.uid, false});
++    }
++    if (!isUpdate) {
++        userInfo.gids.emplace_back(userInfo.uid);
++    }
+     return ERR_OK;
+ }
+ 
++bool BundleDataMgr::CommitAdapterBundle(const InnerBundleInfo &info, bool isUpdate)
++{
++    const std::string name = info.GetBundleName();
++    if (name.empty() || info.GetApplicationBundleType() != BundleType::APP_ANDROID) {
++        return false;
++    }
++
++    std::unique_lock<std::shared_mutex> lock(bundleInfoMutex_);
++    std::lock_guard<std::mutex> stateLock(stateMutex_);
++    const auto bundle = bundleInfos_.find(name);
++    const auto state = installStates_.find(name);
++    if (isUpdate) {
++        if (bundle == bundleInfos_.end() || state == installStates_.end() ||
++            (state->second != InstallState::INSTALL_SUCCESS && state->second != InstallState::UPDATING_SUCCESS)) {
++            return false;
++        }
++    } else if (bundle != bundleInfos_.end() || state != installStates_.end()) {
++        return false;
++    }
++
++    // The restore gate may reject this write after APK identity was checked.
++    // Keep the old (or absent) runtime record and state until the write succeeds.
++    if (!SaveInnerBundleInfo(info)) {
++        return false;
++    }
++    if (isUpdate) {
++        bundle->second = info;
++        state->second = InstallState::UPDATING_SUCCESS;
++    } else {
++        bundleInfos_.emplace(name, info);
++        installStates_.emplace(name, InstallState::INSTALL_SUCCESS);
++    }
++    return true;
++}
++
++bool BundleDataMgr::CommitGmsBundle(InnerBundleInfo &info, bool isUpdate)
++{
++    const std::string name = info.GetBundleName();
++    std::unique_lock<std::shared_mutex> lock(bundleInfoMutex_);
++    std::lock_guard<std::mutex> stateLock(stateMutex_);
++    std::unique_lock<std::shared_mutex> uidLock(bundleIdMapMutex_);
++    const auto member = gmsUidMembers_.find(name);
++    if (member == gmsUidMembers_.end() || member->second.committed != isUpdate || !gmsUidRecordsValid_) {
++        return false;
++    }
++    const auto bundle = bundleInfos_.find(name);
++    const auto state = installStates_.find(name);
++    if (isUpdate) {
++        if (bundle == bundleInfos_.end() || state == installStates_.end() ||
++            (state->second != InstallState::INSTALL_SUCCESS && state->second != InstallState::UPDATING_SUCCESS)) {
++            return false;
++        }
++    } else if (bundle != bundleInfos_.end() || state != installStates_.end()) {
++        return false;
++    }
++    if (isUpdate) {
++        const auto users = info.GetInnerBundleUserInfos();
++        if (users.size() != 1) {
++            return false;
++        }
++        const auto &proposed = users.begin()->second;
++        const int32_t user = proposed.bundleUserInfo.userId;
++        InnerBundleUserInfo latest;
++        if (!bundle->second.GetInnerBundleUserInfo(user, latest) || latest.uid != proposed.uid ||
++            latest.accessTokenId != proposed.accessTokenId) {
++            return false;
++        }
++        latest.updateTime = proposed.updateTime;
++        info.RemoveInnerBundleUserInfo(user);
++        info.AddInnerBundleUserInfo(latest);
++        info.SetBundleStatus(bundle->second.GetBundleStatus());
++    }
++    if (!dataStorage_->SaveStorageBundleInfo(info)) {
++        return false;
++    }
++    if (isUpdate) {
++        bundle->second = info;
++        state->second = InstallState::UPDATING_SUCCESS;
++    } else {
++        bundleInfos_.emplace(name, info);
++        installStates_.emplace(name, InstallState::INSTALL_SUCCESS);
++        member->second.committed = true;
++        SetGmsCanonicalLocked(member->second.uid % Constants::BASE_USER_RANGE);
++    }
++    return true;
++}
++
++void BundleDataMgr::SetGmsCanonicalLocked(int32_t id)
++{
++    const auto slot = bundleIdMap_.find(id);
++    if (slot == bundleIdMap_.end()) {
++        gmsUidRecordsValid_ = false;
++        return;
++    }
++    const auto canonical = std::find_if(gmsUidMembers_.begin(), gmsUidMembers_.end(), [id](const auto &entry) {
++        return entry.second.committed && entry.second.uid % Constants::BASE_USER_RANGE == id;
++    });
++    if (canonical != gmsUidMembers_.end()) {
++        slot->second = canonical->first;
++        return;
++    }
++    const auto pending = std::find_if(gmsUidMembers_.begin(), gmsUidMembers_.end(), [id](const auto &entry) {
++        return entry.second.uid % Constants::BASE_USER_RANGE == id;
++    });
++    if (pending != gmsUidMembers_.end()) {
++        slot->second = pending->first;
++    } else if (gmsUidRecordsValid_) {
++        bundleIdMap_.erase(slot);
++    }
++}
++
++void BundleDataMgr::FinishGmsUidReservation(const std::string &name, bool committed)
++{
++    std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++    const auto member = gmsUidMembers_.find(name);
++    if (member == gmsUidMembers_.end() || member->second.committed) {
++        return;
++    }
++    if (committed) {
++        member->second.committed = true;
++        SetGmsCanonicalLocked(member->second.uid % Constants::BASE_USER_RANGE);
++    } else {
++        RemoveGmsUidMemberLocked(name);
++    }
++}
++
++void BundleDataMgr::RemoveGmsUidMemberLocked(const std::string &name)
++{
++    const auto member = gmsUidMembers_.find(name);
++    if (member == gmsUidMembers_.end()) {
++        return;
++    }
++    const int32_t id = member->second.uid % Constants::BASE_USER_RANGE;
++    gmsUidMembers_.erase(member);
++    SetGmsCanonicalLocked(id);
++}
++
++bool BundleDataMgr::GetGmsUidMembers(int32_t uid, std::vector<std::string> &names) const
++{
++    std::shared_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++    if (!gmsUidRecordsValid_ || uid < 0) {
++        return false;
++    }
++    for (const auto &[name, member] : gmsUidMembers_) {
++        if (member.committed && member.uid == uid) {
++            names.push_back(name);
++        }
++    }
++    return !names.empty();
++}
++
++int32_t BundleDataMgr::GetGmsSharedUid(int32_t user) const
++{
++    std::shared_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++    if (gmsUidRecordsValid_) {
++        for (const auto &[name, member] : gmsUidMembers_) {
++            if (member.committed && member.uid / Constants::BASE_USER_RANGE == user) {
++                return member.uid;
++            }
++        }
++    }
++    return Constants::INVALID_UID;
++}
++
++void BundleDataMgr::RestoreGmsUidMemberLocked(const InnerBundleInfo &info, const InnerBundleUserInfo &user,
++    int32_t bundleId)
++{
++    const std::string &name = user.bundleName;
++    if (!IsGmsPackage(name) || info.GetApplicationBundleType() != BundleType::APP_ANDROID) {
++        return;
++    }
++    const auto app = info.GetBaseApplicationInfo();
++    const auto record = app.metadata.find(ADAPTER_GMS_METADATA);
++    if (record == app.metadata.end()) {
++        return;
++    }
++    if (record->second.size() != 1 || record->second.front().name != ADAPTER_GMS_GROUP ||
++        user.uid < 0 || bundleId < baseAppUid_ || bundleId > MAX_APP_UID ||
++        info.GetInnerBundleUserInfos().size() != 1 || !user.cloneInfos.empty() ||
++        (!gmsUidMembers_.empty() && gmsUidMembers_.begin()->second.uid != user.uid)) {
++        gmsUidRecordsValid_ = false;
++        return;
++    }
++    gmsUidMembers_.emplace(name, GmsUidMember{user.uid, true});
++}
++namespace {
++struct GmsTransaction {
++    int32_t uid = Constants::INVALID_UID;
++    std::string operation;
++    std::string generation;
++    std::string previous;
++};
++
++enum class GmsJournal { ABSENT, VALID, INVALID };
++
++std::string GmsRoot(const std::string &name)
++{
++    return std::string(Constants::BUNDLE_CODE_DIR) + "/" + name;
++}
++
++std::string GmsJournalPath(const std::string &name)
++{
++    return std::string(ServiceConstants::BUNDLE_MANAGER_SERVICE_PATH) + "/gms-uid-txn-" + name;
++}
++
++bool IsGmsGeneration(const std::string &value)
++{
++    return value.size() > 4 && value.size() <= 24 && value.compare(0, 4, "gms-") == 0 &&
++        std::all_of(value.begin() + 4, value.end(), [](char ch) { return ch >= '0' && ch <= '9'; });
++}
++
++bool SyncGmsJournalDirectory()
++{
++    const int fd = open(ServiceConstants::BUNDLE_MANAGER_SERVICE_PATH, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
++    if (fd < 0) {
++        return false;
++    }
++    const bool ok = fsync(fd) == 0;
++    close(fd);
++    return ok;
++}
++
++GmsJournal ReadGmsJournal(const std::string &name, GmsTransaction &record)
++{
++    const int fd = open(GmsJournalPath(name).c_str(), O_NOFOLLOW | O_RDONLY | O_CLOEXEC | O_NONBLOCK);
++    if (fd < 0) {
++        return errno == ENOENT ? GmsJournal::ABSENT : GmsJournal::INVALID;
++    }
++    struct stat info {};
++    char bytes[512];
++    const bool goodFile = fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0 &&
++        info.st_size < static_cast<off_t>(sizeof(bytes));
++    const ssize_t len = goodFile ? read(fd, bytes, sizeof(bytes)) : -1;
++    close(fd);
++    if (len <= 0 || len != info.st_size) {
++        return GmsJournal::INVALID;
++    }
++    const auto doc = nlohmann::json::parse(bytes, bytes + len, nullptr, false);
++    if (!doc.is_object() || doc.size() != 4 || !doc.contains("uid") || !doc["uid"].is_number_integer() ||
++        !doc.contains("operation") || !doc["operation"].is_string() ||
++        !doc.contains("generation") || !doc["generation"].is_string() ||
++        !doc.contains("previous") || !doc["previous"].is_string()) {
++        return GmsJournal::INVALID;
++    }
++    const int64_t uid = doc["uid"].get<int64_t>();
++    if (uid < 0 || uid > INT32_MAX) {
++        return GmsJournal::INVALID;
++    }
++    record = {static_cast<int32_t>(uid), doc["operation"].get<std::string>(),
++        doc["generation"].get<std::string>(), doc["previous"].get<std::string>()};
++    if (record.operation == "uninstall" && record.generation.empty() && record.previous.empty()) {
++        return GmsJournal::VALID;
++    }
++    if (!IsGmsGeneration(record.generation)) {
++        return GmsJournal::INVALID;
++    }
++    if ((record.operation == "install" && record.previous.empty()) ||
++        (record.operation == "update" && IsGmsGeneration(record.previous) && record.previous != record.generation)) {
++        return GmsJournal::VALID;
++    }
++    return GmsJournal::INVALID;
++}
++
++bool ClearGmsJournal(const std::string &name)
++{
++    return (unlink(GmsJournalPath(name).c_str()) == 0 || errno == ENOENT) && SyncGmsJournalDirectory();
++}
++
++bool RemoveGmsCode(const std::string &name, const std::string &generation)
++{
++    const std::string path = generation.empty() ? GmsRoot(name) : GmsRoot(name) + "/" + generation;
++    return InstalldClient::GetInstance()->RemoveDir(path, BundleDirScene::REMOVE_BUNDLE_CODE_DIR, name) == ERR_OK;
++}
++
++bool CleanupGmsInstall(const std::string &name, int32_t uid, bool stopProcesses)
++{
++    const int32_t user = uid / Constants::BASE_USER_RANGE;
++    if (stopProcesses && !AbilityManagerHelper::UninstallApplicationProcesses(name, uid, true)) {
++        return false;
++    }
++    auto installd = InstalldClient::GetInstance();
++    if (!RemoveGmsCode(name, "") || installd->RemoveBundleDataDir(name, user) != ERR_OK) {
++        return false;
++    }
++    if (!BundleDataMgr::RemoveAndroidProfiles(name, uid)) {
++        return false;
++    }
++    using TokenKit = Security::AccessToken::AccessTokenKit;
++    Security::AccessToken::AccessTokenID token = 0;
++    if (TokenKit::QueryHapTokenID(user, name, 0, token) != 0) {
++        return false;
++    }
++    if (token != 0) {
++        const auto rc = TokenKit::DeleteGmsTokenTransactional(token);
++        if (rc != 0 && rc != Security::AccessToken::ERR_TOKENID_NOT_EXIST) {
++            return false;
++        }
++        // A concurrent removal can report NOT_EXIST. Require the same
++        // authoritative absence check in either case before releasing the UID.
++        if (TokenKit::QueryHapTokenID(user, name, 0, token) != 0 || token != 0) {
++            return false;
++        }
++    }
++    for (const auto &dir : {ServiceConstants::HMDFS_CONFIG_PATH, ServiceConstants::SHAREFS_CONFIG_PATH}) {
++        BundleUtil::RemoveFsConfig(name, dir);
++        const auto path = std::string(dir) + "/" + name;
++        struct stat info {};
++        if (lstat(path.c_str(), &info) == 0 || errno != ENOENT) {
++            return false;
++        }
++    }
++    return true;
++}
++}
++
++bool BundleDataMgr::RemoveAndroidProfiles(const std::string &name, int32_t uid)
++{
++    // Match InstalldOperator::PrepareAndroidProfileDirs and Android UserHandle.
++    constexpr int32_t androidPerUserRange = 100000;
++    const int32_t androidUser = uid / androidPerUserRange;
++    const std::set<std::string> profiles = {
++        "/data/misc/profiles/cur/0/" + name,
++        "/data/misc/profiles/cur/" + std::to_string(androidUser) + "/" + name,
++        "/data/misc/profiles/ref/" + name,
++    };
++    auto installd = InstalldClient::GetInstance();
++    bool ok = true;
++    for (const auto &path : profiles) {
++        if (installd->RemoveDir(path, BundleDirScene::ADAPTER_REMOVE_ART_PROFILE_DIR, name) != ERR_OK) {
++            APP_LOGW("could not remove ART profile %{public}s", path.c_str());
++            ok = false;
++        }
++    }
++    return ok;
++}
++
++bool BundleDataMgr::BeginGmsTransaction(const std::string &name, int32_t uid, const std::string &operation,
++    const std::string &generation, const std::string &previous)
++{
++    GmsTransaction existing;
++    const bool remove = operation == "uninstall" && generation.empty() && previous.empty();
++    const bool save = IsGmsGeneration(generation) &&
++        ((operation == "install" && previous.empty()) ||
++            (operation == "update" && IsGmsGeneration(previous) && previous != generation));
++    if (!IsGmsPackage(name) || uid < 0 || (!remove && !save) ||
++        ReadGmsJournal(name, existing) != GmsJournal::ABSENT) {
++        return false;
++    }
++    const auto path = GmsJournalPath(name);
++    const auto temporary = path + ".new";
++    const std::string bytes = nlohmann::json{{"uid", uid}, {"operation", operation}, {"generation", generation},
++        {"previous", previous}}.dump();
++    const int fd = open(temporary.c_str(), O_NOFOLLOW | O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
++    if (fd < 0) {
++        return false;
++    }
++    const bool written = write(fd, bytes.data(), bytes.size()) == static_cast<ssize_t>(bytes.size()) && fsync(fd) == 0;
++    const bool closed = close(fd) == 0;
++    if (!written || !closed || rename(temporary.c_str(), path.c_str()) != 0) {
++        unlink(temporary.c_str());
++        return false;
++    }
++    if (!SyncGmsJournalDirectory()) {
++        return false;
++    }
++    if (operation == "install") {
++        const int32_t id = uid % Constants::BASE_USER_RANGE;
++        BundleUtil::MakeFsConfig(name, id, ServiceConstants::HMDFS_CONFIG_PATH);
++        BundleUtil::MakeFsConfig(name, id, ServiceConstants::SHAREFS_CONFIG_PATH);
++    }
++    return true;
++}
++
++void BundleDataMgr::RecoverGmsTransactionsOnStartup(std::unique_lock<std::shared_mutex> &lock)
++{
++    RestoreGmsTransactions();
++    lock.unlock();
++    for (const std::string name : {"com.google.android.gsf", "com.google.android.gms"}) {
++        std::lock_guard<std::mutex> packageLock(GetBundleMutex(name));
++        if (!RecoverGmsTransaction(name)) {
++            APP_LOGW("GMS cleanup pending after restart for %{public}s", name.c_str());
++        }
++    }
++}
++
++void BundleDataMgr::RestoreGmsTransactions()
++{
++    // No request from the previous BMS process can still own a staging snapshot.
++    const std::string streamRoot = std::string(ServiceConstants::HAP_COPY_PATH) + "/" +
++        ServiceConstants::STREAM_INSTALL_PATH;
++    DIR *stream = opendir(streamRoot.c_str());
++    if (stream != nullptr) {
++        while (const auto *entry = readdir(stream)) {
++            const std::string name = entry->d_name;
++            if (name.compare(0, 8, "bms_gms_") != 0) {
++                continue;
++            }
++            const auto path = streamRoot + "/" + name;
++            const bool removed = BundleUtil::DeleteDir(path);
++            struct stat remaining {};
++            if (!removed || lstat(path.c_str(), &remaining) == 0 || errno != ENOENT) {
++                APP_LOGW("could not confirm removal of stale private APK staging directory");
++            }
++        }
++        closedir(stream);
++    }
++    std::unique_lock<std::shared_mutex> uidLock(bundleIdMapMutex_);
++    for (const std::string name : {"com.google.android.gsf", "com.google.android.gms"}) {
++        GmsTransaction record;
++        const auto status = ReadGmsJournal(name, record);
++        if (status == GmsJournal::ABSENT) {
++            continue;
++        }
++        const int32_t id = record.uid % Constants::BASE_USER_RANGE;
++        if (status != GmsJournal::VALID || id < baseAppUid_ || id > MAX_APP_UID) {
++            gmsJournalReadable_ = false;
++            gmsUidRecordsValid_ = false;
++            continue;
++        }
++        auto slot = bundleIdMap_.try_emplace(id, name).first;
++        const auto owner = gmsUidMembers_.find(slot->second);
++        if (slot->second != name && (owner == gmsUidMembers_.end() || owner->second.uid != record.uid)) {
++            gmsJournalReadable_ = false;
++            gmsUidRecordsValid_ = false;
++            continue;
++        }
++        auto member = gmsUidMembers_.try_emplace(name, GmsUidMember{record.uid, false}).first;
++        if (member->second.uid != record.uid) {
++            gmsJournalReadable_ = false;
++            gmsUidRecordsValid_ = false;
++        }
++        if (record.operation == "uninstall") {
++            member->second.committed = false;
++            const auto bundle = bundleInfos_.find(name);
++            if (bundle != bundleInfos_.end()) {
++                bundle->second.SetBundleStatus(InnerBundleInfo::BundleStatus::DISABLED);
++            }
++            SetGmsCanonicalLocked(id);
++        }
++    }
++}
++
++bool BundleDataMgr::FinalizeGmsUninstall(const std::string &name, int32_t user)
++{
++    std::unique_lock<std::shared_mutex> lock(bundleInfoMutex_);
++    std::lock_guard<std::mutex> stateLock(stateMutex_);
++    if (!bundleStateStorage_->DeleteBundleState(name, user)) {
++        return false;
++    }
++    const auto bundle = bundleInfos_.find(name);
++    if (bundle != bundleInfos_.end()) {
++        if (!dataStorage_->DeleteStorageBundleInfo(bundle->second)) {
++            return false;
++        }
++    }
++    if (!dataStorage_->VerifyStorageBundleAbsent(name)) {
++        return false;
++    }
++    if (bundle != bundleInfos_.end()) {
++        bundleInfos_.erase(bundle);
++    }
++    installStates_.erase(name);
++    return true;
++}
++
++bool BundleDataMgr::RecoverPendingGmsUninstall(const std::string &name, int32_t expectedUser)
++{
++    GmsTransaction record;
++    switch (ReadGmsJournal(name, record)) {
++        case GmsJournal::ABSENT:
++            return true;
++        case GmsJournal::VALID:
++            return record.operation != "uninstall" || RecoverGmsTransaction(name, expectedUser);
++        default:
++            return false;
++    }
++}
++
++bool BundleDataMgr::RecoverGmsTransaction(const std::string &name, int32_t expectedUser)
++{
++    GmsTransaction record;
++    const auto status = ReadGmsJournal(name, record);
++    if (status == GmsJournal::ABSENT) {
++        bool pending = false;
++        {
++            std::shared_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++            const auto member = gmsUidMembers_.find(name);
++            if (member != gmsUidMembers_.end()) {
++                if (expectedUser >= 0 && member->second.uid / Constants::BASE_USER_RANGE != expectedUser) {
++                    return false;
++                }
++                pending = !member->second.committed;
++            }
++        }
++        if (pending) {
++            if (!SyncGmsJournalDirectory()) {
++                return false;
++            }
++            FinishGmsUidReservation(name, false);
++        }
++        return true;
++    }
++    {
++        std::shared_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++        const auto member = gmsUidMembers_.find(name);
++        if (status != GmsJournal::VALID || !gmsJournalReadable_ || !gmsUidRecordsValid_ ||
++            member == gmsUidMembers_.end() ||
++            member->second.uid != record.uid) {
++            return false;
++        }
++    }
++    const int32_t user = record.uid / Constants::BASE_USER_RANGE;
++    if (expectedUser >= 0 && user != expectedUser) {
++        return false;
++    }
++    InnerBundleInfo info;
++    bool installed;
++    {
++        std::shared_lock<std::shared_mutex> lock(bundleInfoMutex_);
++        const auto bundle = bundleInfos_.find(name);
++        installed = bundle != bundleInfos_.end();
++        if (installed) {
++            info = bundle->second;
++        }
++    }
++    if (installed && info.GetUid(user) != record.uid) {
++        return false;
++    }
++    bool releaseReservation = false;
++    if (record.operation == "uninstall") {
++        if (installed && !DisableBundle(name)) {
++            return false;
++        }
++        {
++            std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++            const auto it = gmsUidMembers_.find(name);
++            if (it == gmsUidMembers_.end() || it->second.uid != record.uid) {
++                return false;
++            }
++            it->second.committed = false;
++            SetGmsCanonicalLocked(record.uid % Constants::BASE_USER_RANGE);
++        }
++        if (!CleanupGmsInstall(name, record.uid, installed) || !FinalizeGmsUninstall(name, user)) {
++            return false;
++        }
++        releaseReservation = true;
++    } else if (!installed) {
++        if (record.operation != "install" || !CleanupGmsInstall(name, record.uid, false)) {
++            return false;
++        }
++        releaseReservation = true;
++    } else {
++        const auto codePath = info.GetBaseApplicationInfo().codePath;
++        const bool deployed = codePath == GmsRoot(name) + "/" + record.generation + "/android";
++        if (record.operation == "install" && !deployed) {
++            return false;
++        }
++        if (record.operation == "update") {
++            if (!deployed && codePath != GmsRoot(name) + "/" + record.previous + "/android") {
++                return false;
++            }
++            if (deployed && !AbilityManagerHelper::UninstallApplicationProcesses(name, record.uid, true)) {
++                return false;
++            }
++            if (!RemoveGmsCode(name, deployed ? record.previous : record.generation)) {
++                return false;
++            }
++        }
++    }
++    if (!ClearGmsJournal(name)) {
++        return false;
++    }
++    if (releaseReservation) {
++        FinishGmsUidReservation(name, false);
++    }
++    return true;
++}
++#endif
++
+ ErrCode BundleDataMgr::SetModuleUpgradeFlag(const std::string &bundleName,
+     const std::string &moduleName, const int32_t upgradeFlag)
+ {
+@@ -6474,6 +7317,12 @@
+     int32_t bundleId = innerBundleUserInfo.uid -
+         innerBundleUserInfo.bundleUserInfo.userId * Constants::BASE_USER_RANGE;
+     std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++#ifdef OH_ADAPTER_ANDROID
++    if (gmsUidMembers_.find(innerBundleUserInfo.bundleName) != gmsUidMembers_.end()) {
++        RemoveGmsUidMemberLocked(innerBundleUserInfo.bundleName);
++        return;
++    }
++#endif
+     auto infoItem = bundleIdMap_.find(bundleId);
+     if (infoItem == bundleIdMap_.end()) {
+         return;
+@@ -6483,13 +7332,25 @@
+     if (GetUninstallBundleInfo(info.GetBundleName(), uninstallBundleInfo)) {
+         return;
+     }
+-    bundleIdMap_.erase(bundleId);
++#ifdef OH_ADAPTER_ANDROID
++    const bool heldByGms = std::any_of(gmsUidMembers_.begin(), gmsUidMembers_.end(), [bundleId](const auto &member) {
++        return member.second.uid % Constants::BASE_USER_RANGE == bundleId;
++    });
++    if (!heldByGms) {
++        bundleIdMap_.erase(infoItem);
++    }
++#else
++    bundleIdMap_.erase(infoItem);
++#endif
+     BundleUtil::RemoveFsConfig(innerBundleUserInfo.bundleName, ServiceConstants::HMDFS_CONFIG_PATH);
+     BundleUtil::RemoveFsConfig(innerBundleUserInfo.bundleName, ServiceConstants::SHAREFS_CONFIG_PATH);
+ }
+ 
+ bool BundleDataMgr::RestoreUidAndGid()
+ {
++#ifdef OH_ADAPTER_ANDROID
++    std::map<int32_t, std::vector<std::string>> gmsOccupants;
++#endif
+     for (const auto &info : bundleInfos_) {
+         bool onlyInsertOne = false;
+         for (auto infoItem : info.second.GetInnerBundleUserInfos()) {
+@@ -6500,7 +7361,25 @@
+                 int32_t bundleId = innerBundleUserInfo.uid -
+                     innerBundleUserInfo.bundleUserInfo.userId * Constants::BASE_USER_RANGE;
+                 std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++#ifdef OH_ADAPTER_ANDROID
++                RestoreGmsUidMemberLocked(info.second, innerBundleUserInfo, bundleId);
++#endif
+                 auto item = bundleIdMap_.find(bundleId);
++#ifdef OH_ADAPTER_ANDROID
++                if (item != bundleIdMap_.end()) {
++                    auto &occupants = gmsOccupants[bundleId];
++                    if (occupants.empty()) {
++                        occupants.push_back(item->second);
++                    }
++                    occupants.push_back(innerBundleUserInfo.bundleName);
++                }
++#endif
++#ifdef OH_ADAPTER_ANDROID
++                if (gmsUidMembers_.find(innerBundleUserInfo.bundleName) != gmsUidMembers_.end()) {
++                    // Keep the slot reserved while we inspect every stock and shared occupant.
++                    bundleIdMap_.try_emplace(bundleId, innerBundleUserInfo.bundleName);
++                } else
++#endif
+                 if (item == bundleIdMap_.end()) {
+                     bundleIdMap_.emplace(bundleId, innerBundleUserInfo.bundleName);
+                 } else {
+@@ -6522,6 +7401,15 @@
+                     BundleCloneCommonHelper::GetCloneBundleIdKey(bundleName, cloneInfo.appIndex);
+                 std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
+                 auto item = bundleIdMap_.find(bundleId);
++#ifdef OH_ADAPTER_ANDROID
++                if (item != bundleIdMap_.end()) {
++                    auto &occupants = gmsOccupants[bundleId];
++                    if (occupants.empty()) {
++                        occupants.push_back(item->second);
++                    }
++                    occupants.push_back(cloneBundleName);
++                }
++#endif
+                 if (item == bundleIdMap_.end()) {
+                     bundleIdMap_.emplace(bundleId, cloneBundleName);
+                 } else {
+@@ -6545,9 +7433,27 @@
+                     ServiceConstants::SHAREFS_CONFIG_PATH);
+                 BundleUtil::MakeFsConfig(innerBundleUserInfo.bundleName, ServiceConstants::HMDFS_CONFIG_PATH,
+                     info.second.GetAppProvisionType(), Constants::APP_PROVISION_TYPE_FILE_NAME);
++            }
++        }
++    }
++#ifdef OH_ADAPTER_ANDROID
++    {
++        std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
++        if (!gmsUidMembers_.empty()) {
++            const auto &first = *gmsUidMembers_.begin();
++            const int32_t id = first.second.uid % Constants::BASE_USER_RANGE;
++            const auto occupants = gmsOccupants.find(id);
++            if (occupants != gmsOccupants.end() &&
++                std::any_of(occupants->second.begin(), occupants->second.end(), [this](const auto &name) {
++                    return gmsUidMembers_.find(name) == gmsUidMembers_.end();
++                })) {
++                gmsUidRecordsValid_ = false;
++            } else if (gmsUidRecordsValid_) {
++                SetGmsCanonicalLocked(id);
+             }
+         }
+     }
++#endif
+     RestoreUidAndGidFromUninstallInfo();
+     return true;
+ }
+@@ -8971,7 +9877,28 @@
+         if (!isEnable) {
+             APP_LOGE("%{public}s ability disabled: %{public}s", bundleName.c_str(), abilityName.c_str());
+             return ERR_BUNDLE_MANAGER_ABILITY_DISABLED;
++        }
++    }
++    // adapter project: iconPath fallback when iconId=0
++    // Android-APK bundles registered without OH resources.index have iconId=0.
++    // Read PNG bytes from abilityInfo.iconPath directly, bypass ResourceManager.
++    if (abilityInfo.iconId == 0 && !abilityInfo.iconPath.empty()) {
++        std::ifstream ifs(abilityInfo.iconPath, std::ios::binary | std::ios::ate);
++        if (ifs) {
++            std::streamsize sz = ifs.tellg();
++            if (sz > 0 && sz < (10 * 1024 * 1024)) {
++                ifs.seekg(0);
++                mediaDataPtr = std::make_unique<uint8_t[]>(static_cast<size_t>(sz));
++                if (ifs.read(reinterpret_cast<char*>(mediaDataPtr.get()), sz)) {
++                    len = static_cast<size_t>(sz);
++                    APP_LOGI("adapter iconPath fallback: %{public}s (%{public}zu bytes)",
++                        abilityInfo.iconPath.c_str(), len);
++                    return ERR_OK;
++                }
++                mediaDataPtr.reset();
++            }
+         }
++        APP_LOGW("adapter iconPath fallback failed for %{public}s", abilityInfo.iconPath.c_str());
+     }
+     std::shared_ptr<Global::Resource::ResourceManager> resourceManager =
+         GetResourceManager(bundleName, abilityInfo.moduleName, responseUserId);

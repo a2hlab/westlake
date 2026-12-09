@@ -1,0 +1,150 @@
+# OH-Adapter direction 2 — Bionic linker namespace configuration ([N3]).
+#
+# Read by the adapter-built Bionic linker: src/aosp_patches/bionic/linker/
+# linker.cpp.patch redirects kLdConfigFilePath to
+# /system/android/etc/ld.config.txt, which is where deploy_update.sh [7/8]
+# pushes this file.  Design: aosp_lib_adapter_design_v2.html §5.1 N3 /
+# app_fwk_bionic_design_v2.html §3.2.5 / zygote_x_design_v2.html §10.
+#
+# Both Bionic-world spawners live in /system/bin (zygote, appspawn-x); the
+# second dir line covers PoC leftovers under /system/android/bin.  Only the
+# adapter-built linker ever reads this file, so the broad /system/bin match
+# cannot affect OH musl processes.
+#
+# The default namespace is deliberately NOT isolated and searches the Bionic
+# world only: /system/lib holds same-named OH musl libraries and resolving one
+# from a Bionic process is fatal (zygote.cfg _comment_env).  The Mali-blob
+# namespace ([D] §7.3 libc.so->libmc impersonation) is added when the GPU
+# integration lands — Z1 does not render.
+dir.bionicworld = /system/bin
+dir.bionicworld = /system/android/bin
+
+[bionicworld]
+# Declares every non-default namespace in this section.  Without this line the
+# linker never constructs them: linker_config.cpp:484-485 enumerates exactly
+# this property and creates one namespace per name, so any namespace.<name>.*
+# entry whose name is absent here is dead configuration and a links= reference
+# to it resolves to nothing.
+additional.namespaces = mali
+
+# ART resolves boot-image OAT files through android_get_exported_namespace()
+# ("system", then "default"); a null result is fatal at
+# art/runtime/oat_file.cc:1309 ("Failed to get system namespace for loading OAT
+# files").  The linker only registers a namespace into g_exported_namespaces
+# when visible() is true (linker.cpp:3559 / :3578), and visible_ defaults to
+# false (linker_config.h:78) — so the default namespace must be declared
+# visible here or ART aborts before the boot image is ever mapped.
+namespace.default.visible = true
+namespace.default.isolated = false
+# 64-bit Bionic world (DAYU600, AOSP 17 core_64_bit_only): lib64.
+namespace.default.search.paths = /system/android/lib64
+namespace.default.search.paths += /system/android/lib64/oh-kit
+
+# ---------------------------------------------------------------------------
+# The Mali namespace (GPU driver island).
+# Design: doc/design/compat/aosp_egl_compat_oh_gpu_design_v3.html ch7 / ch9
+# (DAYU600, arm64; architecture from aosp_egl_compat_oh_gpu_design_v2.html).
+#
+# Inside this namespace "libc.so" is NOT Bionic: it is libmc, our musl-ABI
+# forwarding layer (SONAME libc.so, zero DT_NEEDED), which the EGL glue loads
+# explicitly and binds through mc_bind() BEFORE anything musl-built runs.  The
+# island is the DAYU600 Mali driver plus its vendor-private libraries (25
+# members, src/framework/gpu-mali/data/island_members.tsv); OH client libraries
+# are NOT in it -- they resolve to the single oh-kit instance below.
+#
+# The only sanctioned crossings are:
+#   * libmc's mc_bind table, filled from the Bionic side by the glue, and
+#   * the single-instance resolution of the four oh-kit-mapped names below.
+namespace.default.links = mali
+# Narrow on purpose: only the driver's own SONAME. A name-based dlopen of the
+# driver from the Bionic side then lands on the island copy instead of mapping
+# a second one into the Bionic world. libc.so / libc++.so are deliberately NOT
+# listed -- allowing those would let the island's musl files satisfy Bionic-side
+# lookups, which is the exact failure this namespace exists to prevent.
+namespace.default.link.mali.shared_libs = libGLES_mali.z.so
+
+# visible: the glue calls android_get_exported_namespace("mali"). The linker
+# only registers a namespace into g_exported_namespaces when visible() is true,
+# and visible_ defaults to false -- the same fact relied on for default above.
+namespace.mali.visible = true
+namespace.mali.isolated = true
+
+# Search: our island directory FIRST (libmc, the four oh-kit symlinks and the
+# three OH-runtime symlinks live there, so they win over any same-named file),
+# then the vendor directories that hold the driver and its vendor libraries.
+# The vendor files stay at their OH-native paths; nothing is copied (design 9.1).
+# Measured on DAYU600 (read-only ls, 2026-11-05): /vendor/lib64 holds none of
+# libsurface.z.so / libutils.z.so / libhilog.so / libipc_single.z.so /
+# libc.so / libc++.so, so these paths cannot shadow a mapped name or libmc.
+namespace.mali.search.paths  = /system/android/lib64/mali
+namespace.mali.search.paths += /vendor/lib64
+namespace.mali.search.paths += /vendor/lib64/chipsetsdk
+
+# Admission is decided on the REALPATH (bionic linker load_library:
+# ns->is_accessible(realpath)), so every directory a symlink resolves into must
+# be permitted:
+#   /vendor/lib64/hw              HIDL passthrough (android.hardware.graphics.
+#                                 mapper@4.0-impl.so -> libmapper.z.so)
+#   /system/lib64/chipset-sdk-sp  the three OH runtime libraries the island
+#                                 links (libc++.so, libclang_rt.ubsan_minimal.so,
+#                                 libsec_shared.z.so), reached through symlinks
+#                                 in the island directory -- no copies (9.1)
+namespace.mali.permitted.paths  = /system/android/lib64/mali
+namespace.mali.permitted.paths += /vendor/lib64
+namespace.mali.permitted.paths += /vendor/lib64/chipsetsdk
+namespace.mali.permitted.paths += /vendor/lib64/hw
+namespace.mali.permitted.paths += /system/lib64/chipset-sdk-sp
+
+# allowed_libs is checked FIRST by is_accessible() against the realpath's file
+# name.  Permitting /system/lib64/chipset-sdk-sp alone would also admit OH's
+# musl libsurface.z.so / libutils.z.so ... that live next to the three runtime
+# libraries; this list keeps the namespace to exactly the 25 island members +
+# libmc.  It must equal src/framework/gpu-mali/data/island_members.tsv plus
+# libmc.so -- build/inner/gpu/stage_mali_island.sh gates that.  The oh-kit
+# names are deliberately absent: they are served by inode dedup against the
+# default namespace; if the dedup ever fails, their realpaths
+# (liboh_kit_*.so) are refused here -- a loud failure instead of a silent
+# second instance.  gpu_ns_probe criterion 4 checks the refusal.
+namespace.mali.allowed_libs  = libmc.so:libGLES_mali.z.so:libmapper.z.so:libnativewindow.z.so
+namespace.mali.allowed_libs += libui.z.so:libsync_adapter.z.so:libaosp_dmabufheap.z.so:libion.z.so
+namespace.mali.allowed_libs += libmapper2.0.z.so:libmapper2.1.z.so:libmapper3.0.z.so:libmapper4.0.z.so
+namespace.mali.allowed_libs += liballocator2.0.z.so:liballocator3.0.z.so:liballocator4.0.z.so
+namespace.mali.allowed_libs += libgralloctypes.z.so:libgrallocusage.z.so:libhidlbase.z.so:libhwbinder.z.so
+namespace.mali.allowed_libs += libutils_wrapper.z.so:libaosp_base.z.so:libaosp_cutils.z.so:libaosp_utils.z.so
+namespace.mali.allowed_libs += libc++.so:libclang_rt.ubsan_minimal.so:libsec_shared.z.so
+# Runtime-dlopen members (2026-11-10, design v3 7.1): the driver dlopens
+# libmodem_halo.z.so at soc_check (Unisoc SoC check); it needs libmodem-utils.z.so.
+# Measured: refused here -> "base_jd_event_term", driver termination, abort.
+# Admission only -- OH grants no hap domain dev_spipe_file, exactly as for
+# render_service.
+namespace.mali.allowed_libs += libmodem_halo.z.so:libmodem-utils.z.so
+
+# --- SINGLE-INSTANCE RESOLUTION (verified on DAYU600 2026-11-10: gpu_ns_probe PASS)
+# Island members name libsurface.z.so, libhilog.so, libipc_single.z.so and
+# libutils.z.so in DT_NEEDED; each MUST resolve to the already-loaded oh-kit
+# instance in the default namespace (design v3 7.2/7.3).  Mechanism (bionic
+# linker, find_library_internal): the by-soname lookup with search_linked
+# misses (nothing is loaded under the OH name), then load_library opens the
+# SYMLINK found on this namespace's search path and find_loaded_library_by_inode
+# matches the symlink TARGET against soinfos of the linked namespace, gated by
+# link.is_accessible(LOADED soname).  So both spellings are listed: the
+# requested name for the first path and the real SONAME for the inode path.
+# Exception (2026-11-10): the IPC port carries DT_SONAME libipc_single.z.so
+# (compile_oh_kit_ipc.sh) because the blob has a verneed on that name and the
+# linker resolves verneed by soname.  For that one name the by-soname lookup in
+# the linked default namespace hits directly; the inode path is not needed.
+# Deployment must place the symlinks
+#   /system/android/lib64/mali/libsurface.z.so    -> ../oh-kit/liboh_kit_surface.so
+#   /system/android/lib64/mali/libhilog.so        -> ../oh-kit/liboh_kit_hilog.so
+#   /system/android/lib64/mali/libipc_single.z.so -> ../oh-kit/liboh_kit_ipc.so
+#   /system/android/lib64/mali/libutils.z.so      -> ../oh-kit/liboh_kit_utils.so
+# /system/android/lib64/oh-kit is deliberately NOT in permitted.paths (and the
+# liboh_kit_* names are not in allowed_libs), so a failed dedup is refused
+# outright instead of quietly mapping a SECOND copy into this namespace.
+# Verification: src/framework/gpu-mali/egl-glue/glue_probe.c (gpu_ns_probe),
+# criteria 1-3 per name + criterion 4 (admission).  All PASS on DAYU600 (2026-11-10).
+namespace.mali.links = default
+namespace.mali.link.default.shared_libs  = libsurface.z.so:liboh_kit_surface.so
+namespace.mali.link.default.shared_libs += libhilog.so:liboh_kit_hilog.so
+namespace.mali.link.default.shared_libs += libipc_single.z.so:liboh_kit_ipc.so
+namespace.mali.link.default.shared_libs += libutils.z.so:liboh_kit_utils.so

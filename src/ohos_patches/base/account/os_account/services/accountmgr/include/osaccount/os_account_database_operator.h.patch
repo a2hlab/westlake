@@ -1,0 +1,14 @@
+diff --git a/base/account/os_account/services/accountmgr/include/osaccount/os_account_database_operator.h b/base/account/os_account/services/accountmgr/include/osaccount/os_account_database_operator.h
+index 939a2f7..0e691d0 100644
+--- a/base/account/os_account/services/accountmgr/include/osaccount/os_account_database_operator.h
++++ b/base/account/os_account/services/accountmgr/include/osaccount/os_account_database_operator.h
+@@ -38,6 +38,9 @@ public:
+     ErrCode GetCreatedOsAccountNumFromDatabase(const std::string &storeID, int &createdOsAccountNum);
+     ErrCode GetSerialNumberFromDatabase(const std::string &storeID, int64_t &serialNumber);
+     ErrCode GetMaxAllowCreateIdFromDatabase(const std::string &storeID, int &id);
++#ifdef OH_ADAPTER_ANDROID
++    ErrCode ReadOpenedAccountStore(const std::string &key, std::string &value);
++#endif
+     ErrCode GetOsAccountFromDatabase(const std::string &storeID, const int id, OsAccountInfo &osAccountInfo);
+     ErrCode GetOsAccountListFromDatabase(const std::string &storeID, std::vector<OsAccountInfo> &osAccountList);
+     ErrCode GetAccountListFromStoreID(const std::string &storeID, CJsonUnique &accountListJson);

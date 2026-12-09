@@ -1,0 +1,10 @@
+--- a/base/security/selinux_adapter/sepolicy/whitelist/flex/domain_baseline.json
++++ b/base/security/selinux_adapter/sepolicy/whitelist/flex/domain_baseline.json
+@@ -166,6 +166,7 @@
+             "input_debug_hap"
+         ],
+         "native_system_domain": [
++            "zygote_launcher",
+             "ark_aot",
+             "ark_aptool",
+             "hiperf",

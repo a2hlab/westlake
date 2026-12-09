@@ -1,0 +1,128 @@
+--- a/frameworks/base/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
++++ b/frameworks/base/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
+@@ -70,6 +70,51 @@
+ #include "utils/SharedLib.h"
+ namespace hwui_flags = com::android::graphics::hwui::flags;
+ 
++// ---- oh-adapter: SurfaceControl / BLASTBufferQueue / Transaction handles ----
++//
++// The app process has no SurfaceFlinger.  The SurfaceControl, BLASTBufferQueue
++// and SurfaceControl.Transaction objects ViewRootImpl hands this renderer are
++// adapter-owned (liboh_adapter_bridge.so), not android:: objects; the bodies
++// below would sp<>::fromExisting / reinterpret_cast them.  For adapter handles
++// hwui gets nullptr (SkiaPipeline is null-BBQ safe; it draws through the
++// ANativeWindow from setSurface), and adapter Transactions of the BLAST merge /
++// gather entries go to the adapter's OhBlastQueue.  Design:
++// doc/design/core-service/blast_buffer_queue_adapter_design_v3.html 7.3.
++//
++// Hooks are resolved with dlsym on the already-loaded bridge (RTLD_NOLOAD; the
++// JNI loader brings it in RTLD_LOCAL, so RTLD_DEFAULT would not see it) -- the
++// same scheme as the android_view_Surface.cpp patch.  A missing hook or a
++// "not ours" answer keeps the AOSP body unchanged.
++#include <dlfcn.h>
++namespace {
++typedef int (*OhIsOursFn)(long long);
++typedef void (*OhBindRendererFn)(long long, long long);
++typedef int (*OhMergeFn)(long long, long long, long long);
++typedef long long (*OhGatherFn)(long long, long long);
++
++void* ohBridge() {
++    static void* h = dlopen("liboh_adapter_bridge.so", RTLD_NOW | RTLD_NOLOAD);
++    return h;
++}
++template <typename Fn>
++Fn ohHook(const char* name) {
++    void* h = ohBridge();
++    return h != nullptr ? reinterpret_cast<Fn>(dlsym(h, name)) : nullptr;
++}
++bool ohScIsOurs(jlong sc) {
++    static OhIsOursFn fn = ohHook<OhIsOursFn>("oh_sc_is_ours");
++    return sc != 0 && fn != nullptr && fn(static_cast<long long>(sc)) != 0;
++}
++bool ohBbqIsOurs(jlong bbq) {
++    static OhIsOursFn fn = ohHook<OhIsOursFn>("oh_bbq_is_ours");
++    return bbq != 0 && fn != nullptr && fn(static_cast<long long>(bbq)) != 0;
++}
++bool ohTxIsOurs(jlong tx) {
++    static OhIsOursFn fn = ohHook<OhIsOursFn>("oh_tx_is_ours");
++    return tx != 0 && fn != nullptr && fn(static_cast<long long>(tx)) != 0;
++}
++}  // namespace
++
+ namespace android {
+ 
+ using namespace android::uirenderer;
+@@ -240,6 +285,16 @@
+                                                             jlong surfaceControlPtr) {
+ #ifdef __ANDROID__
+     RenderProxy* proxy = reinterpret_cast<RenderProxy*>(proxyPtr);
++    if (ohScIsOurs(surfaceControlPtr)) {
++        // oh-adapter: no android::SurfaceControl exists for it; hwui runs without
++        // one (frame stats come from the adapter window, design 8.1).
++        static std::atomic<bool> logged{false};
++        if (!logged.exchange(true)) {
++            ALOGI("oh-adapter: setSurfaceControl(adapter handle) -> nullptr for hwui");
++        }
++        proxy->setSurfaceControl(nullptr);
++        return;
++    }
+     SurfaceControl* surfaceControl = reinterpret_cast<SurfaceControl*>(surfaceControlPtr);
+     proxy->setSurfaceControl(sp<SurfaceControl>::fromExisting(surfaceControl));
+ #endif
+@@ -249,6 +304,18 @@
+                                                               jlong proxyPtr, jlong bbqPtr) {
+ #ifdef __ANDROID__
+     RenderProxy* proxy = reinterpret_cast<RenderProxy*>(proxyPtr);
++    {
++        // oh-adapter: an adapter OhBlastQueue is remembered by the bridge for
++        // this renderer (merge / gather below) and hwui gets nullptr; 0 unbinds.
++        static OhBindRendererFn bind = ohHook<OhBindRendererFn>("oh_bbq_bind_renderer");
++        if (bbqPtr == 0 && bind != nullptr) {
++            bind(static_cast<long long>(proxyPtr), 0);
++        } else if (ohBbqIsOurs(bbqPtr)) {
++            if (bind != nullptr) bind(static_cast<long long>(proxyPtr), static_cast<long long>(bbqPtr));
++            proxy->setBLASTBufferQueue(nullptr);
++            return;
++        }
++    }
+     BLASTBufferQueue* bbq = reinterpret_cast<BLASTBufferQueue*>(bbqPtr);
+     proxy->setBLASTBufferQueue(sp<BLASTBufferQueue>::fromExisting(bbq));
+ #endif
+@@ -354,6 +421,19 @@
+                                                                    jlong framenumber) {
+ #ifdef __ANDROID__
+     RenderProxy* proxy = reinterpret_cast<RenderProxy*>(ptr);
++    if (ohTxIsOurs(transactionPtr)) {
++        // oh-adapter: an adapter Transaction is not a SurfaceComposerClient one;
++        // the adapter's BLAST queue merges it (design 7.3).
++        static OhMergeFn merge = ohHook<OhMergeFn>("oh_bbq_merge_for_renderer");
++        if (merge != nullptr) {
++            merge(static_cast<long long>(ptr), static_cast<long long>(transactionPtr),
++                  static_cast<long long>(framenumber < 0 ? 0 : framenumber));
++        } else {
++            ALOGE("oh-adapter: mergeWithNextTransaction(adapter tx) but oh_bbq_merge_for_renderer "
++                  "is missing - transaction dropped");
++        }
++        return;
++    }
+     auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionPtr);
+     proxy->mergeWithNextTransaction(transaction, CC_UNLIKELY(framenumber < 0) ? 0 : framenumber);
+ #endif
+@@ -379,6 +459,17 @@
+                                                                        jlong ptr, jlong frameNum) {
+ #ifdef __ANDROID__
+     RenderProxy* proxy = reinterpret_cast<RenderProxy*>(ptr);
++    {
++        // oh-adapter: a renderer bound to an adapter BLAST queue gathers adapter
++        // Transactions, so that the caller's later apply() reaches RS (design 7.3).
++        static OhGatherFn gather = ohHook<OhGatherFn>("oh_bbq_gather_for_renderer");
++        long long ohTx = gather != nullptr
++                ? gather(static_cast<long long>(ptr), static_cast<long long>(frameNum)) : 0;
++        if (ohTx != 0) {
++            return env->NewObject(gTransactionClassInfo.clazz, gTransactionClassInfo.ctor,
++                                  static_cast<jlong>(ohTx));
++        }
++    }
+     SurfaceComposerClient::Transaction* transaction = proxy->gatherPendingTransactions(frameNum);
+     return env->NewObject(gTransactionClassInfo.clazz, gTransactionClassInfo.ctor,
+                           reinterpret_cast<jlong>(transaction));

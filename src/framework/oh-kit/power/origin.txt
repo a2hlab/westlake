@@ -1,0 +1,144 @@
+# origin.txt - pristine file provenance + md5 baseline for oh-kit/power
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# gen/ and gen-idl/ entries: taken from ECS ~/oh/out/wukong100 after a targeted ninja run of only these generated outputs (2026-11-02, IDL plan A, ~/tmp/okit_idl.sh); same standing debt as before (self-run idl_tool).
+# Removed 2 entries deleted upstream by 7.0.0.39 and referenced by nothing else in this module: async_ulsr_callback_ipc_interface_code.h, iasync_ulsr_callback.h
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-09-08.
+# Scope: PowerMgrClient / RunningLock client closure (power domain,
+#        doc/design/sub-service/power_manager_adapter_design_v3.html ch4):
+#        frameworks/native (client + running lock) + inner_api headers + utils.
+# NOTE: the IPowerMgr IPC proxy is NOT part of the OH source tree -- IPowerMgr is
+#       declared by interfaces/inner_api/IPowerMgr.idl and its proxy/stub pair is
+#       produced by idl_tool during the OH build.  Decision (2026-09-08): vendor
+#       the generated proxy under gen-idl/ rather than running idl_tool in our
+#       build (same standing debt as oh-kit/workschedclient).  See the "gen-idl"
+#       section at the end of this file.
+# Format: <md5>  <path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+# ---------------------------------------------------------------------------
+# gen-idl/ - STANDING DEBT: idl_tool output vendored into the repo.
+#
+# Produced by the OH build from interfaces/inner_api/IPowerMgr.idl and copied
+# from ECS ~/oh/out/rk3568/gen/base/powermgr/power_manager/interfaces/inner_api
+# on 2026-09-08.  They are NOT under pristine/ because they have no counterpart
+# path in the OH source tree; patches/ does not apply to them either.
+#
+# Why vendored instead of generated: running idl_tool needs the whole OH gn/
+# ninja graph, which the oh-kit clang-only build chain deliberately does not
+# have.  Same trade-off already taken for oh-kit/workschedclient.
+#
+# Refresh rule: whenever ~/oh is re-synced to a new OH release, re-extract the
+# three files and update the md5 lines below; a silent drift between the
+# vendored proxy and the device's power_mgr_stub is an IPC-code mismatch that
+# only shows up as ERR_TRANSACTION_FAILED at runtime.
+#
+# Format below: <md5>  gen-idl/power_manager/<file>   (under pristine/, so the
+#                baseline check in shim_stage_module covers them too).
+1311bf103b457604895151ce00d5e9eb *base/powermgr/power_manager/frameworks/native/client_lifecycle.cpp
+9e41f463bc3ae9e2d3239c964b8122f0 *base/powermgr/power_manager/frameworks/native/client_lifecycle.h
+ae75a674a6cc0fefa8d2c9ffa225a686 *base/powermgr/power_manager/frameworks/native/power_mgr_client.cpp
+a23caca097046c0b2028c85a554433a8 *base/powermgr/power_manager/frameworks/native/running_lock.cpp
+a6d4a11813d19c75bb35164553d498f4 *base/powermgr/power_manager/frameworks/native/running_lock_info.cpp
+558dcc2342f2852efc77c42d67180d96 *base/powermgr/power_manager/frameworks/native/shutdown/shutdown_client.cpp
+36c59171a31d8ac3568f9f88e4b207fd *base/powermgr/power_manager/frameworks/native/shutdown/takeover_info.cpp
+cedb48a45cea3cdb5bb361bec366e166 *base/powermgr/power_manager/interfaces/inner_api/native/include/hibernate/isync_hibernate_callback.h
+c802baca3c1ddc9ed2e4c2ec2faba15c *base/powermgr/power_manager/interfaces/inner_api/native/include/hibernate/sync_hibernate_callback_ipc_interface_code.h
+4ea934308c13733576c81a9d8d78e24e *base/powermgr/power_manager/interfaces/inner_api/native/include/ipower_mode_callback.h
+0301f6824456ec384c49172941569ec7 *base/powermgr/power_manager/interfaces/inner_api/native/include/ipower_runninglock_callback.h
+ec05e4a39f87521c17ace41631083f79 *base/powermgr/power_manager/interfaces/inner_api/native/include/ipower_state_callback.h
+02677353b32a6b6c724be9beb4c8f95a *base/powermgr/power_manager/interfaces/inner_api/native/include/iproximity_controller.h
+6c86cfe02c16cd66121efe8668e9ab54 *base/powermgr/power_manager/interfaces/inner_api/native/include/irunning_lock_changed_callback.h
+c833c28a458769ad009fd8b737c0ef09 *base/powermgr/power_manager/interfaces/inner_api/native/include/iscreen_common_event_controller.h
+e6eda15987a7f2fac98d5eb2745b3374 *base/powermgr/power_manager/interfaces/inner_api/native/include/iscreen_off_pre_callback.h
+040d05afac1a665a9285e14a14cbc5b7 *base/powermgr/power_manager/interfaces/inner_api/native/include/power_errors.h
+285dd0b849d8d2e2a304504f257d89e5 *base/powermgr/power_manager/interfaces/inner_api/native/include/power_mgr_client.h
+e6e69ab4fdbd30a2d6ba365583b661e6 *base/powermgr/power_manager/interfaces/inner_api/native/include/power_mode_callback_ipc_interface_code.h
+e8a7415156f9bbbd7afad49427024f25 *base/powermgr/power_manager/interfaces/inner_api/native/include/power_mode_info.h
+2508029921c96f8c3533f8ec93f858e2 *base/powermgr/power_manager/interfaces/inner_api/native/include/power_runninglock_callback_ipc_interface_code.h
+826a19b264af7ba039fa1deb35ee81ec *base/powermgr/power_manager/interfaces/inner_api/native/include/power_state_callback_ipc_interface_code.h
+80e7883f4c3b60774a22a792d0b07c00 *base/powermgr/power_manager/interfaces/inner_api/native/include/power_state_machine_info.h
+54d34c973d4599dd56a10e40eeb5b6c6 *base/powermgr/power_manager/interfaces/inner_api/native/include/running_lock.h
+63615281100466a8aeacb7e44a8330d3 *base/powermgr/power_manager/interfaces/inner_api/native/include/running_lock_changed_callback_ipc_interface_code.h
+e8058e2bf3aab3a498f649acfd8909f9 *base/powermgr/power_manager/interfaces/inner_api/native/include/running_lock_info.h
+03fa370d1b557510499d3cdc850cef0f *base/powermgr/power_manager/interfaces/inner_api/native/include/running_lock_token_stub.h
+b13cddf78e0fe777e728d65c5e1ea0e8 *base/powermgr/power_manager/interfaces/inner_api/native/include/screen_off_pre_callback_ipc_interface_code.h
+e8c0ca776c038d9670defde475c09322 *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/async_shutdown_callback_ipc_interface_code.h
+3f0181a283a15711e4dc9bfda273c765 *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/async_shutdown_callback_stub.h
+e2b3317abbdbf779d3a8ee81d2d39f94 *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/iasync_shutdown_callback.h
+8a6be7af21a553f601d31bc9d3644f92 *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/ishutdown_client.h
+5c785474fdd4bafc8d5d3432401c8962 *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/isync_shutdown_callback.h
+3160a9e09f06243fbf154064495d905a *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/itake_over_shutdown_callback.h
+10a8f80acbd0837aa2cad3b0bcf99aa5 *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/itakeover_shutdown_callback.h
+4ae63ebd89a131b947829e910c30fd53 *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/shutdown_client.h
+feaa444a4424ad371ef971f3fe9f5d5f *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/shutdown_priority.h
+20df87902adece41b4bd1e4ac4bfaa30 *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/sync_shutdown_callback_ipc_interface_code.h
+dd4fdd677284a7331ccb0f3e630082d0 *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/sync_shutdown_callback_stub.h
+1bd7451674b6126a45c86a7b1010bd80 *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/takeover_info.h
+f817b18888246789556843f235bba6f0 *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/takeover_shutdown_callback_ipc_interface_code.h
+f0fee89478dc38529e1143a65c3aec9b *base/powermgr/power_manager/interfaces/inner_api/native/include/shutdown/takeover_shutdown_callback_stub.h
+6e68044cf788f8a6a218347ed6c57dc0 *base/powermgr/power_manager/interfaces/inner_api/native/include/suspend/isync_sleep_callback.h
+21becefd7dc9e9ba1a2899cae32c547b *base/powermgr/power_manager/interfaces/inner_api/native/include/suspend/itake_over_suspend_callback.h
+3f264755d497db8e4ca5cad8280816c5 *base/powermgr/power_manager/interfaces/inner_api/native/include/suspend/sleep_priority.h
+e40d57d3a4650afabed9a5ee30db3a43 *base/powermgr/power_manager/interfaces/inner_api/native/include/suspend/sync_sleep_callback_ipc_interface_code.h
+87fa28f9fe9e4d7a614e0ff41e7f3e00 *base/powermgr/power_manager/interfaces/inner_api/native/include/suspend/take_over_callback_ipc_interface_code.h
+1dfe0b8c214eb1cd46ce22967e74af80 *base/powermgr/power_manager/interfaces/inner_api/native/include/suspend/takeover_suspend_priority.h
+8aacd2a9de232acdb9341245c21bfcac *base/powermgr/power_manager/services/zidl/include/ipower_mgr_async.h
+d836ca0d8cc4ca91ad64fc16eb11c785 *base/powermgr/power_manager/services/zidl/include/power_mgr_async_reply.h
+4447399c5daaa4cd26bb2cdb3b8adee0 *base/powermgr/power_manager/services/zidl/include/power_mgr_async_reply_proxy.h
+1ab559493ad9d52c8418e0c999d3f2cb *base/powermgr/power_manager/services/zidl/include/power_mgr_async_reply_stub.h
+38dcabc5316f7c4cdc5eb16b36c42a35 *base/powermgr/power_manager/services/zidl/src/power_mgr_async_reply.cpp
+36721b4ccbbcd048fcf8873e536c35f7 *base/powermgr/power_manager/utils/BUILD.gn
+72126022681fb7b731e598ef92df3088 *base/powermgr/power_manager/utils/ability/BUILD.gn
+12b11fc6fc16cccb25f5e1e00402abee *base/powermgr/power_manager/utils/ability/power_ability.cpp
+e2a3e6e667b042839cd36bca9a9afb29 *base/powermgr/power_manager/utils/appmgr/BUILD.gn
+af51710467ea62de45e2c4cdb2efab40 *base/powermgr/power_manager/utils/appmgr/include/app_manager_utils.h
+43b55b8c0734c57550bc92ba6a6193c7 *base/powermgr/power_manager/utils/appmgr/src/app_manager_utils.cpp
+56038523216db40bb2545d6e3fd0de9d *base/powermgr/power_manager/utils/ffrt/BUILD.gn
+84070a0f51e6cd7c438566915ac3647f *base/powermgr/power_manager/utils/ffrt/include/ffrt_utils.h
+6dea083e571d485dd84dfb396006b59c *base/powermgr/power_manager/utils/ffrt/src/ffrt_utils.cpp
+d4a41597f4c9f0bb8a4c5a1ce5cc2b58 *base/powermgr/power_manager/utils/hookmgr/BUILD.gn
+46dd9ec9d4271f867e44c66d4aea3ea8 *base/powermgr/power_manager/utils/hookmgr/include/power_hookmgr.h
+ff6c91ca9d8a524b20090e42be6dd033 *base/powermgr/power_manager/utils/hookmgr/src/power_hookmgr.cpp
+708d3e531077fcd77895e10e21a6998d *base/powermgr/power_manager/utils/intf_wrapper/BUILD.gn
+c6525143044b07f5347c2f7cc490f650 *base/powermgr/power_manager/utils/intf_wrapper/include/power_ext_intf_wrapper.h
+5587b3b240370e4bfe70d6199e223cc6 *base/powermgr/power_manager/utils/intf_wrapper/src/power_ext_intf_wrapper.cpp
+d0f256318b887e2bf85684365d83e24a *base/powermgr/power_manager/utils/lib_loader/BUILD.gn
+4ed664a0d27353fb6b7e6652073b5d37 *base/powermgr/power_manager/utils/lib_loader/include/interface_loader.h
+f883bfbe742b652f6773c4b3a411a550 *base/powermgr/power_manager/utils/lib_loader/include/library_loader.h
+8f6d6a77b1edb61f58ac7552f66868ae *base/powermgr/power_manager/utils/lib_loader/src/interface_loader.cpp
+171db4c3a978469faca53ccbe58830f6 *base/powermgr/power_manager/utils/lib_loader/src/library_loader.cpp
+47ab25292324cb1930ec1c841342455c *base/powermgr/power_manager/utils/native/include/power_cjson_utils.h
+d5735891a8906893e9eeae30d5086346 *base/powermgr/power_manager/utils/native/include/power_common.h
+1de8671384ff4e7927cb1a5c4598e144 *base/powermgr/power_manager/utils/native/include/power_log.h
+66350ecf98064efed1559af150351e0c *base/powermgr/power_manager/utils/native/include/power_mgr_errors.h
+614e776e55ee300013542132cfb8e74e *base/powermgr/power_manager/utils/native/include/power_time.h
+914e73e18eeb09558c83a0c329b9fe54 *base/powermgr/power_manager/utils/native/include/power_utils.h
+064a6b1f62cce39798414a1f86b4c0a9 *base/powermgr/power_manager/utils/native/include/power_xcollie.h
+47ce55673533fd531a5d2878e49e45cf *base/powermgr/power_manager/utils/native/include/sp_singleton.h
+accaafed260de8bfb704c95f8ac6b1de *base/powermgr/power_manager/utils/native/src/power_utils.cpp
+b8843dbaae439c612e38229c4ad18fb7 *base/powermgr/power_manager/utils/native/src/power_xcollie.cpp
+d29bb06deed7619d6f3c23e576739118 *base/powermgr/power_manager/utils/param/BUILD.gn
+d10d55d292356e88e5e73a06f65cc593 *base/powermgr/power_manager/utils/param/include/sysparam.h
+2df0a4850d5626b766c0cd5d9b35d46c *base/powermgr/power_manager/utils/param/src/sysparam.cpp
+42b37d8ca19fc807fffe53a12027f084 *base/powermgr/power_manager/utils/permission/BUILD.gn
+12d4e9f94b0bee2628e76b24ff692ed8 *base/powermgr/power_manager/utils/permission/include/permission.h
+5cb2f40ecd0762ffcb38f4e58b228ac0 *base/powermgr/power_manager/utils/permission/src/permission.cpp
+773e5d7ca943fefac4aa5b4581b6f0ea *base/powermgr/power_manager/utils/setting/BUILD.gn
+b277406fab287d11b28a9953ca17517a *base/powermgr/power_manager/utils/setting/include/setting_observer.h
+551dc5bf0bb55bb39362d36459228670 *base/powermgr/power_manager/utils/setting/include/setting_provider.h
+22f202f054972ca0740de24e655a4c12 *base/powermgr/power_manager/utils/setting/src/setting_observer.cpp
+2496bdff63633f13fbc78b8b3b986636 *base/powermgr/power_manager/utils/setting/src/setting_provider.cpp
+f65dabf74dba7cde21c98bb2f9142745 *base/powermgr/power_manager/utils/shell/BUILD.gn
+605688d75cb96157e83eb98ed8f766d8 *base/powermgr/power_manager/utils/shell/include/power_shell_command.h
+87348779a17eeb8d8f7af0b2d9173257 *base/powermgr/power_manager/utils/shell/src/main.cpp
+f3271abb3f71b3de1dffa6e5ca11da18 *base/powermgr/power_manager/utils/shell/src/power_shell_command.cpp
+8d74265e430e51b8569b5872063633a7 *base/powermgr/power_manager/utils/vibrator/BUILD.gn
+2ad8ad2d4ce2b83bf2c39d35a972df59 *base/powermgr/power_manager/utils/vibrator/include/power_vibrator.h
+9c19e64c817a9fbdcda4554685989171 *base/powermgr/power_manager/utils/vibrator/include/vibrator_source_parser.h
+679eaf8fc91e25d47f6d1d27990b5133 *base/powermgr/power_manager/utils/vibrator/src/power_vibrator.cpp
+7f073cfeb041cebb72a8a23df46350bb *base/powermgr/power_manager/utils/vibrator/src/vibrator_source_parser.cpp
+2848bc223c907d6df61c05014cab3f9e *gen-idl/power_manager/ipower_mgr.h
+bae0e49035a49f4c896d63a7acffcd87 *gen-idl/power_manager/power_mgr_proxy.h
+e4cd505763cf901912c8dc1462c80237 *gen-idl/power_manager/power_mgr_proxy.cpp
+# 2026-11-04 (.39 closure, approved loop): added from clean ECS ~/oh 7.0.0.39 (gen/ = out/wukong100/gen)
+c97d64e9c99effc5a142ea9568b15e99 *base/powermgr/power_manager/interfaces/inner_api/native/include/ulsr/iulsr_callback.h
+107963e065f4e2bef4e34f05100bafed *base/powermgr/power_manager/interfaces/inner_api/native/include/hibernate/hibernate_callback_priority.h

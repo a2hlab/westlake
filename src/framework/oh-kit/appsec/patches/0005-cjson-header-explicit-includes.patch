@@ -1,0 +1,21 @@
+Include
+
+2026-11-04: + <functional> (CJsonUnique's std::function deleter, :27), exposed once
+oh-kit moved to the clang-r584948b libc++ headers.
+
+--- a/base/security/selinux_adapter/framework/policycoreutils/include/seharmony_cjson.h
++++ b/base/security/selinux_adapter/framework/policycoreutils/include/seharmony_cjson.h
+@@ -17,10 +17,13 @@
+ #define SEHARMONY_CJSON_H
+ 
+ #include <cstdint>
++#include <functional>
+ #include <memory>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string>
++#include <unordered_map>
++#include <vector>
+ #include "cJSON.h"
+ 
+ typedef cJSON CJson;

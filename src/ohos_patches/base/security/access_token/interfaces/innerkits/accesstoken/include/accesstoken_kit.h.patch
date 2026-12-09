@@ -1,0 +1,23 @@
+--- a/base/security/access_token/interfaces/innerkits/accesstoken/include/accesstoken_kit.h
++++ b/base/security/access_token/interfaces/innerkits/accesstoken/include/accesstoken_kit.h
+@@ -154,6 +154,9 @@
+      * @return error code, see access_token_error.h
+      */
+     static int DeleteToken(AccessTokenID tokenID, bool isTokenReserved);
++
++    // BMS shared UID recovery: commit deletion before revoking the cached token.
++    static int DeleteGmsTokenTransactional(AccessTokenID tokenID);
+     /**
+      * @brief Delete claw token info.
+      * @param pid caller pid
+@@ -207,6 +210,10 @@
+      * @return token id if exsit or 0 if not exsit
+      */
+     static AccessTokenID GetHapTokenID(int32_t userID, const std::string& bundleName, int32_t instIndex);
++
++    // Returns the query status. A successful lookup can return INVALID_TOKENID.
++    static int32_t QueryHapTokenID(
++        int32_t userID, const std::string& bundleName, int32_t instIndex, AccessTokenID& tokenId);
+     /**
+      * @brief Query hap token attribute by input prarms.
+      * @param userID user id

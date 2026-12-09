@@ -1,0 +1,13 @@
+--- a/base/security/access_token/interfaces/innerkits/accesstoken/libaccesstoken_sdk.map
++++ b/base/security/access_token/interfaces/innerkits/accesstoken/libaccesstoken_sdk.map
+@@ -23,8 +23,10 @@
+         "OHOS::Security::AccessToken::AccessTokenKit::UpdateHapToken(OHOS::Security::AccessToken::AccessTokenIDEx&, OHOS::Security::AccessToken::UpdateHapInfoParams const&, OHOS::Security::AccessToken::HapPolicyParams const&, OHOS::Security::AccessToken::HapInfoCheckResult&)";
+         "OHOS::Security::AccessToken::AccessTokenKit::DeleteToken(unsigned int)";
+         "OHOS::Security::AccessToken::AccessTokenKit::DeleteToken(unsigned int, bool)";
++        "OHOS::Security::AccessToken::AccessTokenKit::DeleteGmsTokenTransactional(unsigned int)";
+         "OHOS::Security::AccessToken::AccessTokenKit::DeleteToolTokenByPid(int)";
+         "OHOS::Security::AccessToken::AccessTokenKit::GetHapTokenID(int, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, int)";
++        "OHOS::Security::AccessToken::AccessTokenKit::QueryHapTokenID(int, std::__h::basic_string<char, std::__h::char_traits<char>, std::__h::allocator<char>> const&, int, unsigned int&)";
+         "OHOS::Security::AccessToken::AccessTokenKit::GetHapTokenInfo(unsigned int, OHOS::Security::AccessToken::HapTokenInfo&)";
+         "OHOS::Security::AccessToken::AccessTokenKit::GetTokenIDByUserID(int, std::__h::unordered_set<unsigned int, std::__h::hash<unsigned int>, std::__h::equal_to<unsigned int>, std::__h::allocator<unsigned int>>&)";
+         "OHOS::Security::AccessToken::AccessTokenKit::GetNativeTokenInfo(unsigned int, OHOS::Security::AccessToken::NativeTokenInfo&)";

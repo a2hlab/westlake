@@ -1,0 +1,65 @@
+--- a/foundation/multimedia/audio_framework/services/audio_service/common/src/dfx/dfx_msg_manager.cpp
++++ b/foundation/multimedia/audio_framework/services/audio_service/common/src/dfx/dfx_msg_manager.cpp
+@@ -20,7 +20,7 @@
+ #include <algorithm>
+ 
+ #include "dfx_msg_manager.h"
+-#include "hisysevent.h"
++// oh-kit(audio_policy): hisysevent.h dropped (statistics upload no-op)
+ #include "audio_common_log.h"
+ #include "parameters.h"
+ #include "media_monitor_manager.h"
+@@ -655,25 +655,7 @@
+ {
+     CHECK_AND_RETURN_LOG(result != nullptr, "result is null");
+     CHECK_AND_RETURN(IsHiviewUeEnable());
+-    auto ret = HiSysEventWrite(HiviewDFX::HiSysEvent::Domain::AUDIO, "PLAY_AUDIO_STATS",
+-        HiviewDFX::HiSysEvent::EventType::STATISTIC,
+-        "APP_NAME", result->appName,
+-        "APP_VERSION", result->appVersion,
+-        "INTERRUPT_ACTION", result->interruptActions,
+-        "INTERRUPT_TIMESTAMP", result->interruptTimestamp,
+-        "INTERRUPT_INFO", result->interruptInfo,
+-        "INTERRUPT_EFFECT", result->interruptEffect,
+-        "RENDERER_ACTION", result->rendererActions,
+-        "RENDERER_TIMESTAMP", result->renderTimestamp,
+-        "RENDERER_INFO", result->renderInfo,
+-        "RENDERER_STATS", result->rendererStats,
+-        "RECORDER_ACTION", result->capturerActions,
+-        "RECORDER_TIMESTAMP", result->capturerTimestamp,
+-        "RECORDER_INFO", result->capturerInfo,
+-        "RECORDER_STATS", result->capturerStat,
+-        "APP_STATE", result->appState,
+-        "APP_STATE_TIMESTAMP", result->appStateTimestamp,
+-        "SUMMARY", result->summary);
++    int32_t ret = 0;  // oh-kit: HiSysEventWrite(PLAY_AUDIO_STATS) dropped — statistics upload only
+     if (ret) {
+         AUDIO_ERR_LOG("write event fail: PLAY_AUDIO_STATS, ret = %{public}d", ret);
+     }
+--- a/foundation/multimedia/audio_framework/services/audio_service/common/src/dfx/audio_stream_concurrency_detector.cpp
++++ b/foundation/multimedia/audio_framework/services/audio_service/common/src/dfx/audio_stream_concurrency_detector.cpp
+@@ -18,7 +18,7 @@
+ 
+ #include "audio_stream_concurrency_detector.h"
+ 
+-#include "hisysevent.h"
++// oh-kit(audio_policy): hisysevent.h dropped (statistics upload no-op)
+ #include "audio_common_log.h"
+ #include "audio_utils.h"
+ #include "parameter.h"
+@@ -38,14 +38,7 @@
+         info.updateTimes.push_back(streamConcurrInfoMap_[info.uid][info.usage][streamId].updateTime);
+     }
+ 
+-    auto ret = HiSysEventWrite(HiviewDFX::HiSysEvent::Domain::AUDIO, "STREAM_CONCURRENCY_DETECTOR",
+-        HiviewDFX::HiSysEvent::EventType::STATISTIC,
+-        "UID", static_cast<uint32_t>(info.uid),
+-        "APPNAME", info.appName,
+-        "STREAMUSAGE", static_cast<uint32_t>(info.usage),
+-        "STREAMIDS", info.streamIds,
+-        "STARTTIME", info.startTimes,
+-        "UPDATETIME", info.updateTimes);
++    int32_t ret = 0;  // oh-kit: HiSysEventWrite(STREAM_CONCURRENCY_DETECTOR) dropped — statistics upload only
+ 
+     CHECK_AND_RETURN_LOG(!ret, "write event fail: AUDIO_STREAM_CONCURRENCY_DETECTOR, ret = %{public}d", ret);
+ }

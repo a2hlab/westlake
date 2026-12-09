@@ -1,0 +1,43 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/account_helper.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/account_helper.cpp
+@@ -47,15 +47,40 @@
+ #endif
+ }
+ 
++#ifdef OH_ADAPTER_ANDROID
++StartupAccountState AccountHelper::ReadStartupAccountState(int32_t userId)
++{
++#ifdef ACCOUNT_ENABLE
++    bool complete = false;
++    const auto result = AccountSA::OsAccountManager::IsOsAccountCompleted(userId, complete);
++    if (result == ERR_ACCOUNT_COMMON_ACCOUNT_NOT_EXIST_ERROR) {
++        return StartupAccountState::Absent;
++    }
++    if (result == ERR_OK) {
++        return complete ? StartupAccountState::Present : StartupAccountState::Incomplete;
++    }
++#endif
++    return StartupAccountState::Unknown;
++}
++#endif
++
+ void AccountHelper::QueryAllCreatedOsAccounts(std::set<int32_t> &userIds)
+ {
+ #ifdef ACCOUNT_ENABLE
++#ifdef OH_ADAPTER_ANDROID
++    // The identifiers endpoint is a pure Account inventory read on adapter builds.
++    std::vector<int32_t> ids;
++    if (AccountSA::OsAccountManager::GetOsAccountLocalIds(ids) == ERR_OK) {
++        userIds.insert(ids.begin(), ids.end());
++    }
++#else
+     std::vector<AccountSA::OsAccountInfo> osAccountInfos;
+     if (AccountSA::OsAccountManager::QueryAllCreatedOsAccounts(osAccountInfos) == 0) {
+         for (AccountSA::OsAccountInfo acct : osAccountInfos) {
+             userIds.insert(acct.GetLocalId());
+         }
+     }
++#endif
+ #else
+     APP_LOGI("ACCOUNT_ENABLE is false");
+     // ACCOUNT_ENABLE is false, do nothing .

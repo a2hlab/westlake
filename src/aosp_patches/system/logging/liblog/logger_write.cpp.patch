@@ -1,0 +1,76 @@
+--- a/system/logging/liblog/logger_write.cpp
++++ b/system/logging/liblog/logger_write.cpp
+@@ -108,12 +108,28 @@
+ }
+ #endif
+ 
++#if defined(__ANDROID__)
++// [OH adapter] The hilogd write end, defined in oh_hilog_transport.cpp
++// (framework/app-bridge/liblog-hilog/, COPY'd into this directory by
++// apply_bionic_runtime_patches).  Target only: the host variant of liblog
++// (linked into soong host tools such as aidl) does not compile that file and
++// has no hilogd, so it keeps the stock paths below.
++extern "C" void __oh_hilog_close();
++extern "C" void __oh_hilog_write_log_message(const struct __android_log_message* log_message);
++#endif
++
+ /*
+  * Release any logger resources. A new log write will immediately re-acquire.
+  */
+ void __android_log_close() {
+ #ifdef __ANDROID__
+   LogdClose();
++  // [OH adapter] Close the hilog write end too.  Zygote's ForkCommon calls this
++  // so that no logging fd is open when it builds the descriptor table from
++  // /proc/self/fd (com_android_internal_os_Zygote.cpp); LogdClose() only knows
++  // about logd, so without this the hilog socket stays open and the fork aborts
++  // on it.  The transport also keeps logging quiet until the fork completes.
++  __oh_hilog_close();
+ #endif
+ }
+ 
+@@ -337,6 +353,18 @@
+                                               const struct timespec* timestamp) {
+   if (log_to_file_if_overridden(log_message)) return;
+ 
++#if defined(__ANDROID__)
++  // [OH adapter] OH has no /dev/socket/logdw, so the stock body below would drop
++  // every message silently.  This function is reached without going through
++  // __android_log_write_log_message's dispatcher: libbase calls
++  // __android_log_logd_logger() directly (logging.cpp LogdLogChunk), and that
++  // is the default logger ART installs (libartbase logging.cc, LogdLogger).
++  // Route it to the same hilogd write end the dispatcher path uses: one socket
++  // client, one protocol implementation.  hilogd stamps each record on
++  // receipt, so a caller-supplied timestamp is not carried over.
++  (void)timestamp;
++  __oh_hilog_write_log_message(log_message);
++#else
+   int buffer_id = log_message->buffer_id == LOG_ID_DEFAULT ? LOG_ID_MAIN : log_message->buffer_id;
+ 
+   struct iovec vec[3];
+@@ -349,6 +377,7 @@
+   vec[2].iov_len = strlen(log_message->message) + 1;
+ 
+   write_to_log(static_cast<log_id_t>(buffer_id), vec, 3, timestamp);
++#endif
+ }
+ 
+ int __android_log_write(int prio, const char* tag, const char* msg) {
+@@ -374,7 +403,17 @@
+   }
+ #endif
+ 
++#if defined(__ANDROID__)
++  // [OH adapter] Hardwired on purpose instead of calling logger_function.
++  // That pointer is filled by __android_log_set_logger(), which the transport
++  // calls from a load-time constructor; in the app process it was measured
++  // (2026-08-10, AOSP 14, paired probe) not to reach hilogd, and every
++  // AOSP-tagged log in the app went silent.  Known deviation: a logger an app
++  // installs with __android_log_set_logger() is not called.
++  __oh_hilog_write_log_message(log_message);
++#else
+   logger_function(log_message);
++#endif
+ }
+ 
+ int __android_log_buf_write(int log_id, int prio, const char* tag, const char* msg) {

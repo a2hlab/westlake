@@ -1,0 +1,19 @@
+--- a/foundation/multimedia/media_foundation/src/osal/utils/util.cpp	2026-09-16 17:42:59.189849093 +0800
++++ b/foundation/multimedia/media_foundation/src/osal/utils/util.cpp	2026-09-16 17:42:59.197849447 +0800
+@@ -43,13 +43,9 @@
+ }
+ #else
+ #include <unistd.h>
+-#ifdef __cplusplus
+-extern "C" {
+-#endif
+-#include "libavutil/error.h"
+-#ifdef __cplusplus
+-};
+-#endif
++// oh-kit: libavutil/error.h removed -- AVStrError() under MEDIA_OHOS does not
++// use ffmpeg (returns an empty errbuf); the include is dead weight that would
++// drag the whole ffmpeg dependency into the IPC-only client.
+ #endif
+ 
+ #define ERROR_MAX_STRING_SIZE 64

@@ -1,0 +1,50 @@
+--- a/frameworks/base/core/java/android/view/WindowManagerGlobal.java
++++ b/frameworks/base/core/java/android/view/WindowManagerGlobal.java
+@@ -232,6 +232,23 @@
+             return sWindowManagerService;
+         }
+         synchronized (WindowManagerGlobal.class) {
++                // [OH_ADAPTER B.40] Delegate to OHEnvironment system-classloader factory
++                if (sWindowManagerService == null) {
++                    try {
++                        Class<?> envClass = Class.forName("adapter.core.OHEnvironment");
++                        Boolean isOH = (Boolean) envClass.getMethod("isOHEnvironment").invoke(null);
++                        if (Boolean.TRUE.equals(isOH)) {
++                            Object adapter = envClass.getMethod("getWindowManagerAdapter").invoke(null);
++                            if (adapter != null) {
++                                sWindowManagerService = (IWindowManager) adapter;
++                                return sWindowManagerService;
++                            }
++                        }
++                    } catch (Throwable t) {
++                        android.util.Log.w("WindowManagerGlobal",
++                            "OH adapter (WMS) init failed, falling back: " + t);
++                    }
++                }
+             if (sWindowManagerService == null) {
+                 sWindowManagerService = IWindowManager.Stub.asInterface(
+                         ServiceManager.getService("window"));
+@@ -257,6 +274,23 @@
+     @UnsupportedAppUsage
+     public static IWindowSession getWindowSession() {
+         synchronized (WindowManagerGlobal.class) {
++                // [OH_ADAPTER B.40] Delegate to OHEnvironment system-classloader factory
++                if (sWindowSession == null) {
++                    try {
++                        Class<?> envClass = Class.forName("adapter.core.OHEnvironment");
++                        Boolean isOH = (Boolean) envClass.getMethod("isOHEnvironment").invoke(null);
++                        if (Boolean.TRUE.equals(isOH)) {
++                            Object adapter = envClass.getMethod("getWindowSessionAdapter").invoke(null);
++                            if (adapter != null) {
++                                sWindowSession = (IWindowSession) adapter;
++                                return sWindowSession;
++                            }
++                        }
++                    } catch (Throwable t) {
++                        android.util.Log.w("WindowManagerGlobal",
++                            "OH adapter (Session) init failed, falling back: " + t);
++                    }
++                }
+             if (sWindowSession == null) {
+                 try {
+                     // Emulate the legacy behavior.  The global instance of InputMethodManager

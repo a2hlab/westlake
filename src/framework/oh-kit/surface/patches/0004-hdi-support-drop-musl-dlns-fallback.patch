@@ -1,0 +1,26 @@
+# oh-shim patch - drop the musl dlns fallback in
+# drivers/hdf_core/adapter/uhdf2/hdi/src/hdi_support.cpp
+#
+# OpenHdiServiceImpl tries a plain dlopen first and falls back to musl
+# linker-namespace API (Dl_namespace / dlns_get("passthrough") / dlopen_ns)
+# - an OH-musl extension that does not exist in Bionic. The whole function
+# serves HDI PASSTHROUGH mode: loading the driver impl .so into the calling
+# process. In the Bionic App process that mode is architecturally
+# unavailable anyway (the target impl libs are musl binaries), so the
+# fallback is removed and the plain-dlopen failure path stays - it already
+# logs HDF_LOGE and returns HDF_FAILURE, loud and honest. The real path for
+# this process is IPC: IServiceManager::Get -> GetService -> proxy.
+--- a/drivers/hdf_core/adapter/uhdf2/hdi/src/hdi_support.cpp
++++ b/drivers/hdf_core/adapter/uhdf2/hdi/src/hdi_support.cpp
+@@ -160,11 +160,7 @@
+ static int32_t OpenHdiServiceImpl(const LibImplInfo& libInfo, const std::string& interfaceName, HdiImpl &hdiImpl)
+ {
+     const std::string &libName = libInfo.libraryName;
+-    Dl_namespace ns_ps;
+     hdiImpl.handler = dlopen(libName.c_str(), RTLD_LAZY);
+-    if ((hdiImpl.handler == nullptr) && !dlns_get("passthrough", &ns_ps)) {
+-        hdiImpl.handler = dlopen_ns(&ns_ps, libName.c_str(), RTLD_LAZY);
+-    }
+     if (hdiImpl.handler == nullptr) {
+         HDF_LOGE("%{public}s dlopen '%{public}s' failed.", __func__, libName.c_str());
+         return HDF_FAILURE;

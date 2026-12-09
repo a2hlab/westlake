@@ -1,0 +1,80 @@
+# ============================================================================
+# oh-kit module manifest — display buffer VDI, rk3568 (liboh_kit_display_buffer_vdi)
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: doc/design/core-service/surface_texture_adapter_design.html 6.5
+#
+# The vendor half of OH's display-buffer HDI passthrough chain, as the App
+# process needs it: libmapper_service (sibling module display_mapper) dlopen's
+# "libdisplay_buffer_vdi_impl.z.so" and dlsym's CreateDisplayBufferVdi /
+# DestroyDisplayBufferVdi.  On the device that library is a musl build in
+# /vendor/lib/passthrough, which a Bionic process cannot load; this module is the
+# same source compiled for the Bionic world and reached through a same-named
+# symlink in /system/android/lib/oh-kit (deploy_update.sh).
+#
+# rk3568 folds three OH libraries into one here (link structure only, no source
+# change): libdisplay_buffer_vdi_impl (display_buffer_vdi_impl.cpp) ->
+# libdisplay_buffer_vendor (display_gralloc_gbm.cpp) -> libhigbm_vendor
+# (hi_gbm.cpp) -> third_party/libdrm (xf86drm*.c, OH BUILD.gn source list).
+#
+# What the App actually exercises: Mmap = mmap(fd), Unmap = munmap,
+# Flush/InvalidateCache = ioctl(DMA_BUF_IOCTL_SYNC), FreeMem = munmap + close.
+# GbmAllocMem (gbm over DRM) is compiled but only allocator_host calls it; the
+# App allocates through the allocator IPC proxy.  The constructor opens
+# /dev/dri/renderD128 for the gbm device and tolerates failure (logs only).
+# ============================================================================
+
+SHIM_NAME=display_buffer_vdi
+SHIM_SA_ID=-
+SHIM_TOKEN=-
+
+SHIM_OUTBOUND=()
+SHIM_REVERSE=()
+SHIM_VALUES=("IDisplayBufferVdi (CreateDisplayBufferVdi C entry)" "BufferHandle mmap/munmap/DMA_BUF_IOCTL_SYNC")
+
+SHIM_TRIMS=()
+SHIM_DEPS=(utils hilog)
+RK=device/soc/rockchip/rk3568/hardware/display
+DRM=third_party/libdrm
+
+SHIM_SRC_FILES=(
+    "$RK/src/display_gralloc/display_buffer_vdi_impl.cpp"   # IDisplayBufferVdi impl + CreateDisplayBufferVdi
+    "$RK/src/display_gralloc/display_gralloc_gbm.cpp"       # Gbm{AllocMem,FreeMem,Mmap,Unmap,Flush,Invalidate}
+    "$RK/src/display_gralloc/hi_gbm.cpp"                    # gbm device / bo over DRM ioctls
+    "$DRM/xf86drm.c"                                        # libdrm (OH third_party BUILD.gn source list)
+    "$DRM/xf86drmHash.c"
+    "$DRM/xf86drmMode.c"
+    "$DRM/xf86drmRandom.c"
+)
+SHIM_SRC_GLOBS=()
+SHIM_SRC_EXCLUDE=()
+
+SHIM_INC_TREES=(
+    "$DRM/include"                                          # drm/ (drm.h, drm_mode.h, drm_fourcc.h ...)
+)
+SHIM_INC_DIRS=(
+    "$RK/include"                                           # display_gralloc_private.h
+    "$RK/src/display_gralloc"                               # hi_gbm.h, hisilicon_drm.h, display_gralloc_gbm.h
+    "$DRM"                                                  # xf86drm.h, libdrm_macros.h ...
+    "$DRM/include/drm"
+    "drivers/peripheral/display/utils/include"              # display_log.h
+    "drivers/peripheral/display/buffer/hdi_service/include" # idisplay_buffer_vdi.h
+    "drivers/peripheral/base"                               # buffer_handle.h (HDI spelling), hdf_trace.h
+    # sibling shim headers
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"   # securec.h
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "surface:drivers/hdf_core/interfaces/inner_api/utils"   # hdf_base.h, hdf_log.h, hdf_dlist.h
+    "surface:drivers/hdf_core/interfaces/inner_api/osal/uhdf"  # hdf_types.h, hdf_log_adapter.h
+    "gen/drivers/interface/display/composer"                # v1_0/display_composer_type.h (IDL-generated, this module's pristine)
+    "drivers/interface/display/composer/hdifd_parcelable"   # hdifd_parcelable.h (parcel.h from ipc sibling)
+    "surface:gen/drivers/interface/display/buffer"          # v1_2/display_buffer_type.h (IDL-generated)
+    "surface:gen/drivers/interface/display/graphic/common"
+    "surface:gen/drivers/interface"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/buffer_handle"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+)
+# rk3568 display BUILD.gn cflags + third_party/libdrm BUILD.gn cflags.
+# -DANDROID: AOSP's build system defines it globally; libdrm_macros.h picks its
+# 32-bit Bionic drm_mmap (mmap64 + 4 KiB offset check) on `ANDROID && !__LP64__`
+# and otherwise lands in the large-file static assert that Bionic arm32 fails.
+SHIM_DEFINES=(-DGRALLOC_GBM_SUPPORT -Wno-macro-redefined -DMAJOR_IN_SYSMACROS=1 -Wno-deprecated-declarations -Wno-enum-conversion -DANDROID)

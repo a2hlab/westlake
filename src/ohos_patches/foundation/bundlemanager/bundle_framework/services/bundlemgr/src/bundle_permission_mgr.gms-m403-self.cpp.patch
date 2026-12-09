@@ -1,0 +1,35 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_permission_mgr.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_permission_mgr.cpp
+@@ -653,6 +653,20 @@
+     }
+     int32_t callingUid = IPCSkeleton::GetCallingUid();
+     LOG_D(BMS_TAG_DEFAULT, "start, callingUid: %{public}d", callingUid);
++#ifdef OH_ADAPTER_ANDROID
++    if (bundleName == "com.google.android.gsf" || bundleName == "com.google.android.gms") {
++        const uint32_t token = IPCSkeleton::GetCallingTokenID();
++        if (callingUid < 0 || token == 0 || token == static_cast<uint32_t>(callingUid)) {
++            return false;
++        }
++        constexpr int32_t application = static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_WITH_APPLICATION);
++        BundleInfo own;
++        return dataMgr->GetBundleInfoV9(bundleName, application, own, callingUid / Constants::BASE_USER_RANGE) == ERR_OK &&
++            own.name == bundleName && own.uid == callingUid && own.applicationInfo.uid == callingUid &&
++            own.applicationInfo.bundleName == bundleName && own.appIndex == 0 && own.applicationInfo.appIndex == 0 &&
++            own.applicationInfo.bundleType == BundleType::APP_ANDROID && own.applicationInfo.accessTokenId == token;
++    }
++#endif
+     std::string callingBundleName;
+     if (dataMgr->GetNameForUid(callingUid, callingBundleName) != ERR_OK) {
+         return false;
+@@ -669,6 +683,11 @@
+
+ bool BundlePermissionMgr::IsBundleSelfCalling(const std::string &bundleName, const int32_t &appIndex)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    if (bundleName == "com.google.android.gsf" || bundleName == "com.google.android.gms") {
++        return appIndex == 0 && IsBundleSelfCalling(bundleName);
++    }
++#endif
+     auto dataMgr = DelayedSingleton<BundleMgrService>::GetInstance()->GetDataMgr();
+     if (dataMgr == nullptr) {
+         LOG_E(BMS_TAG_DEFAULT, "DataMgr is nullptr");

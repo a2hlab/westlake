@@ -1,0 +1,38 @@
+package adapter.packagemanager;
+
+/** Current BMS/verified-installer signer and installation evidence; never a name-only grant. */
+public final class GmsPackageTrust {
+    private GmsPackageTrust() {}
+    public static BmsInstallationIdentity currentIdentity(String name) {
+        GmsBmsCatalogue.Entry entry=GmsBmsCatalogue.current().get(name);
+        if(entry==null)throw new IllegalStateException("Installation absent from complete catalogue");
+        return entry.identity;
+    }
+    public static boolean signedCore(String name,int uid) {
+        String pin="com.google.android.gms".equals(name)?"5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402":
+                ("com.google.android.gsf".equals(name)||"com.android.vending".equals(name))?"7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053":null;
+        if(pin==null)return false;
+        GmsBmsCatalogue.Entry first=GmsBmsCatalogue.current().get(name);
+        if(first==null||!first.enabled||first.identity.uid!=uid||!pin.equals(first.fingerprint))return false;
+        first.identity.requireSame(currentIdentity(name));
+        GmsBmsCatalogue.Entry last=GmsBmsCatalogue.current().get(name);
+        return last!=null&&last.enabled&&first.identity.equals(last.identity)&&pin.equals(last.fingerprint);
+    }
+    public static boolean provider(BmsInstallationIdentity caller,BmsInstallationIdentity owner,boolean exported) {
+        caller.requireSame(currentIdentity(caller.packageName));
+        owner.requireSame(currentIdentity(owner.packageName));
+        boolean allowed=exported&&caller.uid/200000==owner.uid/200000&&signedCore(caller.packageName,caller.uid)&&signedCore(owner.packageName,owner.uid);
+        caller.requireSame(currentIdentity(caller.packageName));
+        owner.requireSame(currentIdentity(owner.packageName));
+        return allowed;
+    }
+    public static boolean ownerQueryCaller() {
+        if(!adapter.core.GmsM403Flags.visibility())return false;
+        try {
+            int uid=android.os.Binder.getCallingUid();
+            String name=adapter.activity.D2OperationPermission.hasOperationScope()?adapter.activity.D2OperationPermission.authenticatedPackage():
+                    uid==android.os.Process.myUid()&&android.os.Binder.getCallingPid()==android.os.Process.myPid()?adapter.core.GmsM403Runtime.principal().packageName:null;
+            return ("com.google.android.gms".equals(name)||"com.android.vending".equals(name))&&signedCore(name,uid);
+        }catch(RuntimeException unknown){return false;}
+    }
+}

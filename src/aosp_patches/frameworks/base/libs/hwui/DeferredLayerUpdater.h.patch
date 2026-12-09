@@ -1,0 +1,28 @@
+--- a/frameworks/base/libs/hwui/DeferredLayerUpdater.h
++++ b/frameworks/base/libs/hwui/DeferredLayerUpdater.h
+@@ -75,6 +75,10 @@
+     }
+ 
+     void setSurfaceTexture(AutoTextureRelease&& consumer);
++    // oh-adapter: the SurfaceTexture is the adapter's OhSurfaceTexture over
++    // OH_NativeImage (no AHardwareBuffer / gralloc).  Exclusive with
++    // mSurfaceTexture; the caller has already taken one oh_st_ref for us.
++    void setOhSurfaceTexture(void* ohSurfaceTexture);
+ 
+     void updateTexImage() { mUpdateTexImage = true; }
+ 
+@@ -152,6 +156,14 @@
+     int mAlpha = 255;
+     SkBlendMode mMode = SkBlendMode::kSrcOver;
+     AutoTextureRelease mSurfaceTexture;
++    // oh-adapter path (DeferredLayerUpdater.cpp "OH_NativeImage path").
++    void* mOhSurfaceTexture = nullptr;
++    uint32_t mOhTexId = 0;          // GL_TEXTURE_EXTERNAL_OES owned by this layer
++    bool mOhAttached = false;
++    int mOhLastW = 0;               // last size published to the producer window
++    int mOhLastH = 0;
++    void applyOh();
++    void destroyOhTexture();
+     SkMatrix* mTransform;
+     bool mGLContextAttached;
+     bool mUpdateTexImage;

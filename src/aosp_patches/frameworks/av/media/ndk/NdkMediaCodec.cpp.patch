@@ -1,0 +1,51 @@
+--- a/frameworks/av/media/ndk/NdkMediaCodec.cpp
++++ b/frameworks/av/media/ndk/NdkMediaCodec.cpp
+@@ -41,6 +41,23 @@
+ #include <media/stagefright/MediaErrors.h>
+ #include <media/MediaCodecBuffer.h>
+ #include <android/native_window.h>
++#include <dlfcn.h>
++
++// oh-adapter (video_decode_adapter_design.html ch6): an adapter-owned
++// ANativeWindow (the project's SurfaceTexture / SurfaceView producer windows)
++// is an oh_anw_wrap shim, not an android::Surface, so the two (Surface*) casts
++// below must not see it.  oh_anw_is_ours() lives in the adapter bridge, which
++// the zygote has already loaded (RTLD_NOLOAD: never what loads it).
++namespace {
++bool ohIsAdapterWindow(ANativeWindow* window) {
++    typedef int (*IsOursFn)(const void*);
++    static IsOursFn fn = [] {
++        void* h = dlopen("liboh_adapter_bridge.so", RTLD_NOW | RTLD_NOLOAD);
++        return h ? reinterpret_cast<IsOursFn>(dlsym(h, "oh_anw_is_ours")) : nullptr;
++    }();
++    return window != nullptr && fn != nullptr && fn(window) != 0;
++}
++}  // namespace
+ 
+ using namespace android;
+ 
+@@ -591,7 +608,12 @@
+     ALOGV("configure with format: %s", dupNativeFormat->debugString(0).c_str());
+     sp<Surface> surface = NULL;
+     if (window != NULL) {
+-        surface = (Surface*) window;
++        if (ohIsAdapterWindow(window)) {
++            // oh-adapter: raw pointer entry, consumed by OhCodec (MediaCodec.cpp patch).
++            dupNativeFormat->setPointer("oh-native-window", window);
++        } else {
++            surface = (Surface*) window;
++        }
+     }
+ 
+     status_t err = mData->mCodec->configure(dupNativeFormat, surface,
+@@ -858,6 +880,10 @@
+ 
+ EXPORT
+ media_status_t AMediaCodec_setOutputSurface(AMediaCodec *mData, ANativeWindow* window) {
++    if (ohIsAdapterWindow(window)) {
++        // oh-adapter: see AMediaCodec_configure.
++        return translate_error(mData->mCodec->setOhWindow(window));
++    }
+     sp<Surface> surface = NULL;
+     if (window != NULL) {
+         surface = (Surface*) window;

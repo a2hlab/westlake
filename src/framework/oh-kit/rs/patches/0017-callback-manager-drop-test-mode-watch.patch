@@ -1,0 +1,25 @@
+# oh-shim patch - B2 trim in
+# render_service_base/src/transaction/rs_transaction_data_callback_manager.cpp
+#
+# The ctor's RSSystemProperties::WatchSystemProperty call live-rewatches the
+# DEBUG toggle sys.graphic.openTestModeTrace (its callback merely refreshes
+# isDebugEnabled_). WatchSystemProperty was cut as a dead export by patch
+# 0012, and behind it sits begetutil WatchParameter = the whole init watcher
+# agent IPC stack (IWatcherManager SA + IWatcher callback stub) - porting
+# that for a live debug-trace toggle is out of proportion (0012's own
+# verdict: port for real when a real caller shows up; this caller is itself
+# DFX). The initial GetTransactionDataTraceEnabled() read stays, so the
+# toggle still works at process start; it just does not hot-reload.
+# TransactionChangedCallback stays defined (5 lines, refs only the in-set
+# sysprops TU).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/transaction/rs_transaction_data_callback_manager.cpp	2026-08-06 10:58:31.906835200 +0800
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/transaction/rs_transaction_data_callback_manager.cpp	2026-08-06 10:58:31.956486900 +0800
+@@ -87,8 +87,6 @@
+ RSTransactionDataCallbackManager::RSTransactionDataCallbackManager()
+ {
+     isDebugEnabled_ = RSSystemProperties::GetTransactionDataTraceEnabled();
+-    RSSystemProperties::WatchSystemProperty(
+-        GRAPHIC_TEST_MODE_TRACE_NAME, TransactionChangedCallback, nullptr);
+ }
+ 
+ void RSTransactionDataCallbackManager::TransactionChangedCallback(const char* key, const char* value, void* context)

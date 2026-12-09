@@ -1,0 +1,19 @@
+--- a/frameworks/base/core/java/android/app/ActivityThread.java
++++ b/frameworks/base/core/java/android/app/ActivityThread.java
+@@ -8306,6 +8306,16 @@
+             try {
+                 timestampApplicationOnCreateNs = SystemClock.uptimeNanos();
+                 mInstrumentation.callApplicationOnCreate(app);
++                if (!data.restrictedBackupMode
++                        && ContextImpl.d2StorageEnabled()) {
++                    try {
++                        Class<?> d2 = Class.forName("adapter.activity.D2RemoteServiceBindings");
++                        d2.getMethod("start", Application.class, String.class)
++                                .invoke(null, app, data.processName);
++                    } catch (ReflectiveOperationException | LinkageError unavailable) {
++                        android.util.Log.w("ActivityThread", "D2 service endpoint unavailable", unavailable);
++                    }
++                }
+             } catch (Exception e) {
+                 timestampApplicationOnCreateNs = 0;
+                 if (!mInstrumentation.onException(app, e)) {

@@ -1,0 +1,18 @@
+--- a/base/security/access_token/services/accesstokenmanager/main/cpp/include/service/accesstoken_manager_service.h
++++ b/base/security/access_token/services/accesstokenmanager/main/cpp/include/service/accesstoken_manager_service.h
+@@ -87,6 +87,7 @@
+     int32_t SetPermissionStatusWithPolicy(
+         AccessTokenID tokenID, const std::vector<std::string>& permissionList, int32_t status, uint32_t flag) override;
+     int DeleteToken(AccessTokenID tokenID, bool isTokenReserved) override;
++    int DeleteGmsTokenTransactional(AccessTokenID tokenID) override;
+     int GetTokenType(AccessTokenID tokenID);
+     int GetTokenType(AccessTokenID tokenID, int32_t& tokenType) override;
+     int32_t GetHapTokenID(
+@@ -166,6 +167,7 @@
+     int32_t CallbackExit(uint32_t code, int32_t result) override;
+ 
+ private:
++    int DeleteHapToken(AccessTokenID tokenID, bool isTokenReserved, bool transactional);
+     void GetValidConfigFilePathList(std::vector<std::string>& pathList);
+     bool GetConfigGrantValueFromFile(std::string& fileContent);
+     void SetFlagIfNeed(const AccessTokenServiceConfig& atConfig, int32_t& cancelTime, uint32_t& parseConfigFlag);

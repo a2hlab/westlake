@@ -1,0 +1,30 @@
+# oh-kit/vsync patch 0001 - drop the ffrt qos.h dependency of
+# vsync_receiver.cpp.  Single use is SetThreadQos(QOS_USER_INTERACTIVE),
+# a scheduling-priority hint on the vsync callback thread; ffrt is not
+# ported into the Bionic app process.  Frame delivery is unaffected —
+# only the priority boost is gone (revisit if frame jitter shows up).
+# Regenerated 2026-11-02 against OH 7.0.0.39 (OH U4 step 4).
+--- a/foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_receiver.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_receiver.cpp
+@@ -32,7 +32,9 @@
+ #include "vsync_log.h"
+ #include "sandbox_utils.h"
+ #include <rs_trace.h>
+-#include "qos.h"
++// [oh-kit/vsync patch 0001] qos.h is an ffrt (concurrency subsystem) header;
++// ffrt is not ported into the Bionic app process.  Its single use below is a
++// thread-priority HINT, not a correctness requirement.
+ 
+ namespace OHOS {
+ namespace Rosen {
+@@ -92,7 +94,9 @@
+         looper_ = std::make_shared<AppExecFwk::EventHandler>(runner);
+         runner->Run();
+         looper_->PostTask([] {
+-            SetThreadQos(QOS::QosLevel::QOS_USER_INTERACTIVE);
++            // [patch 0001] SetThreadQos(QOS_USER_INTERACTIVE) dropped with ffrt.
++            // The vsync callback thread keeps the default scheduling class;
++            // frame delivery is correct, only its priority boost is absent.
+         });
+         hasVsyncThread = true;
+     }

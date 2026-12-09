@@ -1,0 +1,39 @@
+# oh-kit/vsync patch 0002 - drop the RsFrameReport telemetry calls from
+# vsync_receiver.cpp.  RsFrameReport hard-links OHOS::RME::FrameUiIntf,
+# whose implementation drags the frame_aware_sched engine; the two calls
+# only inform the resource scheduler that a frame was requested and have
+# no part in vsync delivery.  Frame clock behaviour is unchanged.
+# Regenerated 2026-11-02 against OH 7.0.0.39 (OH U4 step 4).
+--- a/foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_receiver.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_receiver.cpp
+@@ -28,7 +28,11 @@
+ #include "graphic_common.h"
+ #include "ipc_skeleton.h"
+ #include "parameters.h"
+-#include "rs_frame_report.h"
++// [oh-kit/vsync patch 0002] rs_frame_report.h dropped: RsFrameReport hard-
++// links OHOS::RME::FrameUiIntf, which pulls the whole frame_aware_sched
++// engine (frame_msg_mgr ...) into a shim that exists to carry the frame
++// clock.  Its two call sites below are scheduler TELEMETRY, not part of
++// vsync delivery.
+ #include "vsync_log.h"
+ #include "sandbox_utils.h"
+ #include <rs_trace.h>
+@@ -174,7 +178,7 @@
+     listener_->SetCallback(callback);
+     listener_->SetRNVFlag(true);
+     ScopedDebugTrace func("VSyncReceiver::RequestNextVSync:" + name_);
+-    RsFrameReport::RequestNextVSync();
++    // [patch 0002] RsFrameReport::RequestNextVSync() telemetry dropped.
+     if (listener_->GetType() == AppExecFwk::FileDescriptorListener::ListenerType::LTYPE_VSYNC) {
+         looper_->RequestVsyncNotification(listener_->GetTimeStamp(), listener_->GetPeriod());
+     }
+@@ -191,7 +195,7 @@
+     listener_->AddCallback(callback);
+     listener_->SetRNVFlag(true);
+     ScopedDebugTrace func("VSyncReceiver::RequestNextVSync:" + name_);
+-    RsFrameReport::RequestNextVSync();
++    // [patch 0002] RsFrameReport::RequestNextVSync() telemetry dropped.
+     if (listener_->GetType() == AppExecFwk::FileDescriptorListener::ListenerType::LTYPE_VSYNC) {
+         looper_->RequestVsyncNotification(listener_->GetTimeStamp(), listener_->GetPeriod());
+     }

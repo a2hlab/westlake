@@ -1,0 +1,45 @@
+# liboh_kit_datashare.so export list (version script).  R-ADP-121 (T142), ported from iceberg R-ADP-056
+# (nanhai_iceberg 367f649, build/inner/oh-kit/liboh_kit_datashare.map, verbatim below this line).
+#
+# Mirrors OH's own export control for the data_share client libraries this kit
+# merges into one .so:
+#   foundation/distributeddatamgr/data_share/interfaces/inner_api/common/libdatashare_common.map
+#   foundation/distributeddatamgr/data_share/interfaces/inner_api/consumer/libdatashare_consumer.map
+# Their global patterns are taken verbatim (union), same version node "1.0".
+#
+# Why it matters: data_share's private OHOS::AppDataFwk::SharedBlock has the
+# same mangled names as relational_store's public AppDataFwk::SharedBlock
+# (liboh_kit_ability.so) but a different block layout.  Exported, the calls
+# inside this kit were bound to the relational_store copy (loaded earlier),
+# which read every cell as NULL.  OH keeps data_share's copy local; so do we.
+#
+# Addition beyond the two OH maps: the dataobs client compiled into this kit
+# (OH ships it as libdataobs_manager, which exports it) -- the bridge's
+# KeyObserver derives from AAFwk::DataAbilityObserverStub.
+1.0 {
+  global:
+    # --- libdatashare_common.map ---
+    *DataShareAbsPredicates*;
+    *DataShareJSUtils*;
+    *DataSharePredicates*;
+    *DataSharePredicatesVerify*;
+    *DataShareResultSet*;
+    *DataShareValueObject*;
+    *DataShareValuesBucket*;
+    *Error*;
+    *ISharedResultSet*;
+    *ITypesUtil*;
+    *DataShareKvServiceProxy*;
+    *PublishedDataItem*;
+    *ValueProxy*;
+    # --- libdatashare_consumer.map ---
+    *DataShareHelper*;
+    *DataProxyHandle*;
+    *DataShareAbsResultSet*;
+    *DataShareSharedResultSet*;
+    *DataShareProxy*;
+    # --- dataobs client (libdataobs_manager in OH) ---
+    *DataAbilityObserverStub*;
+  local:
+    *;
+};

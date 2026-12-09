@@ -1,0 +1,28 @@
+# oh-shim patch - B1 trim follow-up (last includer of the service proxy header)
+# in render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
+#
+# Completes the 0004/0005 exclusion of RSClientToServiceConnectionProxy.
+# The proxy header carries
+#     static inline BrokerDelegator<RSClientToServiceConnectionProxy> delegator_;
+# (rs_client_to_service_connection_proxy.h:366). A static inline member is
+# DEFINED in every TU that includes the header, and its dynamic initializer
+# registers a BrokerCreator that references the proxy's CONSTRUCTOR - so merely
+# not compiling the proxy TU (0004) and dropping the iface_cast (0005) still
+# left ld.lld reporting the constructor undefined: this TU includes the header
+# too, and was the last remaining includer in the source set.
+#
+# Dropping the include is compile-safe: this TU never names the proxy class.
+# The interface type it does use, RSIClientToServiceConnection, arrives via
+# rs_render_service_connect_hub.h:21 -> rs_irender_service.h:21 ->
+# rs_iclient_to_service_connection.h, independent of the proxy header. The
+# render-connection proxy include below stays: that proxy TU is compiled.
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
+@@ -24,7 +24,6 @@
+ #include <thread>
+
+ #include "message_parcel.h"
+-#include "transaction/zidl/rs_client_to_service_connection_proxy.h"
+ #include "transaction/zidl/rs_client_to_render_connection_proxy.h"
+ #include "rs_render_service_proxy.h"
+ #include "pipeline/rs_render_thread.h"

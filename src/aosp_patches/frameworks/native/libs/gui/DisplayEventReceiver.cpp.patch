@@ -1,0 +1,70 @@
+--- a/frameworks/native/libs/gui/DisplayEventReceiver.cpp
++++ b/frameworks/native/libs/gui/DisplayEventReceiver.cpp
+@@ -27,6 +27,12 @@
+ 
+ #include <private/gui/BitTube.h>
+ 
++// oh-adapter (C2, native-crash CLUSTERS.md): there is no SurfaceFlinger in
++// this system.  When liboh_adapter_bridge.so is loaded, this receiver's events
++// come from the OH hardware vsync instead (oh_display_event_source.cpp); the
++// upstream path below is untouched for any process without the bridge.
++#include "oh_display_event_source.h"
++
+ // ---------------------------------------------------------------------------
+ 
+ namespace android {
+@@ -35,6 +41,14 @@
+ 
+ DisplayEventReceiver::DisplayEventReceiver(EventRegistrationFlags eventRegistration,
+                                            const sp<IBinder>& layerHandle) {
++    // oh-adapter: before any SurfaceFlinger lookup -- ComposerServiceAIDL finds
++    // none, and initCheck() then LOG_ALWAYS_FATALs "dead surfaceflinger" on the
++    // caller's thread (Flutter 1.ui, Swappy, UE4 via AChoreographer_getInstance).
++    if (oh_display_event_source::attach(this, &mDataChannel)) {
++        mSurfaceflingerAlive = true;
++        mInitError = NO_ERROR;
++        return;
++    }
+     sp<gui::ISurfaceComposer> sf(ComposerServiceAIDL::getComposerService());
+     if (sf != nullptr) {
+         mEventConnection = nullptr;
+@@ -61,6 +75,8 @@
+ }
+ 
+ DisplayEventReceiver::~DisplayEventReceiver() {
++    // oh-adapter: stop the source before mDataChannel goes away.
++    oh_display_event_source::detach(this);
+ }
+ 
+ status_t DisplayEventReceiver::initCheck() const {
+@@ -83,6 +99,10 @@
+     if (int32_t(count) < 0)
+         return BAD_VALUE;
+ 
++    if (oh_display_event_source::attached(this)) {  // oh-adapter
++        return oh_display_event_source::setVsyncRate(this, count);
++    }
++
+     if (mEventConnection != nullptr) {
+         mEventConnection->setVsyncRate(count);
+         return NO_ERROR;
+@@ -91,6 +111,9 @@
+ }
+ 
+ status_t DisplayEventReceiver::requestNextVsync() {
++    if (oh_display_event_source::attached(this)) {  // oh-adapter
++        return oh_display_event_source::requestNextVsync(this);
++    }
+     if (mEventConnection != nullptr) {
+         mEventConnection->requestNextVsync();
+         return NO_ERROR;
+@@ -100,6 +123,9 @@
+ 
+ status_t DisplayEventReceiver::getLatestVsyncEventData(
+         ParcelableVsyncEventData* outVsyncEventData) const {
++    if (oh_display_event_source::attached(this)) {  // oh-adapter
++        return oh_display_event_source::getLatestVsyncEventData(this, outVsyncEventData);
++    }
+     if (mEventConnection != nullptr) {
+         auto status = mEventConnection->getLatestVsyncEventData(outVsyncEventData);
+         if (!status.isOk()) {

@@ -1,0 +1,23 @@
+--- a/frameworks/av/media/libstagefright/include/media/stagefright/MediaCodec.h
++++ b/frameworks/av/media/libstagefright/include/media/stagefright/MediaCodec.h
+@@ -38,6 +38,8 @@
+ #include <media/stagefright/VideoRenderQualityTracker.h>
+ #include <utils/Vector.h>
+ 
++struct ANativeWindow;   // oh-adapter: global-scope C struct (system/window.h), see setOhWindow
++
+ class C2Buffer;
+ class C2GraphicBlock;
+ class C2LinearBlock;
+@@ -310,6 +312,11 @@
+ 
+     status_t setSurface(const sp<Surface> &nativeWindow);
+ 
++    // oh-adapter (video_decode_adapter_design.html ch6): runtime output-window
++    // change for an adapter-owned window (the configure-time counterpart is
++    // the "oh-native-window" pointer entry of the format).
++    status_t setOhWindow(ANativeWindow *window);
++
+     status_t detachOutputSurface();
+ 
+     status_t requestIDRFrame();

@@ -1,0 +1,43 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/aot/aot_handler.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/aot/aot_handler.cpp
+@@ -30,6 +30,9 @@
+ #include "aot/aot_sign_data_cache_mgr.h"
+ #endif
+ #include "app_log_tag_wrapper.h"
++#ifdef OH_ADAPTER_ANDROID
++#include "aot/android_dexopt_scheduler.h"
++#endif
+ #include "bundle_extractor.h"
+ #include "bundle_mgr_service_event_handler.h"
+ #include "scope_guard.h"
+@@ -1127,6 +1130,30 @@
+         APP_LOGD("isAllBundle true, param bm.aot.test empty, so ignore");
+         return ERR_APPEXECFWK_INSTALLD_AOT_EXECUTE_FAILED;
+     }
++#ifdef OH_ADAPTER_ANDROID
++    // adapter project: bm compile for an Android APK bundle goes to the
++    // Android dexopt engine (dexopt design 5.4).  Placed before the compile
++    // lock and IsSupportARM64(), so the Android path does not depend on the
++    // ArkTS AOT gates.
++    // -m partial/full are not distinguished (the engine's only background
++    // filter is speed-profile); -a compiles every APP_ANDROID bundle first
++    // and then falls through to the ArkTS handling of the same list.
++    if (isAllBundle) {
++        AndroidDexoptScheduler::GetInstance().HandleCompileAll(compileResults);
++    } else {
++        auto androidDataMgr = DelayedSingleton<BundleMgrService>::GetInstance()->GetDataMgr();
++        BundleType androidBundleType = BundleType::APP;
++        if (androidDataMgr != nullptr && androidDataMgr->GetBundleType(bundleName, androidBundleType) &&
++            androidBundleType == BundleType::APP_ANDROID) {
++            ErrCode androidRet = AndroidDexoptScheduler::GetInstance().HandleCompile(bundleName, compileResults);
++            if (androidRet == ERR_OK) {
++                compileResults.clear();
++            }
++            APP_LOGI("HandleCompile end (android)");
++            return androidRet;
++        }
++    }
++#endif
+     std::unique_lock<std::mutex> lock(compileMutex_, std::defer_lock);
+     if (!lock.try_lock()) {
+         APP_LOGI("compile task running, skip %{public}s", bundleName.c_str());

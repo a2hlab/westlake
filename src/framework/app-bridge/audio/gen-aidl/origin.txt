@@ -1,0 +1,44 @@
+# framework/app-bridge/audio/gen-aidl/ — VENDORED AOSP AIDL C++ 生成物（头 + 实现）
+#
+# 用途：audio_policy_service_adapter / audio_flinger_adapter / oh_audio_track 继承
+# AOSP 生成的 BnAudioPolicyService / BnAudioFlingerService / BnAudioTrack，并在
+# bridge 内自带完整 AIDL 层（src/，不链 libaudioclient，避免 ODR）。这些文件只存在
+# 于 AOSP 的 out/soong/.intermediates/（构建产物），受 feedback_no_out_gen_include
+# 约束：不得 -I 到 out/ 生成目录，故 vendored 进 repo、构建时 -I 本目录 include/。
+#
+# 版本：AOSP 17（ECS ~/aosp，product oh_adapter，release cp2a），与 out/aosp_lib 中
+# 的 libaudioclient.so 同源。2026-11-05 整套重取，替换原 AOSP 14 (android-14.0.0_r1)
+# 版本（旧版备份：本机 bkup/ab_20261105_align4/gen-aidl_aosp14.tgz，
+# ECS ~/bkup/audio_gen-aidl_aosp14_20261105.tgz）。
+#
+# 总量：include/ 528 个 .h，src/ 176 个 .cpp；逐文件 md5 见本目录 files.md5，
+# 模块清单见 modules.txt。各模块内容合并为单一 include/ 与 src/ 树，同名文件
+# 逐一 cmp 校验，零冲突。
+#
+# 来源模块（ECS ~/aosp/out/soong/.intermediates/<module>/gen/，共 14 个）：
+#   frameworks/av/media/*/*aidl-cpp-source（AOSP 17 共 11 个：audio-permission、
+#       av-types、audioclient-types、audioflinger、audiopolicy、audiopolicy-types、
+#       capture_state_listener、effect、spatializer、volumegroupcallback、
+#       shared-file-region）
+#   frameworks/av/media/libmediametrics/mediametricsservice-aidl-V1-cpp-source
+#   system/hardware/interfaces/media/android.media.audio.common.types-V5-cpp-source
+#       （libaudioclient 依赖 latest_android_media_audio_common_types =
+#        "android.media.audio.common.types-V5"；AOSP 14 版本用的是 V2）
+#   frameworks/native/libs/permission/framework-permission-aidl-cpp-source
+#
+# 再生方法（AOSP 升级需刷新时，ECS 上执行；先确认上面的模块集与 latest 版本号）：
+#   B=~/aosp/out/soong/.intermediates; V=~/tmp/genaidl_stage; rm -rf $V; mkdir -p $V/include $V/src
+#   MODS="$(ls -d $B/frameworks/av/media/*/*aidl-cpp-source) \
+#         $B/frameworks/av/media/libmediametrics/mediametricsservice-aidl-V1-cpp-source \
+#         $B/system/hardware/interfaces/media/android.media.audio.common.types-V5-cpp-source \
+#         $B/frameworks/native/libs/permission/framework-permission-aidl-cpp-source"
+#   for m in $MODS; do
+#     (cd $m/gen/include && find . -name '*.h') | while read f; do ...copy to $V/include, cmp on clash...; done
+#     (cd $m/gen && find . -name '*.cpp' -not -path './include/*') | while read f; do ...copy to $V/src...; done
+#   done
+#   (cd $V && find include src -type f | sort | xargs md5sum > files.md5)
+#   然后取回本机替换本目录 include/ src/（framework/ 为本机权威，Local->ECS），
+#   两侧按 files.md5 逐件核对。
+#
+# 注意：本目录属 adapter repo，repo sync（清 ~/aosp/~/oh）不触及，故不进
+# restore_after_sync.sh；仅当 AOSP 版本升级时用上面方法刷新。

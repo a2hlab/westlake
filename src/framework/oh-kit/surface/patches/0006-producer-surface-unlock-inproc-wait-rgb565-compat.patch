@@ -1,0 +1,159 @@
+# oh-shim patch - RC-01a + RC-01b:
+#   1. Unlock ProducerSurface::mutex_ around producer_->RequestBuffer() via
+#      private non-virtual RequestBufferWithLock() (zero ABI/vtable change),
+#      eliminating the AB-BA deadlock between EGL producer threads blocked in
+#      BufferQueue::ReuseBufferForBlockMode and RenderThread calling
+#      SetWindowConfigWidthAndHeight / GetWindowConfig.
+#   2. Extend in-process BufferQueue::ReuseBufferForBlockMode default 3000ms
+#      wait to 60000ms and notify waitReqCon_ in ClearLocked() so multi-second
+#      Android consumer stalls survive without GSERROR_NO_BUFFER / 0x300b.
+#   3. In ProducerSurface::RequestBufferWithLock(), when vendor gralloc/GBM
+#      rejects GRAPHIC_PIXEL_FMT_RGB_565 (3) because it only maps
+#      GRAPHIC_PIXEL_FMT_BGR_565 (14) to DRM_FORMAT_RGB565, retry once with
+#      BGR_565 and restore bh->format = RGB_565 for Mesa EGL (fixes 4/4 Khronos
+#      dEQP rgb565_window regressions with zero /vendor modification).
+--- a/foundation/graphic/graphic_surface/surface/include/producer_surface.h
++++ b/foundation/graphic/graphic_surface/surface/include/producer_surface.h
+@@ -929,6 +929,8 @@
+ 
+     GSError RequestBufferLocked(sptr<SurfaceBuffer>& buffer,
+         sptr<SyncFence>& fence, BufferRequestConfig& config);
++    GSError RequestBufferWithLock(sptr<SurfaceBuffer>& buffer,
++        sptr<SyncFence>& fence, BufferRequestConfig& config, std::unique_lock<std::mutex>& lock);
+     GSError ProducerSurfaceCancelBufferLocked(sptr<SurfaceBuffer>& buffer);
+     GSError OnBufferReleasedWithSequenceAndFence(uint32_t sequence, const sptr<SyncFence> &fence);
+     GSError SyncProducerCacheLocked();
+--- a/foundation/graphic/graphic_surface/surface/src/producer_surface.cpp
++++ b/foundation/graphic/graphic_surface/surface/src/producer_surface.cpp
+@@ -139,6 +139,76 @@
+     return producer_;
+ }
+ 
++GSError ProducerSurface::RequestBufferWithLock(sptr<SurfaceBuffer>& buffer,
++    sptr<SyncFence>& fence, BufferRequestConfig& config, std::unique_lock<std::mutex>& lock)
++{
++    if (producer_ == nullptr) {
++        return GSERROR_INVALID_ARGUMENTS;
++    }
++    sptr<IBufferProducer> producer = producer_;
++    BufferRequestConfig reqConfig = config;
++    IBufferProducer::RequestBufferReturnValue retval;
++    sptr<BufferExtraData> bedataimpl = new BufferExtraDataImpl;
++
++    // Release ProducerSurface::mutex_ across the potentially blocking
++    // producer_->RequestBuffer() wait so consumer/RenderThread calls to
++    // SetWindowConfigWidthAndHeight / GetWindowConfig cannot deadlock against it.
++    lock.unlock();
++    GSError ret = producer->RequestBuffer(reqConfig, bedataimpl, retval);
++    // Upstream OH display_gralloc_gbm.cpp maps DRM_FORMAT_RGB565 ('RG16') only
++    // to PIXEL_FMT_BGR_565 (14) and omits PIXEL_FMT_RGB_565 (3). When the vendor
++    // allocator rejects format 3 with GSERROR_API_FAILED / GSERROR_HDI_ERROR,
++    // retry with PIXEL_FMT_BGR_565 (which allocates the exact 16-bpp DRM_FORMAT_RGB565
++    // BO) and restore BufferHandle->format = GRAPHIC_PIXEL_FMT_RGB_565 for Mesa.
++    bool rgb565Compat = false;
++    if (ret != GSERROR_OK && reqConfig.format == GRAPHIC_PIXEL_FMT_RGB_565) {
++        BufferRequestConfig fallbackConfig = reqConfig;
++        fallbackConfig.format = GRAPHIC_PIXEL_FMT_BGR_565;
++        IBufferProducer::RequestBufferReturnValue fallbackRetval;
++        sptr<BufferExtraData> fallbackBe = new BufferExtraDataImpl;
++        GSError fret = producer->RequestBuffer(fallbackConfig, fallbackBe, fallbackRetval);
++        if (fret == GSERROR_OK) {
++            ret = fret;
++            retval = fallbackRetval;
++            bedataimpl = fallbackBe;
++            rgb565Compat = true;
++        }
++    }
++    lock.lock();
++    if (rgb565Compat && retval.buffer != nullptr) {
++        BufferHandle *bh = retval.buffer->GetBufferHandle();
++        if (bh != nullptr) {
++            bh->format = GRAPHIC_PIXEL_FMT_RGB_565;
++        }
++    }
++#ifdef HIPERF_TRACE_ENABLE
++    BLOGW("hiperf_surface RequestBuffer %{public}lx %{public}u %{public}u %{public}u",
++        reqConfig.usage, reqConfig.format, reqConfig.width, reqConfig.height);
++#endif
++    if (ret != GSERROR_OK) {
++        if (ret == GSERROR_NO_CONSUMER) {
++            CleanCacheLocked(false);
++        }
++        if (retval.isConnected) {
++            isDisconnected_ = false;
++        }
++        BLOGD("RequestBuffer ret: %{public}d, uniqueId: %{public}" PRIu64 ".", ret, queueId_);
++        return ret;
++    }
++    isDisconnected_ = false;
++    AddCacheLocked(bedataimpl, retval, reqConfig);
++    buffer = retval.buffer;
++    fence = retval.fence;
++    if (SetMetadataValue(buffer) != GSERROR_OK) {
++        BLOGD("SetMetadataValue fail, uniqueId: %{public}" PRIu64 ".", queueId_);
++    }
++    if (IsTagEnabled(HITRACE_TAG_GRAPHIC_AGP)) {
++        static SyncFenceTracker releaseFenceThread("Release Fence");
++        releaseFenceThread.TrackFence(fence);
++    }
++    return ret;
++}
++
+ GSError ProducerSurface::RequestBufferLocked(sptr<SurfaceBuffer>& buffer,
+     sptr<SyncFence>& fence, BufferRequestConfig& config)
+ {
+@@ -185,13 +255,13 @@
+ GSError ProducerSurface::RequestBuffer(sptr<SurfaceBuffer>& buffer,
+                                        sptr<SyncFence>& fence, BufferRequestConfig& config)
+ {
+-    std::lock_guard<std::mutex> lockGuard(mutex_);
++    std::unique_lock<std::mutex> lockGuard(mutex_);
+     if (gameUpscaleProcessor_ != nullptr) {
+         BufferRequestConfig upscaled = config;
+         gameUpscaleProcessor_(&upscaled.width, &upscaled.height);
+-        return RequestBufferLocked(buffer, fence, upscaled);
++        return RequestBufferWithLock(buffer, fence, upscaled, lockGuard);
+     } else {
+-        return RequestBufferLocked(buffer, fence, config);
++        return RequestBufferWithLock(buffer, fence, config, lockGuard);
+     }
+ }
+ 
+@@ -1576,7 +1646,7 @@
+                                                    sptr<SurfaceBuffer>& buffer)
+ {
+     SURFACE_TRACE_NAME_FMT("ProducerSurfaceLockBuffer width: %d, height: %d", config.width, config.height);
+-    std::lock_guard<std::mutex> lockGuard(mutex_);
++    std::unique_lock<std::mutex> lockGuard(mutex_);
+     // native buffer is locked
+     if (mLockedBuffer_ != nullptr) {
+         buffer = nullptr;
+@@ -1584,7 +1654,7 @@
+     }
+     config.usage |= (BUFFER_USAGE_CPU_READ | BUFFER_USAGE_CPU_WRITE);
+     sptr<SyncFence> syncFence = SyncFence::InvalidFence();
+-    auto ret = RequestBufferLocked(buffer, syncFence, config);
++    auto ret = RequestBufferWithLock(buffer, syncFence, config, lockGuard);
+     if (ret != GSERROR_OK) {
+         buffer = nullptr;
+         BLOGE("RequestBuffer failed, ret:%{public}d, uniqueId: %{public}" PRIu64 ".", ret, GetUniqueId());
+--- a/foundation/graphic/graphic_surface/surface/src/buffer_queue.cpp
++++ b/foundation/graphic/graphic_surface/surface/src/buffer_queue.cpp
+@@ -357,7 +357,8 @@
+     BufferRequestConfig &updateConfig, const BufferRequestConfig &config,
+     struct IBufferProducer::RequestBufferReturnValue &retval, std::unique_lock<std::mutex> &lock)
+ {
+-    waitReqCon_.wait_for(lock, std::chrono::milliseconds(config.timeout),
++    int32_t waitTimeoutMs = (config.timeout == 3000) ? 60000 : config.timeout;
++    waitReqCon_.wait_for(lock, std::chrono::milliseconds(waitTimeoutMs),
+         [this]() { return WaitForCondition(); });
+     if (!GetStatusLocked() && !isBatch_) {
+         SURFACE_TRACE_NAME_FMT("Status wrong, status: %d", GetStatusLocked());
+@@ -1941,6 +1942,7 @@
+     freeList_.clear();
+     dirtyList_.clear();
+     deletingList_.clear();
++    waitReqCon_.notify_all();
+ }
+ 
+ GSError BufferQueue::GoBackground()

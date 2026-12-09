@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.activitytest">
+
+    <application
+        android:name=".ActivityTestApp"
+        android:label="Activity Test"
+        android:icon="@android:drawable/ic_dialog_info"
+        android:theme="@android:style/Theme.Material.Light">
+
+        <!-- Launcher and auto-run entry: aa start with the Want string
+             parameter run = case id, all or list.  singleTask so a second
+             aa start reaches the running instance through onNewIntent even
+             while the test hub sits above it: AOSP recycleTask clears the
+             activities above a singleTask instance and delivers the intent
+             (a singleTop root below the hub would only be brought to front). -->
+        <activity
+            android:name=".RunnerActivity"
+            android:launchMode="singleTask"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <!-- Test hub (HelloWorld's TaskTestActivity) and its children.  Same
+             declarations as in HelloWorld; flags are set on the Intents. -->
+        <activity android:name=".TaskTestActivity" android:exported="false" />
+        <activity android:name=".StdChildActivity" android:exported="false" />
+        <activity android:name=".ResultChildActivity" android:exported="false" />
+        <activity android:name=".NoHistoryActivity" android:exported="false" />
+        <activity
+            android:name=".AffinityActivity"
+            android:taskAffinity="com.example.activitytest.other"
+            android:exported="false" />
+        <activity
+            android:name=".SingleTaskActivity"
+            android:launchMode="singleTask"
+            android:exported="false" />
+        <activity
+            android:name=".SingleInstanceActivity"
+            android:launchMode="singleInstance"
+            android:exported="false" />
+        <activity
+            android:name=".TranslucentActivity"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:exported="false" />
+        <!-- Floating dialog window with dim behind (backgroundDimEnabled), in-process. -->
+        <activity
+            android:name=".DimDialogActivity"
+            android:theme="@android:style/Theme.Material.Light.Dialog"
+            android:exported="false" />
+
+        <service
+            android:name=".TaskTestService"
+            android:exported="false" />
+    </application>
+</manifest>

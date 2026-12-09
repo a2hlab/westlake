@@ -1,0 +1,50 @@
+# Copyright (C) 2025 Huawei Device Co., Ltd.
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+import("//build/ohos.gni")
+import("//foundation/multimedia/av_codec/config.gni")
+
+config("event_manager_public_config") {
+  include_dirs = [ "./" ]
+}
+
+ohos_source_set("event_manager") {
+  branch_protector_ret = "pac_ret"
+  sanitize = av_codec_sanitize
+  public_configs = [ ":event_manager_public_config" ]
+
+  include_dirs = [
+    "./",
+    "./event_handler/statistics_event_handler/",
+    "../",
+    "../../../../interfaces/inner_api/native/",
+  ]
+
+  sources = [ "./event_manager.cpp" ]
+
+  deps = [
+    "$av_codec_root_dir/services/dfx:av_codec_service_dfx",
+    "$av_codec_root_dir/services/services/sa_avcodec:sa_manager",
+    "./event_handler/instance_memory_update_event_handler:instance_memory_update_event_handler",
+    "./event_handler/instance_operation_event_handler:instance_operation_event_handler",
+    "./event_handler/statistics_event_handler:statistics_event_handler"
+  ]
+
+  external_deps = [
+    "hilog:libhilog",
+    "media_foundation:media_foundation",
+  ]
+
+  subsystem_name = "multimedia"
+  part_name = "av_codec"
+}

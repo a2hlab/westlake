@@ -1,0 +1,39 @@
+From: Westlake Local Fixes <local@westlake>
+Subject: [PATCH] RC-64: libavformat/utils.c: zero-init pos_min/pos_max in ff_seek_frame_binary to avoid Clang -O2 UB guard elimination
+
+In FFmpeg 4.x libavformat/utils.c:ff_seek_frame_binary(), declaring
+`int64_t av_uninit(pos_min), av_uninit(pos_max)` leaves pos_min and pos_max
+uninitialized whenever `st->index_entries` is NULL or the index search does
+not populate them, yet passes them to `ff_gen_search()`. Under Clang -O2
+(OHOS/NDK aarch64), LLVM treats taking the uninitialized path as undefined
+behavior and deletes BOTH the `if (st->index_entries)` NULL check and the
+`index = FFMAX(index, 0)` negative-index clamp.
+
+When seeking an OGG Vorbis stream (e.g., Cocos2dxMusic MediaPlayer.seekTo(0)
+in Hill Climb Racing `com.fingersoft.hillclimb`), `av_index_search_timestamp`
+returns `-1`, and the deleted clamp indexes `st->index_entries[(uint32_t)-1]`
+(`umaddl x8, w0, #24, x25`), causing an immediate SIGSEGV inside
+`liboh_media_bridge.so!ff_seek_frame_binary`.
+
+Zero-initializing `pos_min = 0, pos_max = 0` eliminates the UB and restores
+both defensive checks (`cbz` and `tbnz #31`).
+
+---
+ libavformat/utils.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/libavformat/utils.c b/libavformat/utils.c
+index 1111111..2222222 100644
+--- a/libavformat/utils.c
++++ b/libavformat/utils.c
+@@ -2146,7 +2146,7 @@ int ff_seek_frame_binary(AVFormatContext *s, int stream_index,
+                          int64_t target_ts, int flags)
+ {
+     const AVInputFormat *avif = s->iformat;
+-    int64_t av_uninit(pos_min), av_uninit(pos_max), pos, pos_limit;
++    int64_t pos_min = 0, pos_max = 0, pos, pos_limit;
+     int64_t ts_min, ts_max, ts;
+     int index;
+     int64_t ret;
+-- 
+2.43.0

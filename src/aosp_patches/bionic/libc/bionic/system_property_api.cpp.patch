@@ -1,0 +1,57 @@
+--- a/bionic/libc/bionic/system_property_api.cpp
++++ b/bionic/libc/bionic/system_property_api.cpp
+@@ -28,6 +28,8 @@
+ 
+ #include <sys/system_properties.h>
+ 
++#include <string.h>
++
+ #include <async_safe/CHECK.h>
+ #include <system_properties/prop_area.h>
+ #include <system_properties/system_properties.h>
+@@ -43,20 +45,41 @@
+ __BIONIC_WEAK_VARIABLE_FOR_NATIVE_BRIDGE
+ prop_area* __system_property_area__ = nullptr;
+ 
++// OH-Adapter direction 2 [C3]: the property area directory must be overridable.
++//
++// On OpenHarmony there is no Android init to build the area, so zygote-x builds
++// it itself -- but it runs in the OH appspawn SELinux domain, which may not
++// write /dev.  The area is therefore placed under /data/service/el1/public/zygote,
++// where that domain already holds create/write/map, and no OH policy change is
++// needed.  Design: doc/design/compat/bionic_customize_impl_design.html section 5.
++//
++// AOSP keeps __system_property_set_filename() exported (libc.map.txt) but as a
++// deprecated stub returning -1.  Giving it back its original meaning is the
++// smallest change that makes the directory overridable: no new symbol, no ABI
++// change, no call-site edits.  The buffer size matches PropertiesFilename, which
++// aborts on anything longer.
++static char g_property_dirname[256] = PROP_DIRNAME;
++
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+ int __system_properties_init() {
+-  return system_properties.Init(PROP_DIRNAME) ? 0 : -1;
++  return system_properties.Init(g_property_dirname) ? 0 : -1;
+ }
+ 
++// Must be called BEFORE __system_properties_init() / __system_property_area_init();
++// afterwards SystemProperties has latched its own copy of the directory.
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+-int __system_property_set_filename(const char*) {
+-  return -1;
++int __system_property_set_filename(const char* filename) {
++  if (filename == nullptr || strlen(filename) >= sizeof(g_property_dirname)) {
++    return -1;
++  }
++  strcpy(g_property_dirname, filename);
++  return 0;
+ }
+ 
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE
+ int __system_property_area_init() {
+   bool fsetxattr_fail = false;
+-  return system_properties.AreaInit(PROP_DIRNAME, &fsetxattr_fail) && !fsetxattr_fail ? 0 : -1;
++  return system_properties.AreaInit(g_property_dirname, &fsetxattr_fail) && !fsetxattr_fail ? 0 : -1;
+ }
+ 
+ __BIONIC_WEAK_FOR_NATIVE_BRIDGE

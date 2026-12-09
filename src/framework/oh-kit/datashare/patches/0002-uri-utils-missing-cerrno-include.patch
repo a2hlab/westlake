@@ -1,0 +1,13 @@
+# oh-kit/datashare patch 0002 - datashare_uri_utils.cpp uses errno/ERANGE
+# without including <cerrno>; musl headers expose it transitively, Bionic
+# does not.  Additive include, no behavior change.
+--- a/foundation/distributeddatamgr/data_share/frameworks/native/common/src/datashare_uri_utils.cpp	2026-04-04 08:41:32.000000000 +0800
++++ b/foundation/distributeddatamgr/data_share/frameworks/native/common/src/datashare_uri_utils.cpp	2026-08-07 09:03:01.610465895 +0800
+@@ -14,6 +14,7 @@
+  */
+ #define LOG_TAG "URIUtils"
+ 
++#include <cerrno>  // [oh-kit/datashare patch 0002] errno/ERANGE used below
+ #include "datashare_uri_utils.h"
+ 
+ #include <string>

@@ -1,0 +1,11 @@
+--- a/foundation/ability/ability_runtime/services/appmgr/src/app_spawn_client.cpp
++++ b/foundation/ability/ability_runtime/services/appmgr/src/app_spawn_client.cpp
+@@ -74,6 +74,8 @@
+         serviceName_ = NATIVESPAWN_SERVER_NAME;
+     } else if (serviceName__ == HYBRIDSPAWN_SERVER_NAME) {
+         serviceName_ = HYBRIDSPAWN_SERVER_NAME;
++    } else if (serviceName__ == APPSPAWNX_SERVER_NAME) {  // adapter project
++        serviceName_ = APPSPAWNX_SERVER_NAME;
+     } else {
+         TAG_LOGE(AAFwkTag::APPMGR, "unknown service name");
+         serviceName_ = NWEBSPAWN_SERVER_NAME;

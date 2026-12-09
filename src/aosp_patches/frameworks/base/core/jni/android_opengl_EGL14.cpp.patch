@@ -1,0 +1,49 @@
+--- a/frameworks/base/core/jni/android_opengl_EGL14.cpp
++++ b/frameworks/base/core/jni/android_opengl_EGL14.cpp
+@@ -562,6 +562,7 @@
+     EGLint *attrib_list_base = (EGLint *) 0;
+     jint _remaining;
+     EGLint *attrib_list = (EGLint *) 0;
+     android::sp<ANativeWindow> window;
++    ANativeWindow* ohWindow = NULL;  // oh-adapter: see the OH branch below
+     android::sp<android::IGraphicBufferProducer> producer;
+
+@@ -584,6 +585,16 @@
+         _exceptionMessage = "Make sure the SurfaceView or associated SurfaceHolder has a valid Surface";
+         goto exit;
+     }
++    // oh-adapter: an OH-backed SurfaceTexture hands out its producer window
++    // directly (android_graphics_SurfaceTexture.cpp patch).  It stays a raw
++    // pointer: libandroid_runtime builds with
++    // ANDROID_UTILS_REF_BASE_DISABLE_IMPLICIT_CONSTRUCTION, so sp<ANativeWindow>
++    // cannot adopt it.  The temporary strong ref an sp would hold for the call
++    // is taken explicitly here and dropped after exit:.
++    ohWindow = android::android_SurfaceTexture_getOhWindow(_env, win);
++    if (ohWindow != NULL) {
++        ohWindow->incStrong(&ohWindow);
++    } else {
+ #if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_SURFACETEXTURE)
+     window = android::SurfaceTexture_getSurface(_env, win);
+ #else
+@@ -594,6 +605,7 @@
+
+     window = android::sp<android::Surface>::make(producer, true);
+ #endif
+-    if (window == NULL)
++    }
++    if (ohWindow == NULL && window == NULL)
+         goto not_valid_surface;
+
+@@ -619,8 +631,11 @@
+         (EGLDisplay)dpy_native,
+         (EGLConfig)config_native,
+-        (EGLNativeWindowType)window.get(),
++        (EGLNativeWindowType)(ohWindow != NULL ? ohWindow : window.get()),
+         (EGLint *)attrib_list
+     );
+
+ exit:
++    if (ohWindow != NULL) {
++        ohWindow->decStrong(&ohWindow);
++    }
+     if (attrib_list_base) {

@@ -1,0 +1,87 @@
+Subject: [oh-kit thermal 0001] drop the hicollie DFX watchdog timer from the two
+ callback stubs this module compiles
+
+Why this deviation exists
+-------------------------
+thermal_level_callback_stub.cpp and thermal_temp_callback_stub.cpp guard their
+OnRemoteRequest with HiviewDFX::XCollie SetTimer/CancelTimer.  libhicollie is a
+dependency magnet: its source set pulls ffrt, faultloggerd's libbacktrace_local,
+hiview's libucollection_client, storage_service's storage_manager_acl,
+hisysevent and eventhandler -- porting it would mean five or more further
+oh-kit modules for a facility with no consumer here.
+
+What is dropped is ONLY the DFX watchdog timer: "if this callback handler takes
+longer than 60 s, let hicollie log it".  Its consumer is hicollie's own watchdog
+thread, which does not exist in our Bionic app process, so the timer would be
+armed for nobody.  The adapted capability -- receiving the OH thermal level and
+temperature callbacks (descriptor check, IPC dispatch, value unmarshalling) --
+is preserved line for line.
+
+OH's own evidence that this form is equivalent: the tree ships a second copy of
+the level stub at
+base/powermgr/thermal_manager/frameworks/native/thermal_level_callback_stub.cpp
+whose only differences from the zidl copy are exactly the hunks below (the two
+includes and the SetTimer/CancelTimer pair) plus one log wording.  That copy is
+referenced by no BUILD.gn anywhere in the OH tree, so it is NOT what we compile:
+we build the authoritative zidl sources and apply this patch, which reproduces
+OH's own xcollie-free variant of the same class.
+
+Design: doc/design/sub-service/thermal_service_adapter_design.html ch7.2
+
+--- a/base/powermgr/thermal_manager/services/zidl/src/thermal_level_callback_stub.cpp
++++ b/base/powermgr/thermal_manager/services/zidl/src/thermal_level_callback_stub.cpp
+@@ -22,8 +22,6 @@
+ #include "thermal_level_callback_ipc_interface_code.h"
+ #include "thermal_log.h"
+ #include "thermal_mgr_errors.h"
+-#include "xcollie/xcollie.h"
+-#include "xcollie/xcollie_define.h"
+ 
+ namespace OHOS {
+ namespace PowerMgr {
+@@ -40,9 +38,6 @@
+             "ThermalLevelCallbackStub::OnRemoteRequest failed, descriptor is not matched!");
+         return E_GET_THERMAL_SERVICE_FAILED;
+     }
+-    const int DFX_DELAY_S = 60;
+-    int id = HiviewDFX::XCollie::GetInstance().SetTimer("ThermalLevelCallbackStub", DFX_DELAY_S, nullptr, nullptr,
+-        HiviewDFX::XCOLLIE_FLAG_LOG);
+     int ret = ERR_OK;
+     if (code == static_cast<uint32_t>(PowerMgr::ThermalLevelCallbackInterfaceCode::THERMAL_LEVEL_CHANGED)) {
+         ret = OnThermalLevelChangedStub(data);
+@@ -52,7 +47,6 @@
+     } else {
+         ret = IPCObjectStub::OnRemoteRequest(code, data, reply, option);
+     }
+-    HiviewDFX::XCollie::GetInstance().CancelTimer(id);
+     return ret;
+ }
+ 
+--- a/base/powermgr/thermal_manager/services/zidl/src/thermal_temp_callback_stub.cpp
++++ b/base/powermgr/thermal_manager/services/zidl/src/thermal_temp_callback_stub.cpp
+@@ -23,8 +23,6 @@
+ #include "thermal_mgr_errors.h"
+ #include "thermal_common.h"
+ #include "thermal_temp_callback_ipc_interface_code.h"
+-#include "xcollie/xcollie.h"
+-#include "xcollie/xcollie_define.h"
+ 
+ namespace OHOS {
+ namespace PowerMgr {
+@@ -42,16 +40,12 @@
+             descriptor is not matched!");
+         return E_GET_THERMAL_SERVICE_FAILED;
+     }
+-    const int DFX_DELAY_S = 60;
+-    int id = HiviewDFX::XCollie::GetInstance().SetTimer("ThermalLevelCallbackStub", DFX_DELAY_S, nullptr, nullptr,
+-        HiviewDFX::XCOLLIE_FLAG_LOG);
+     int ret = ERR_OK;
+     if (code == static_cast<uint32_t>(PowerMgr::ThermalTempCallbackInterfaceCode::THERMAL_TEMPERATURE_CHANGED)) {
+         ret = OnThermalTempChangedStub(data);
+     } else {
+         ret = IPCObjectStub::OnRemoteRequest(code, data, reply, option);
+     }
+-    HiviewDFX::XCollie::GetInstance().CancelTimer(id);
+     return ret;
+ }
+ 

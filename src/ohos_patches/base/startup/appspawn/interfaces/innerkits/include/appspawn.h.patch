@@ -1,0 +1,10 @@
+--- a/base/startup/appspawn/interfaces/innerkits/include/appspawn.h
++++ b/base/startup/appspawn/interfaces/innerkits/include/appspawn.h
+@@ -52,6 +52,7 @@
+ #define NATIVESPAWN_SERVER_NAME "nativespawn"
+ #define HYBRIDSPAWN_SERVER_NAME "hybridspawn"
+ #define APPSPAWNDF_SERVER_NAME "appspawndf"
++#define APPSPAWNX_SERVER_NAME "appspawn-x"  // adapter project: Android APK spawner
+ 
+ #pragma pack(4)
+ #define APP_MAX_GIDS 64

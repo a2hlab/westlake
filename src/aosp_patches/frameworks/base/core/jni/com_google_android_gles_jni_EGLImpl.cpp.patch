@@ -1,0 +1,20 @@
+--- a/frameworks/base/core/jni/com_google_android_gles_jni_EGLImpl.cpp
++++ b/frameworks/base/core/jni/com_google_android_gles_jni_EGLImpl.cpp
+@@ -294,12 +294,17 @@
+                 "Make sure the SurfaceTexture is valid");
+         return 0;
+     }
++    // oh-adapter: an OH-backed SurfaceTexture hands out its producer window
++    // directly (android_graphics_SurfaceTexture.cpp patch).
++    window = android_SurfaceTexture_getOhWindow(_env, native_window);
++    if (window == NULL) {
+ #if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_SURFACETEXTURE)
+     window = SurfaceTexture_getSurface(_env, native_window);
+ #else
+     sp<IGraphicBufferProducer> producer(SurfaceTexture_getProducer(_env, native_window));
+     window = sp<Surface>::make(producer, true);
+ #endif
++    }
+     if (window == NULL)
+         goto not_valid_surface;
+ 

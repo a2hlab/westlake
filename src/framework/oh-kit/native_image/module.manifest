@@ -1,0 +1,76 @@
+# ============================================================================
+# oh-kit module manifest — OH_NativeImage (liboh_kit_native_image)
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: doc/design/core-service/surface_texture_adapter_design.html ch3 / ch7
+#
+# The OH equivalent of Android's SurfaceTexture: a ConsumerSurface over an
+# in-process BufferQueue that binds the latest buffer to a GL texture through
+# eglCreateImageKHR(EGL_NATIVE_BUFFER_OHOS) + glEGLImageTargetTexture2DOES.
+# The adapter's SurfaceTexture replacement (src/framework/app-bridge/surface/jni/
+# oh_surface_texture.cpp) and, through it, TextureView / hwui stand on this.
+#
+# Runs entirely inside the App process (Bionic world).  GL / EGL therefore link
+# the AOSP wrappers deployed in /system/android/lib (libEGL.so / libGLESv2.so ->
+# src/framework/gpu-mali/egl-glue -> Mali blob); EGL_NATIVE_BUFFER_OHOS is the OH
+# Mali driver's own extension, proven end to end by poc/poc9_native_image
+# (2026-09-16: pixels read back equal the producer's fill).
+# ============================================================================
+
+SHIM_NAME=native_image
+SHIM_SA_ID=-
+SHIM_TOKEN=-
+
+SHIM_OUTBOUND=()
+SHIM_REVERSE=()
+SHIM_VALUES=("OH_NativeImage (C API)" "SurfaceImage : ConsumerSurface" "OH_OnFrameAvailableListener")
+
+SHIM_TRIMS=(
+    "N1 GLES1 headers only: surface_image.cpp includes <GLES/gl.h>/<GLES/glext.h>
+     for glEGLImageTargetTexture2DOES and friends; the symbols are exported by
+     the Bionic-world libGLESv2 wrapper, so no GLESv1 library is linked."
+)
+SHIM_DEPS=(utils hilog surface)   # surface: ConsumerSurface/BufferQueue (consumer half compiled since 2026-09-16)
+G2D=foundation/graphic/graphic_2d
+GSF=foundation/graphic/graphic_surface
+
+SHIM_SRC_FILES=(
+    "$G2D/frameworks/surfaceimage/src/native_image.cpp"    # OH_NativeImage_* C face
+    "$G2D/frameworks/surfaceimage/src/surface_image.cpp"   # SurfaceImage: ConsumerSurface + EGLImage binding
+    # GetRealPid (surface_image.cpp names) comes from liboh_kit_surface (sandbox_utils.cpp compiled there)
+)
+SHIM_SRC_GLOBS=()
+SHIM_SRC_EXCLUDE=()
+
+SHIM_INC_TREES=(
+    "$G2D/frameworks/surfaceimage/include"
+    "$G2D/interfaces/inner_api/surface"                    # native_image.h
+    "$GSF/sandbox"                                         # sandbox_utils.h
+    "third_party/EGL/api"                                  # EGL/egl.h, eglext.h (EGL_NATIVE_BUFFER_OHOS)
+    "third_party/openGLES/api"                             # GLES/gl.h, glext.h
+    # sibling surface module: surface.h / sync_fence.h / window.h / buffer_handle.h
+    "surface:$GSF/interfaces/inner_api/surface"
+    "surface:$GSF/interfaces/inner_api/utils"
+    "surface:$GSF/interfaces/inner_api/buffer_handle"
+    "surface:$GSF/interfaces/inner_api/common"
+    "surface:$GSF/surface/include"
+)
+SHIM_INC_DIRS=(
+    # sibling shim exported headers (same set the surface module uses)
+    "cutils:commonlibrary/c_utils/base/include"                       # refbase.h (surface.h:19)
+    "cutils:third_party/bounds_checking_function/include"             # securec.h
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"  # hilog/log.h
+    "surface:$GSF/utils/trace"                                        # surface_trace.h
+    "surface:$GSF/sync_fence/include"
+    "surface:$GSF/buffer_handle/include"
+    "surface:$GSF/interfaces/inner_api/utils"                         # complete sync_fence.h (see surface manifest note)
+    "surface:gen/drivers/interface/display/graphic/common"           # v1_0/cm_color_space.h (metadata_helper.h:24; IDL-generated, in surface pristine)
+    "surface:gen/drivers/interface"                                   # cross-references as display/graphic/common/...
+    "surface:$GSF/utils/hebc_white_list"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    "ipc:foundation/communication/ipc/utils/include"
+)
+SHIM_DEFINES=(-DOHOS_PLATFORM -DGL_GLEXT_PROTOTYPES -DEGL_EGLEXT_PROTOTYPES)
+
+# Bionic-world EGL / GLESv2 wrappers (out/aosp_lib/base, built before oh-kit;
+# moved from spawn 2026-11-04), see header comment.
+SHIM_EXTRA_LDLIBS=(-L"$ADAPTER_ROOT/out/aosp_lib/base" -lEGL -lGLESv2)

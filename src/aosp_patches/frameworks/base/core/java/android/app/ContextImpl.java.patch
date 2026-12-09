@@ -1,0 +1,219 @@
+--- a/frameworks/base/core/java/android/app/ContextImpl.java
++++ b/frameworks/base/core/java/android/app/ContextImpl.java
+@@ -596,7 +596,15 @@
+     @RavenwoodKeep
+     public ApplicationInfo getApplicationInfo() {
+         if (mPackageInfo != null) {
+-            return mPackageInfo.getApplicationInfo();
++            final ApplicationInfo info = mPackageInfo.getApplicationInfo();
++            if (d2StorageEnabled() && info.uid != Process.myUid()) {
++                final ApplicationInfo resourceView = new ApplicationInfo(info);
++                resourceView.dataDir = null;
++                resourceView.credentialProtectedDataDir = null;
++                resourceView.deviceProtectedDataDir = null;
++                return resourceView;
++            }
++            return info;
+         }
+         throw new RuntimeException("Not supported in system context");
+     }
+@@ -648,6 +656,7 @@
+     @Override
+     @RavenwoodKeep
+     public SharedPreferences getSharedPreferences(File file, int mode) {
++        checkD2StoragePath(file);
+         SharedPreferencesImpl sp;
+         synchronized (ContextImpl.class) {
+             final ArrayMap<File, SharedPreferencesImpl> cache = getSharedPreferencesCacheLocked();
+@@ -806,6 +815,7 @@
+             if (mPreferencesDir == null) {
+                 mPreferencesDir = new File(getDataDir(), "shared_prefs");
+             }
++            checkD2StoragePath(mPreferencesDir);
+             return ensurePrivateDirExists(mPreferencesDir);
+         }
+     }
+@@ -814,7 +824,7 @@
+     @RavenwoodKeep
+     public FileInputStream openFileInput(String name)
+         throws FileNotFoundException {
+-        File f = makeFilename(getFilesDir(), name);
++        File f = getFileStreamPath(name);
+         return new FileInputStream(f);
+     }
+
+@@ -823,7 +833,7 @@
+     public FileOutputStream openFileOutput(String name, int mode) throws FileNotFoundException {
+         checkMode(mode);
+         final boolean append = (mode&MODE_APPEND) != 0;
+-        File f = makeFilename(getFilesDir(), name);
++        File f = getFileStreamPath(name);
+         try {
+             FileOutputStream fos = new FileOutputStream(f, append);
+             setFilePermissionsFromMode(f.getPath(), mode, 0);
+@@ -845,7 +855,7 @@
+     @Override
+     @RavenwoodKeep
+     public boolean deleteFile(String name) {
+-        File f = makeFilename(getFilesDir(), name);
++        File f = getFileStreamPath(name);
+         return f.delete();
+     }
+
+@@ -902,6 +912,7 @@
+             if (mFilesDir == null) {
+                 mFilesDir = new File(getDataDir(), "files");
+             }
++            checkD2StoragePath(mFilesDir);
+             return ensurePrivateDirExists(mFilesDir);
+         }
+     }
+@@ -917,10 +928,12 @@
+             if (mCratesDir == null) {
+                 mCratesDir = cratesRootPath.toFile();
+             }
++            checkD2StoragePath(mCratesDir);
+             ensurePrivateDirExists(mCratesDir);
+         }
+
+         File cratedDir = absoluteNormalizedCratePath.toFile();
++        checkD2StoragePath(cratedDir);
+         return ensurePrivateDirExists(cratedDir);
+     }
+
+@@ -931,6 +944,7 @@
+             if (mNoBackupFilesDir == null) {
+                 mNoBackupFilesDir = new File(getDataDir(), "no_backup");
+             }
++            checkD2StoragePath(mNoBackupFilesDir);
+             return ensurePrivateDirExists(mNoBackupFilesDir);
+         }
+     }
+@@ -975,6 +989,7 @@
+             if (mCacheDir == null) {
+                 mCacheDir = new File(getDataDir(), "cache");
+             }
++            checkD2StoragePath(mCacheDir);
+             return ensurePrivateCacheDirExists(mCacheDir, XATTR_INODE_CACHE);
+         }
+     }
+@@ -986,6 +1001,7 @@
+             if (mCodeCacheDir == null) {
+                 mCodeCacheDir = getCodeCacheDirBeforeBind(getDataDir());
+             }
++            checkD2StoragePath(mCodeCacheDir);
+             return ensurePrivateCacheDirExists(mCodeCacheDir, XATTR_INODE_CODE_CACHE);
+         }
+     }
+@@ -1037,13 +1053,17 @@
+     @Override
+     @RavenwoodKeep
+     public File getFileStreamPath(String name) {
+-        return makeFilename(getFilesDir(), name);
++        final File path = makeFilename(getFilesDir(), name);
++        checkD2StoragePath(path);
++        return path;
+     }
+
+     @Override
+     @RavenwoodKeep
+     public File getSharedPreferencesPath(String name) {
+-        return makeFilename(getPreferencesDir(), name + ".xml");
++        final File path = makeFilename(getPreferencesDir(), name + ".xml");
++        checkD2StoragePath(path);
++        return path;
+     }
+
+     @Override
+@@ -1103,6 +1123,7 @@
+             dir = new File(dirPath);
+             name = name.substring(name.lastIndexOf(File.separatorChar));
+             f = new File(dir, name);
++            checkD2StoragePath(f);
+
+             if (!dir.isDirectory() && dir.mkdir()) {
+                 FileUtils.setPermissions(dir.getPath(),
+@@ -1112,6 +1133,7 @@
+         } else {
+             dir = getDatabasesDir();
+             f = makeFilename(dir, name);
++            checkD2StoragePath(f);
+         }
+
+         return f;
+@@ -1131,6 +1153,7 @@
+                     mDatabasesDir = new File(getDataDir(), "databases");
+                 }
+             }
++            checkD2StoragePath(mDatabasesDir);
+             return ensurePrivateDirExists(mDatabasesDir);
+         }
+     }
+@@ -3527,10 +3550,42 @@
+         return mResources.getDisplayAdjustments();
+     }
+
++    private static boolean d2StorageEnabled() {
++        return false;
++    }
++
++    private void checkD2StorageOwner() {
++        if (mPackageInfo != null && mPackageInfo.getApplicationInfo().uid != Process.myUid()) {
++            throw new SecurityException("Data directory belongs to another UID");
++        }
++    }
++
++    private static File canonicalStoragePath(File path) {
++        try {
++            return path.getCanonicalFile();
++        } catch (IOException e) {
++            throw new IllegalStateException("Cannot resolve private storage", e);
++        }
++    }
++
++    @RavenwoodKeep
++    private void checkD2StoragePath(File path) {
++        if (!d2StorageEnabled()) return;
++        checkD2StorageOwner();
++        if (isDeviceProtectedStorage() && mPackageInfo != null) {
++            final File root = canonicalStoragePath(getDataDir());
++            if (!canonicalStoragePath(path).toPath().startsWith(root.toPath())) {
++                throw new SecurityException("Path escaped device-protected storage");
++            }
++        }
++    }
++
+     @Override
+     @RavenwoodKeep
+     public File getDataDir() {
+         if (mPackageInfo != null) {
++            final boolean d2 = d2StorageEnabled();
++            if (d2) checkD2StorageOwner();
+             File res = null;
+             if (isCredentialProtectedStorage()) {
+                 res = mPackageInfo.getCredentialProtectedDataDirFile();
+@@ -3541,6 +3596,16 @@
+             }
+
+             if (res != null) {
++                if (d2 && isDeviceProtectedStorage() && ".device_protected".equals(res.getName())) {
++                    final File base = mPackageInfo.getCredentialProtectedDataDirFile();
++                    if (base == null || !canonicalStoragePath(res).equals(
++                            new File(canonicalStoragePath(base), ".device_protected"))) {
++                        throw new SecurityException("Device storage escaped package data");
++                    }
++                    if (!res.isDirectory() && !res.mkdir() && !res.isDirectory()) {
++                        throw new IllegalStateException("Cannot create device storage");
++                    }
++                }
+                 if (!res.exists() && android.os.Process.myUid() == android.os.Process.SYSTEM_UID) {
+                     Log.wtf(TAG, "Data directory doesn't exist for package " + getPackageName(),
+                             new Throwable());
+@@ -3562,6 +3627,7 @@
+         checkMode(mode);
+         name = "app_" + name;
+         File file = makeFilename(getDataDir(), name);
++        checkD2StoragePath(file);
+         if (!file.exists()) {
+             file.mkdir();
+             setFilePermissionsFromMode(file.getPath(), mode,

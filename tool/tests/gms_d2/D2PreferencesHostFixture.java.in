@@ -1,0 +1,76 @@
+import java.io.File;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+
+final class D2PreferencesHostFixture {
+    public static void main(String[] args) {
+        File file = new File("host-d2-cache-miss.xml");
+        ContextImpl first = new ContextImpl();
+        SharedPreferencesImpl prefs = (SharedPreferencesImpl) first.getSharedPreferences(file, 0);
+        if (prefs.mFile != file || prefs.mStorageCheck != null || !prefs.loadStarted) {
+            throw new AssertionError("ordinary preferences did not use the stock cache-miss inputs");
+        }
+        if (prefs.mRecoveryRootCheck != null) {
+            for (var field : prefs.mRecoveryRootCheck.getClass().getDeclaredFields()) {
+                if (ContextImpl.class.isAssignableFrom(field.getType())) {
+                    throw new AssertionError("disabled preferences retained the originating ContextImpl");
+                }
+            }
+            throw new AssertionError("disabled preferences stored a recovery callback");
+        }
+        if (prefs != new ContextImpl().getSharedPreferences(file, 0)) {
+            throw new AssertionError("second context did not reuse the process cache entry");
+        }
+        System.out.println("D2 OFF CACHE MISS PASS");
+    }
+
+    interface SharedPreferences {}
+    static final class ArrayMap<K, V> extends HashMap<K, V> {}
+
+    static final class SharedPreferencesImpl implements SharedPreferences {
+        File mFile, mBackupFile;
+        int mMode;
+        boolean mLoaded, loadStarted;
+        Object mMap, mThrowable;
+        Runnable mStorageCheck;
+        BooleanSupplier mRecoveryRootCheck;
+
+        static File makeBackupFile(File file) { return new File(file.getPath() + ".bak"); }
+        void startLoadFromDisk() { loadStarted = true; }
+        boolean hasStorageCheck() { return mStorageCheck != null; }
+        void installStorageCheck(Runnable check) { mStorageCheck = check; }
+
+        @CONSTRUCTORS@
+    }
+
+    static final class ContextImpl {
+        private static final ArrayMap<File, SharedPreferencesImpl> CACHE = new ArrayMap<>();
+        private static final Map<File, Runnable> sD2PreferenceChecks = new HashMap<>();
+        private static final Map<File, File> sD2PreferenceAliases = new HashMap<>();
+        private final Object mPackageInfo = new Object();
+
+        private ArrayMap<File, SharedPreferencesImpl> getSharedPreferencesCacheLocked() { return CACHE; }
+        private boolean isDeviceProtectedStorage() { return false; }
+        private void checkMode(int mode) {}
+        private void credentialProtectedStorageCheck() {}
+        private SharedPreferences finishSharedPreferencesLookup(SharedPreferencesImpl prefs, int mode) {
+            return prefs;
+        }
+
+        private static AssertionError d2Only() { return new AssertionError("D2-only path called while off"); }
+        private void checkD2StorageOwner() { throw d2Only(); }
+        private File d2PreferenceKey(File file) { throw d2Only(); }
+        private File d2PreferenceSpelling(File file) { throw d2Only(); }
+        private File d2PreferencesDataDir() { throw d2Only(); }
+        private File canonicalStoragePath(File file) { throw d2Only(); }
+        private void checkD2PreferenceAliasLocked(File spelling, File key) { throw d2Only(); }
+        private Runnable findD2PreferenceCheckLocked(File key) { throw d2Only(); }
+        private Runnable d2SharedPreferencesCheck(File file) { throw d2Only(); }
+        private void registerD2PreferenceFiles(File key) { throw d2Only(); }
+        private boolean hasD2PreferencesRecoveryRoot(File key) { throw d2Only(); }
+
+        @CONTEXT_GATE@
+        @LOOKUP@
+    }
+}

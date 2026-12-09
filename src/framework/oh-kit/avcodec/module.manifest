@@ -1,0 +1,167 @@
+# ============================================================================
+# oh-kit module manifest — avcodec (liboh_kit_avcodec)
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: doc/design/sub-service/video_decode_adapter_design.html ch3 / ch8
+#
+# The OH av_codec IPC client + OH_VideoDecoder / codecbase C API, ported to
+# Bionic.  IPC-only (design 3.2): AVCodecClient -> samgr(AV_CODEC_SERVICE_ID),
+# CodecClient -> CodecServiceProxy; the hardware decode runs in the av_codec
+# service process (unchanged, musl).  NO local codec engine (ffmpeg /
+# media_engine / hdi_codec / codeclist builder).  Depends on media_foundation
+# (OH_AVBuffer / OH_AVFormat / Meta).  poc10 proved this path end to end.
+# ============================================================================
+
+SHIM_NAME=avcodec
+SHIM_SA_ID=-
+SHIM_TOKEN=-
+
+SHIM_OUTBOUND=()
+SHIM_REVERSE=()
+SHIM_VALUES=("OH_VideoDecoder (C API)" "AVCodecVideoDecoder : CodecClient (IPC)" "OH_AVCapability")
+
+SHIM_TRIMS=(
+    "IPC-only: excludes the local decode engine (ffmpeg / media_engine modules /
+     hdi_codec / codeclist builder / audio codec server), the demuxer / muxer /
+     source clients, and the encoder.  Decode happens in the service process."
+)
+SHIM_DEPS=(utils hilog ipc samgr surface begetutil bms media_foundation ability)   # ability: 7.0.0.39 codec_client.cpp GetBundleInfoForSelf -> BundleInfo & co. (appexecfwk_base, built into liboh_kit_ability)
+AC=foundation/multimedia/av_codec
+
+SHIM_SRC_FILES=(
+    # C API face
+    "$AC/frameworks/native/capi/avcodec/native_video_decoder.cpp"    # OH_VideoDecoder_*
+    "$AC/frameworks/native/capi/avcodec/native_avcodec_base.cpp"     # OH_AVCODEC_MIMETYPE_* / OH_MD_KEY_* constants
+    # inner impl
+    "$AC/frameworks/native/avcodec/avcodec_video_decoder_impl.cpp"   # AVCodecVideoDecoder
+    "$AC/frameworks/native/avcodec/avcodec_monitor.cpp"
+    "$AC/frameworks/native/avcodec/avcodec_suspend.cpp"
+    "$AC/frameworks/native/common/avcodec_errors.cpp"
+    # dfx
+    "$AC/services/dfx/avcodec_dfx_component.cpp"
+    "$AC/services/dfx/avcodec_xcollie.cpp"          # AVCodecXCollie (interface timers)
+    "$AC/services/dfx/avcodec_sysevent.cpp"          # FaultEventWrite
+    "$AC/services/dfx/avcodec_dump_utils.cpp"        # AVCodecDumpControler
+    "$AC/frameworks/native/capi/common/hiappevent_util.cpp"   # ApiInvokeRecorder / AppEventReporter
+    # 7.0.0.39: ApiMetricsReporter (native_video_decoder.cpp API timing).  Built WITHOUT
+    # HISTOGRAMMANAGER_ENABLE: OH's own "no api_metrics part" configuration - the
+    # reporter is real but publishes nothing (telemetry; stock simplification, same
+    # class as patches 0003/0004; wukong100 itself has the api_metrics part).
+    "$AC/frameworks/native/capi/common/api_metrics_util.cpp"
+    # SA client + ipc
+    "$AC/services/services/sa_avcodec/client/avcodec_client.cpp"
+    "$AC/services/services/sa_avcodec/ipc/avcodec_listener_stub.cpp"
+    "$AC/services/services/sa_avcodec/ipc/avcodec_parcel.cpp"
+    "$AC/services/services/sa_avcodec/ipc/avcodec_service_proxy.cpp"
+    "$AC/services/services/sa_avcodec/ipc/codeclist_parcel.cpp"
+    # codec IPC client
+    "$AC/services/services/codec/client/codec_client.cpp"
+    "$AC/services/services/codec/client/buffer_converter.cpp"
+    "$AC/services/services/codec/client/codec_buffer_circular.cpp"
+    "$AC/services/services/codec/ipc/codec_listener_stub.cpp"
+    "$AC/services/services/codec/ipc/codec_service_proxy.cpp"
+    # codeclist IPC client (CodecListClient, referenced by avcodec_client)
+    "$AC/services/services/codeclist/client/codeclist_client.cpp"
+    "$AC/services/services/codeclist/ipc/codeclist_service_proxy.cpp"
+    # capability C API (MediaCodecList enumeration, video_decode_adapter_design ch8):
+    # CapabilityData comes from the av_codec service over IPC; no local codeclist engine.
+    "$AC/frameworks/native/capi/common/native_avcapability.cpp"   # OH_AVCodec_GetCapabilityList/ByCategory + OH_AVCapability_*
+    "$AC/frameworks/native/avcodeclist/avcodeclist_impl.cpp"      # AVCodecListImpl -> CodecListClient (IPC)
+    "$AC/frameworks/native/avcodeclist/avcodec_info.cpp"          # CapabilityData -> VideoCaps parsing (pure)
+)
+# OH_VideoDecoder_CreateByMime resolves the codec in the av_codec service, not via
+# a local codeclist (source-verified); the codeclist ENGINE stays out.  The
+# OH_AVCapability C API is kept (2026-09-18): the AOSP MediaCodecList OH builder
+# enumerates decoders through it, and the head-line player picks its codec name
+# from that list (AJMediaCodec.getBestCodecName, dex-verified).
+SHIM_SRC_GLOBS=()
+SHIM_SRC_EXCLUDE=()
+
+SHIM_INC_TREES=(
+    "$AC/interfaces/inner_api"
+    "$AC/interfaces/kits/c"
+)
+SHIM_INC_DIRS=(
+    "$AC/interfaces/inner_api/native"
+    "$AC/interfaces/kits/c"
+    "$AC/frameworks/native/avcodec"
+    "$AC/frameworks/native/avcodeclist"
+    "$AC/frameworks/native/common"
+    "$AC/frameworks/native/capi/common"
+    "$AC/services/dfx/include"
+    "$AC/services/include"
+    "$AC/services/utils/include"
+    "$AC/services/services/common"
+    "$AC/services/services/common/event_manager"
+    "$AC/services/services/codec/client"
+    "$AC/services/services/codec/ipc"
+    "$AC/services/services/codeclist/client"
+    "$AC/services/services/codeclist/ipc"
+    "$AC/services/services/sa_avcodec/client"
+    "$AC/services/services/sa_avcodec/ipc"
+    "$AC/services/drm_decryptor"
+    # sibling shims
+    "media_foundation:foundation/multimedia/media_foundation/interface/inner_api"
+    "media_foundation:foundation/multimedia/media_foundation/interface/kits/c"
+    "media_foundation:foundation/multimedia/media_foundation/interface/inner_api/meta"
+    "media_foundation:foundation/multimedia/media_foundation/interface/inner_api/buffer"
+    "media_foundation:foundation/multimedia/media_foundation/interface/inner_api/common"
+    "media_foundation:foundation/multimedia/media_foundation/interface/inner_api/plugin"
+    "media_foundation:foundation/multimedia/media_foundation/interface/inner_api/cpp_ext"
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/surface"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/common"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/utils"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/buffer_handle"
+    "surface:foundation/graphic/graphic_surface/surface/include"
+    "surface:drivers/hdf_core/interfaces/inner_api/utils"
+    "surface:drivers/hdf_core/interfaces/inner_api/osal/uhdf"
+    "surface:gen/drivers/interface/display/graphic/common"
+    "surface:gen/drivers/interface"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_single/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace_meter"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
+    # 7.0.0.39: bms headers (bundle_mgr_interface.h chain) reach appexecfwk_base
+    # value types (ability_info.h, skill.h ...) and nlohmann json
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include"
+    # bundle_mgr_interface.h includes clone/ and plugin/ headers unqualified
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/clone"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/plugin"
+    # the rest of the include set compile_oh_kit_bms.sh uses for the same bms
+    # headers (all appexecfwk_base include subdirs + gen-idl appexecfwk_core +
+    # common_event_service inner_api); headers only, no link edge
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/bundle_resource"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/bundle_skill"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/distributed_manager"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/free_install"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/overlay"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/quick_fix"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/shared"
+    "ability:gen-idl/appexecfwk_core"
+    "ability:base/notification/common_event_service/interfaces/inner_api"
+    # ... and AAFwk::Want (skill.h -> want.h -> uri.h / want_params.h / element_name.h),
+    # same three dirs compile_oh_kit_ability.sh uses
+    "ability:foundation/ability/ability_base/interfaces/kits/native/want/include"
+    "ability:foundation/ability/ability_base/interfaces/kits/native/uri/include"
+    "ability:foundation/ability/ability_base/interfaces/inner_api/base/include"
+    "ipc:third_party/json/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include/syspara"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/bundlemgr"
+    # 7.0.0.39: bundle_mgr_interface.h includes headers of every core include
+    # subdir bare-named; same set compile_oh_kit_bms.sh adds wholesale
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/app_control"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/bundlemgr_ext"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/bundle_resource"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/bundle_skill"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/default_app"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/extend_resource"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/overlay"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/quick_fix"
+    "bms:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/verify"
+)
+SHIM_DEFINES=(-DOHOS_PLATFORM -DMEDIA_OHOS -DHST_ANY_WITH_NO_RTTI -DSUPPORT_CAPI -DSUPPORT_CODEC -DSUPPORT_CODECLIST -DSUPPORT_HCODEC -DCLIENT_SUPPORT_CODEC -include errno.h -include unordered_map -include vector -include atomic -include limits)

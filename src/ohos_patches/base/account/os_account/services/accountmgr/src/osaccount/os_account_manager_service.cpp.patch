@@ -1,0 +1,24 @@
+--- a/base/account/os_account/services/accountmgr/src/osaccount/os_account_manager_service.cpp
++++ b/base/account/os_account/services/accountmgr/src/osaccount/os_account_manager_service.cpp
+@@ -958,7 +958,12 @@
+ 
+ ErrCode OsAccountManagerService::GetOsAccountLocalIds(std::vector<int32_t> &ids)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    // MANAGE_LOCAL_ACCOUNTS already authorizes the full account query.
++    if (!PermissionCheck(GET_LOCAL_ACCOUNTS_IDENTIFIERS, "") && !PermissionCheck(MANAGE_LOCAL_ACCOUNTS, "")) {
++#else
+     if (!PermissionCheck(GET_LOCAL_ACCOUNTS_IDENTIFIERS, "")) {
++#endif
+         ACCOUNT_LOGE("Account manager service, permission denied!");
+         return ERR_ACCOUNT_COMMON_PERMISSION_DENIED;
+     }
+@@ -1596,7 +1601,7 @@
+ 
+ ErrCode OsAccountManagerService::IsOsAccountCompleted(int32_t id, bool &isOsAccountCompleted)
+ {
+-#ifndef ENABLE_U1_ACCOUNT
++#if !defined(ENABLE_U1_ACCOUNT) && !defined(OH_ADAPTER_ANDROID)
+     if (id == Constants::U1_ID) {
+         return ERR_ACCOUNT_COMMON_ACCOUNT_NOT_EXIST_ERROR;
+     }

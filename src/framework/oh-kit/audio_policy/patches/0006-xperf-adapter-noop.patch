@@ -1,0 +1,33 @@
+--- a/foundation/multimedia/audio_framework/frameworks/native/audioutils/src/xperf_adapter.cpp
++++ b/foundation/multimedia/audio_framework/frameworks/native/audioutils/src/xperf_adapter.cpp
+@@ -18,8 +18,8 @@
+ #endif
+ 
+ #include "xperf_adapter.h"
+-#include "xperf_service_client.h"
+-#include "xperf_service_action_type.h"
++// oh-kit(audio_policy): xperf_service client dropped (performance telemetry, no-op)
++#include "audio_common_log.h"
+ #include "audio_info.h"
+ 
+ namespace OHOS {
+@@ -51,7 +51,7 @@
+     "#HAPPEN_TIME:" + std::to_string(durationSinceEpochMs.count()) +
+     "#STATUS:" + std::to_string(eventId);
+ 
+-    OHOS::HiviewDFX::XperfServiceClient::GetInstance().NotifyToXperf(HiviewDFX::DomainId::AUDIO, eventId, msg);
++    AUDIO_DEBUG_LOG("xperf(no-op) state event %{public}d: %{public}s", eventId, msg.c_str());
+ }
+ 
+ void XperfAdapter::ReportFaultEvent(int32_t faultcode, uint32_t uid, uint32_t sessionId)
+@@ -64,8 +64,7 @@
+     "#FAULT_CODE:" + std::to_string(faultcode) +
+     "#HAPPEN_TIME:" + std::to_string(durationSinceEpochMs.count());
+ 
+-    OHOS::HiviewDFX::XperfServiceClient::GetInstance().NotifyToXperf(HiviewDFX::DomainId::AUDIO,
+-        XPERF_EVENT_FAULT, msg);
++    AUDIO_DEBUG_LOG("xperf(no-op) fault event: %{public}s", msg.c_str());
+ }
+ } // namespace AudioStandard
+ } // namespace OHOS
+\ No newline at end of file

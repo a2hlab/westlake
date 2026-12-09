@@ -1,0 +1,25 @@
+# oh-shim patch (wm copy) - FIFTH static-inline-in-header trap:
+# graphic_2d .../render_service_base/include/animation/rs_render_curve_animation.h:63
+#   inline static std::shared_ptr<RSInterpolator> linearInterpolator_
+#       { std::make_shared<LinearInterpolator>() };
+# Every TU including this header (5 in the wm set: vsync_station, rs_adapter,
+# display_manager, display_manager_adapter, display) emits the dynamic
+# initializer -> undefined RSInterpolator::RSInterpolator() (non-inline, in
+# unported rs_interpolator.cpp) + LinearInterpolator vtable/VTT. The member
+# belongs to RSRenderCurveAnimation, whose .cpp (server-side animation) is not
+# compiled here; initializer becomes nullptr, member stays declared. Same
+# family as rs patches 0003/0010 and wm patch 0004.
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1 wm): same trims re-anchored on the .39 code.
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/include/animation/rs_render_curve_animation.h
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/include/animation/rs_render_curve_animation.h
+@@ -62,9 +62,7 @@
+     std::shared_ptr<RSRenderPropertyBase> startValue_ {};
+     std::shared_ptr<RSRenderPropertyBase> endValue_ {};
+     std::shared_ptr<RSInterpolator> interpolator_ { RSInterpolator::DEFAULT };
+-    inline static RS_HIDDEN std::shared_ptr<RSInterpolator> linearInterpolator_ {
+-        std::make_shared<LinearInterpolator>()
+-    };
++    inline static RS_HIDDEN std::shared_ptr<RSInterpolator> linearInterpolator_ { nullptr };  // oh-shim B1: inline construction dropped, see patch 0005 header
+ };
+ } // namespace Rosen
+ } // namespace OHOS

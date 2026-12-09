@@ -1,0 +1,59 @@
+# oh-shim patch - B1 trim (server-side implementation) in
+# render_service_base/src/command/rs_command_factory.cpp
+#
+# Drops the explicit template-instantiation block (:20-43): the
+# ROSEN_INSTANTIATE_COMMAND_TEMPLATE define, the 15 command headers it
+# guards, and the matching undef. OH labels it itself:
+#   "manually instantiate all RScommands (this is when the registry happens)"
+#
+# That registry is the UNMARSHALLING lookup table - it maps (type, subType)
+# to a decoder so the RenderService process can rebuild commands it receives.
+# The app side only ENCODES; it never decodes an RS transaction, so it never
+# consults the table. Keeping the block is what pulls in every command s
+# server-side executor: all 134 missing *CommandHelper::* symbols were
+# attributed to this single TU, and through them RSContext / RSRenderNode /
+# RSProperties / Drawing.
+#
+# Instance(), Register() and GetUnmarshallingFunc() are untouched. With an
+# empty table GetUnmarshallingFunc already fails loudly on its own - OH logs
+# ROSEN_LOGE and returns nullptr at :73-76. No stub is introduced here.
+# 7.0.0.39 block additionally carries rs_depth_node_command.h / rs_ui_director_command.h
+# and moved the window_keyframe / frame_rate_linker headers under !ROSEN_ARKUI_X;
+# the whole block is dropped by anchor as before.
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1, design SceneBoard_Window_Bridge_P1 4.3).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/command/rs_command_factory.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/command/rs_command_factory.cpp
+@@ -17,33 +17,6 @@
+ 
+ #include "platform/common/rs_log.h"
+ 
+-// manually instantiate all RScommands (this is when the registry happens)
+-#define ROSEN_INSTANTIATE_COMMAND_TEMPLATE
+-// node
+-#include "command/rs_base_node_command.h"
+-#include "command/rs_canvas_drawing_node_command.h"
+-#include "command/rs_canvas_node_command.h"
+-#include "command/rs_depth_node_command.h"
+-#ifndef ROSEN_ARKUI_X
+-#include "command/rs_display_node_command.h"
+-#include "feature/window_keyframe/rs_window_keyframe_node_command.h"
+-#include "command/rs_frame_rate_linker_command.h"
+-#endif
+-#include "command/rs_ui_director_command.h"
+-#include "command/rs_union_node_command.h"
+-#include "command/rs_effect_node_command.h"
+-#include "command/rs_node_command.h"
+-#include "command/rs_proxy_node_command.h"
+-#include "command/rs_root_node_command.h"
+-#include "command/rs_surface_node_command.h"
+-// animation
+-#include "command/rs_animation_command.h"
+-// read showing property commands
+-#include "command/rs_node_showing_command.h"
+-
+-#include "command/rs_spatial_effect_command.h"
+-
+-#undef ROSEN_INSTANTIATE_COMMAND_TEMPLATE
+ 
+ namespace OHOS {
+ namespace Rosen {

@@ -1,0 +1,78 @@
+--- a/frameworks/base/libs/hwui/renderthread/RenderThread.cpp
++++ b/frameworks/base/libs/hwui/renderthread/RenderThread.cpp
+@@ -141,20 +141,27 @@
+ public:
+     DummyVsyncSource(RenderThread* renderThread) : mRenderThread(renderThread) {}
+ 
+-    virtual void requestNextVsync() override {
+-        mRenderThread->queue().postDelayed(16_ms, [this]() {
+-            mRenderThread->frameCallback(UiFrameInfoBuilder::INVALID_VSYNC_ID,
+-                                         std::numeric_limits<int64_t>::max(),
+-                                         systemTime(SYSTEM_TIME_MONOTONIC), 16_ms);
+-        });
++    // oh-adapter (2026-09-20): deadline = frame time + frame interval, as a
++    // real Choreographer reports it.  Upstream passes int64 max here;
++    // frameCallback() then schedules dispatchFrameCallbacks at
++    // frameTime + (deadline - frameTime) / 4 -- ~73 years out -- and
++    // ThreadBase::waitForWork() truncates ns2ms() of that gap to int, which
++    // comes out <= 0 for most uptimes: pollOnce(0) spins the RenderThread at
++    // 100% CPU and no frame callback ever runs.  Upstream never sees it
++    // because only isolated processes (which never draw) take this source;
++    // here every app process does.
++    void fakeFrameCallback() {
++        const nsecs_t frameTimeNanos = systemTime(SYSTEM_TIME_MONOTONIC);
++        mRenderThread->frameCallback(UiFrameInfoBuilder::INVALID_VSYNC_ID,
++                                     frameTimeNanos + 16_ms, frameTimeNanos, 16_ms);
+     }
+ 
+-    virtual void drainPendingEvents() override {
+-        mRenderThread->frameCallback(UiFrameInfoBuilder::INVALID_VSYNC_ID,
+-                                     std::numeric_limits<int64_t>::max(),
+-                                     systemTime(SYSTEM_TIME_MONOTONIC), 16_ms);
++    virtual void requestNextVsync() override {
++        mRenderThread->queue().postDelayed(16_ms, [this]() { fakeFrameCallback(); });
+     }
+ 
++    virtual void drainPendingEvents() override { fakeFrameCallback(); }
++
+ private:
+     RenderThread* mRenderThread;
+ };
+@@ -203,19 +210,24 @@
+ void RenderThread::initializeChoreographer() {
+     LOG_ALWAYS_FATAL_IF(mVsyncSource, "Initializing a second Choreographer?");
+ 
+-    if (!Properties::isolatedProcess) {
+-        mChoreographer = AChoreographer_create();
+-        LOG_ALWAYS_FATAL_IF(mChoreographer == nullptr, "Initialization of Choreographer failed");
+-        AChoreographer_registerRefreshRateCallback(mChoreographer,
+-                                                   RenderThread::refreshRateCallback, this);
+-
+-        // Register the FD
+-        mLooper->addFd(AChoreographer_getFd(mChoreographer), 0, Looper::EVENT_INPUT,
+-                       RenderThread::choreographerCallback, this);
+-        mVsyncSource = new ChoreographerSource(this);
+-    } else {
+-        mVsyncSource = new DummyVsyncSource(this);
+-    }
++    // oh-adapter: AChoreographer_create() cannot complete in this process.  Its
++    // chain reaches DisplayEventReceiver -> ComposerServiceAIDL ->
++    // waitForService("SurfaceFlingerAIDL"), and there is no SurfaceFlinger here.
++    // waitForService BLOCKS rather than returning null, so the
++    // LOG_ALWAYS_FATAL_IF that guards a null result never fires and the
++    // RenderThread never leaves initThreadLocals() (measured on DAYU200: no EGL
++    // call ever reached the driver, the UI thread parked in syncAndDrawFrame
++    // until the lifecycle watchdog killed the process).
++    //
++    // DummyVsyncSource is upstream's own fallback (used for isolatedProcess): it
++    // pulses frameCallback off the RenderThread's own queue every 16 ms and
++    // reports INVALID_VSYNC_ID, so it substitutes the clock without pretending to
++    // carry display timing.  The Java-side frame clock keeps its real hardware
++    // VSync (display_event_receiver_bridge).
++    //
++    // Unconditional: hwui is compiled natively by AOSP Soong, so no __OHOS__-style
++    // macro exists to guard it with.
++    mVsyncSource = new DummyVsyncSource(this);
+ }
+ 
+ void RenderThread::initThreadLocals() {

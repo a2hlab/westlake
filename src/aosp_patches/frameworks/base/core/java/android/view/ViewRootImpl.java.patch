@@ -1,0 +1,34 @@
+--- a/frameworks/base/core/java/android/view/ViewRootImpl.java
++++ b/frameworks/base/core/java/android/view/ViewRootImpl.java
+@@ -1697,6 +1697,17 @@
+                 if (!attrs.hasManualSurfaceInsets) {
+                     attrs.setSurfaceInsets(view, false /*manual*/, true /*preservePrevious*/);
+                 }
++                // [OH_ADAPTER] SB-3 v2: convert AOSP surfaceInsets into OH window
++                // shadow parameters.  Placed AFTER the elevation-insets recompute
++                // above (attrs == mWindowAttributes since the assignment right after
++                // copyFrom), so the REAL insets are captured -- a capture at copyFrom
++                // time stashed 0 and was immediately overwritten by the recompute.
++                // WindowSessionAdapter reads ohSurfaceInsets and sets an RS shadow;
++                // zeroed surfaceInsets keep hwui drawing at the buffer origin (the
++                // adapter's OH surface is frame-sized).
++                attrs.ohSurfaceInsets.set(attrs.surfaceInsets);
++                attrs.surfaceInsets.set(0, 0, 0, 0);
++                attrs.hasManualSurfaceInsets = false;
+ 
+                 CompatibilityInfo compatibilityInfo =
+                         mDisplay.getDisplayAdjustments().getCompatibilityInfo();
+@@ -2386,6 +2397,13 @@
+             }
+ 
+             final int changes = mWindowAttributes.copyFrom(attrs);
++            // [OH_ADAPTER] SB-3 v2: surfaceInsets -> OH window shadow conversion
++            // (see setView above).  Capture BEFORE the preserve/compare logic
++            // below: the preserve branch restores the (cleared) old value and
++            // would lose the capture; the compare then always sees 0 == 0.
++            mWindowAttributes.ohSurfaceInsets.set(mWindowAttributes.surfaceInsets);
++            mWindowAttributes.surfaceInsets.set(0, 0, 0, 0);
++            mWindowAttributes.hasManualSurfaceInsets = false;
+             if ((changes & WindowManager.LayoutParams.TRANSLUCENT_FLAGS_CHANGED) != 0) {
+                 // Recompute system ui visibility.
+                 mAttachInfo.mRecomputeGlobalAttributes = true;

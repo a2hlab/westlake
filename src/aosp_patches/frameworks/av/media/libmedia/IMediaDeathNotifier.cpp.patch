@@ -1,0 +1,40 @@
+--- a/frameworks/av/media/libmedia/IMediaDeathNotifier.cpp
++++ b/frameworks/av/media/libmedia/IMediaDeathNotifier.cpp
+@@ -19,6 +19,7 @@
+ #include <utils/Log.h>
+ 
+ #include <binder/IServiceManager.h>
++#include <unistd.h>  // oh-adapter: usleep in the bounded wait below
+ #include <media/IMediaDeathNotifier.h>
+ 
+ namespace android {
+@@ -37,9 +38,26 @@
+     Mutex::Autolock _l(sServiceLock);
+     if (sMediaPlayerService == 0) {
+         sp<IServiceManager> sm = defaultServiceManager();
+-        sp<IBinder> binder = sm->waitForService(String16("media.player"));
+-        if (binder == nullptr) {
+-            return nullptr;
++        // oh-adapter: bounded wait instead of waitForService().  On OH there is
++        // no mediaserver; media.player is either answered by the adapter's
++        // in-process IMediaPlayerService (media_playback_adapter_design,
++        // system-player bridge) or absent.  waitForService() blocks until the
++        // name is published, which turned an absent service into a thread that
++        // never returns (Toutiao's async_video_player, VideoView callers).  Six
++        // non-blocking lookups 0.5 s apart, then null: MediaPlayer::setDataSource
++        // fails and Java sees an IOException, which apps already handle.
++        sp<IBinder> binder;
++        for (int attempts = 1;; ++attempts) {
++            binder = sm->checkService(String16("media.player"));
++            if (binder != nullptr) {
++                break;
++            }
++            if (attempts >= 6) {
++                ALOGE("Media player service not published after %d tries, giving up", attempts);
++                return nullptr;
++            }
++            ALOGW("Media player service not published, waiting...");
++            usleep(500000); // 0.5 s
+         }
+         if (sDeathNotifier == NULL) {
+             sDeathNotifier = new DeathNotifier();

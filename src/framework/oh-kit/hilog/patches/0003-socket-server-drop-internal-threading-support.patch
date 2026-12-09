@@ -1,0 +1,15 @@
+# oh-shim/hilog patch 0003 - drop the libc++ internal <__threading_support> include.
+# hilog_input_socket_server.cpp includes the libc++ INTERNAL header
+# <__threading_support>, which LLVM 22 libc++ (the clang-r584948b prebuilt AOSP 17
+# links against) no longer has. The file only uses std::thread, already included
+# via <thread> (:23). Include hygiene, zero semantic change. Added 2026-11-04.
+--- a/base/hiviewdfx/hilog/frameworks/libhilog/socket/hilog_input_socket_server.cpp
++++ b/base/hiviewdfx/hilog/frameworks/libhilog/socket/hilog_input_socket_server.cpp
+@@ -15,7 +15,6 @@
+ 
+ #include "hilog_input_socket_server.h"
+ 
+-#include <__threading_support>
+ #include <atomic>
+ #include <functional>
+ #include <sys/prctl.h>

@@ -1,0 +1,52 @@
+# oh-shim patch 0014 - B2 telemetry trims in
+# render_service_base/src/transaction/rs_transaction_proxy.cpp
+#
+# Two client stacks the app-process shim does not port (same nature as the
+# surface 0003 hisysevent trim):
+#   1. AddCommand's DMA-reclaim block: Memory::MemMgrClient::GetInstance()
+#      .MemoryStatusChanged - the memmgr client library, guarded by
+#      GetDmaReclaimParam(), advisory memory-pressure telemetry.
+#   2. ReportUiSkipEvent's HiSysEventWrite - hisysevent client stack.
+#      The surrounding counter/log logic stays; only the event write goes.
+# Both includes (hisysevent.h / mem_mgr_client.h) dropped with their users.
+# Restored 2026-11-05 on OH 7.0.0.39 (transaction TUs re-added for the wm link).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/transaction/rs_transaction_proxy.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/transaction/rs_transaction_proxy.cpp
+@@ -17,10 +17,6 @@
+ #include <mutex>
+ #include <stdlib.h>
+ 
+-#ifdef ROSEN_OHOS
+-#include "hisysevent.h"
+-#include "mem_mgr_client.h"
+-#endif
+ #include "platform/common/rs_log.h"
+ #include "platform/common/rs_system_properties.h"
+ #include "rs_trace.h"
+@@ -95,14 +91,6 @@
+         "RSTransactionProxy::add command nodeId:%{public}" PRIu64 " isRenderServiceCommand:%{public}d"
+         " followType:%{public}hu", nodeId, isRenderServiceCommand, followType);
+     if (renderPipelineClient_ != nullptr && (isRenderServiceCommand || renderPipelineClient_ == nullptr)) {
+-        #ifdef ROSEN_OHOS
+-        if (isRenderServiceCommand && command->GetSubType() == RSCommandType::ANIMATION &&
+-            ExtractPid(nodeId) != getpid() && RSSystemProperties::GetDmaReclaimParam()) {
+-            Memory::MemMgrClient::GetInstance().MemoryStatusChanged(ExtractPid(nodeId),
+-                static_cast<int32_t>(Memory::MemoryTypeCode::DMABUF),
+-                static_cast<int32_t>(Memory::MemoryStatusCode::USED));
+-        }
+-        #endif
+         AddRemoteCommand(command, nodeId, followType);
+         return;
+     }
+@@ -200,11 +188,6 @@
+     if (duration > 60 * 1000 && nowCount > lastCount && nowCount - lastCount > 100) { // 60 * 1000 ms, gt 100 frame
+         int32_t count = static_cast<int32_t>(nowCount - lastCount);
+         RS_LOGE_LIMIT(__func__, __line__, "ui_skip count:%{public}d", count);
+-#ifdef ROSEN_OHOS
+-        using namespace OHOS::HiviewDFX;
+-        HiSysEventWrite(HiSysEvent::Domain::GRAPHIC, "RS_UI_SKIP_ANOMALY",
+-            HiSysEvent::EventType::STATISTIC, "ABILITY", ability, "COUNT", count, "DURATION", duration);
+-#endif
+     }
+ }
+ 

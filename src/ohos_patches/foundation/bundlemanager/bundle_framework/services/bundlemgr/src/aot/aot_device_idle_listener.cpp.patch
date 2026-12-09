@@ -1,0 +1,30 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/aot/aot_device_idle_listener.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/aot/aot_device_idle_listener.cpp
+@@ -14,6 +14,9 @@
+  */
+ 
+ #include "aot/aot_device_idle_listener.h"
++#ifdef OH_ADAPTER_ANDROID
++#include "aot/android_dexopt_scheduler.h"
++#endif
+ 
+ namespace OHOS {
+ namespace AppExecFwk {
+@@ -30,6 +33,16 @@
+         AOTHandler::GetInstance().HandleIdle();
+     };
+     std::thread(task).detach();
++#ifdef OH_ADAPTER_ANDROID
++    // adapter project: Android APK bg-dexopt on the same idle signal.  Runs
++    // beside HandleIdle rather than inside it -- HandleIdle returns at
++    // IsSupportARM64() on this 32-bit device before reaching any bundle
++    // (dexopt design 1.2 / 5.3).
++    auto androidTask = []() {
++        AndroidDexoptScheduler::GetInstance().HandleIdle();
++    };
++    std::thread(androidTask).detach();
++#endif
+ }
+ }  // namespace AppExecFwk
+ }  // namespace OHOS
+\ No newline at end of file

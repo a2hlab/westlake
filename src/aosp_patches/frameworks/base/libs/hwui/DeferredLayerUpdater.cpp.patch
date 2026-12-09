@@ -1,0 +1,235 @@
+--- a/frameworks/base/libs/hwui/DeferredLayerUpdater.cpp
++++ b/frameworks/base/libs/hwui/DeferredLayerUpdater.cpp
+@@ -31,6 +31,86 @@
+ #include "renderthread/RenderThread.h"
+ #include "renderthread/VulkanManager.h"
+ 
++// ---- oh-adapter: OH_NativeImage path --------------------------------------
++//
++// AOSP's TextureView layer pulls an AHardwareBuffer out of the SurfaceTexture
++// and wraps it as an EGLImage-backed SkImage (ASurfaceTexture_dequeueBuffer ->
++// GrAHardwareBufferUtils).  There is no gralloc in this process.  The adapter's
++// SurfaceTexture (OhSurfaceTexture, framework/app-bridge/surface/jni/
++// oh_surface_texture.cpp) is an OH_NativeImage: UpdateSurfaceImage binds the
++// latest buffer to a GL_TEXTURE_EXTERNAL_OES texture this layer owns, so all
++// hwui has to do is wrap that texture as an SkImage
++// (SkImage::MakeFromTexture, the way GLConsumer-based hwui once did).
++//
++// OH's GetTransformMatrixV2 already encodes the GL y-flip and any crop; the
++// crop bounding box becomes the layer's srcRect (texture coordinates are
++// normalized, so the image is sized to the layer), and the producer window's
++// transform type becomes windowTransform.  libhwui does not link the bridge,
++// so the C face is resolved with dlsym (RTLD_NOLOAD: never the cause of a load).
++#include <dlfcn.h>
++#include <SkColorSpace.h>
++#include <include/gpu/ganesh/GrBackendSurface.h>
++#include <include/gpu/ganesh/SkImageGanesh.h>
++#include <include/gpu/ganesh/gl/GrGLBackendSurface.h>
++#include <include/gpu/ganesh/gl/GrGLTypes.h>
++namespace {
++struct OhSurfaceTexture;
++typedef int      (*OhStAttachFn)(OhSurfaceTexture*, uint32_t);
++typedef int      (*OhStIntFn)(OhSurfaceTexture*);
++typedef void     (*OhStVoidFn)(OhSurfaceTexture*);
++typedef void     (*OhStOwnedFn)(OhSurfaceTexture*, int);
++typedef void     (*OhStMatrixFn)(OhSurfaceTexture*, float*);
++typedef void     (*OhStGeomFn)(OhSurfaceTexture*, int32_t*, int32_t*);
++typedef void     (*OhStSizeFn)(OhSurfaceTexture*, int32_t, int32_t);
++typedef uint32_t (*OhStTransformFn)(OhSurfaceTexture*);
++
++template <typename Fn>
++Fn ohHook(const char* name) {
++    static void* h = dlopen("liboh_adapter_bridge.so", RTLD_NOW | RTLD_NOLOAD);
++    if (h == nullptr) return nullptr;
++    return reinterpret_cast<Fn>(dlsym(h, name));
++}
++struct OhStHooks {
++    OhStAttachFn attach = ohHook<OhStAttachFn>("oh_st_attach");
++    OhStIntFn detach = ohHook<OhStIntFn>("oh_st_detach");
++    OhStIntFn update = ohHook<OhStIntFn>("oh_st_update_tex_image");
++    OhStVoidFn unref = ohHook<OhStVoidFn>("oh_st_unref");
++    OhStOwnedFn setOwned = ohHook<OhStOwnedFn>("oh_st_set_hwui_owned");
++    OhStMatrixFn matrix = ohHook<OhStMatrixFn>("oh_st_get_transform_matrix");
++    OhStGeomFn geometry = ohHook<OhStGeomFn>("oh_st_get_buffer_geometry");
++    OhStTransformFn transform = ohHook<OhStTransformFn>("oh_st_get_window_transform");
++    OhStSizeFn setDefaultSize = ohHook<OhStSizeFn>("oh_st_set_default_buffer_size");
++    bool complete() const {
++        return attach && detach && update && unref && setOwned && matrix && geometry && transform && setDefaultSize;
++    }
++};
++const OhStHooks& ohSt() {
++    static OhStHooks hooks;
++    return hooks;
++}
++constexpr uint32_t kGlTextureExternalOes = 0x8D65;   // GL_TEXTURE_EXTERNAL_OES
++constexpr uint32_t kGlRgba8 = 0x8058;                // GR_GL_RGBA8
++
++// Bounding box of the unit square under the OH texture matrix (column-major
++// 4x4, only the x/y rows matter): that is the crop region in normalized
++// buffer coordinates, independent of the flip/rotation the matrix also holds.
++SkRect ohCropFromMatrix(const float m[16]) {
++    float minU = 1.f, minV = 1.f, maxU = 0.f, maxV = 0.f;
++    const float corners[4][2] = {{0.f, 0.f}, {1.f, 0.f}, {0.f, 1.f}, {1.f, 1.f}};
++    for (const auto& c : corners) {
++        float u = m[0] * c[0] + m[4] * c[1] + m[12];
++        float v = m[1] * c[0] + m[5] * c[1] + m[13];
++        minU = std::min(minU, u); maxU = std::max(maxU, u);
++        minV = std::min(minV, v); maxV = std::max(maxV, v);
++    }
++    minU = std::max(0.f, minU); minV = std::max(0.f, minV);
++    maxU = std::min(1.f, maxU); maxV = std::min(1.f, maxV);
++    if (!(maxU > minU) || !(maxV > minV)) return SkRect::MakeWH(1.f, 1.f);
++    return SkRect::MakeLTRB(minU, minV, maxU, maxV);
++}
++}  // namespace
++// ---------------------------------------------------------------------------
++
+ using namespace android::uirenderer::renderthread;
+ 
+ namespace android {
+@@ -50,6 +130,7 @@
+ DeferredLayerUpdater::~DeferredLayerUpdater() {
+     setTransform(nullptr);
+     mRenderState.removeContextCallback(this);
++    detachSurfaceTexture();   // oh-adapter: returns the layer's oh_st_ref
+     destroyLayer();
+     if (mFirstTimeForDataspace > std::chrono::steady_clock::time_point::min()) {
+         auto currentTime = std::chrono::steady_clock::now();
+@@ -61,6 +142,100 @@
+     }
+ }
+ 
++void DeferredLayerUpdater::setOhSurfaceTexture(void* ohSurfaceTexture) {
++    if (mOhSurfaceTexture == ohSurfaceTexture) {
++        // Same object handed in again (TextureView re-attach): the caller's
++        // extra reference is ours to return.
++        if (ohSurfaceTexture && ohSt().unref) ohSt().unref(static_cast<OhSurfaceTexture*>(ohSurfaceTexture));
++        return;
++    }
++    detachSurfaceTexture();
++    mSurfaceTexture = nullptr;
++    mOhSurfaceTexture = ohSurfaceTexture;
++    LOG_ALWAYS_FATAL_IF(mOhSurfaceTexture && !ohSt().complete(),
++                        "oh-adapter: OH SurfaceTexture set but liboh_adapter_bridge hooks are missing");
++}
++
++void DeferredLayerUpdater::destroyOhTexture() {
++    if (!mOhSurfaceTexture) return;
++    auto* st = static_cast<OhSurfaceTexture*>(mOhSurfaceTexture);
++    if (mOhAttached) {
++        ohSt().setOwned(st, 0);
++        // Only touch GL when the context is still there; on context loss the
++        // texture died with it (same as AOSP's ImageSlot cleanup).
++        if (mRenderState.getRenderThread().eglManager().hasEglContext()) {
++            ohSt().detach(st);
++            if (mOhTexId) glDeleteTextures(1, &mOhTexId);
++        }
++        mOhAttached = false;
++    }
++    mOhTexId = 0;
++}
++
++void DeferredLayerUpdater::applyOh() {
++    auto* st = static_cast<OhSurfaceTexture*>(mOhSurfaceTexture);
++    // Publish the layer size to the producer window so its RequestBuffer has a
++    // non-zero geometry (OH does not fall back to the consumer default; see
++    // oh_st_set_default_buffer_size).  This is the consumer-side equivalent of
++    // AOSP TextureView's setDefaultBufferSize(viewW, viewH): do it as soon as
++    // the layer has a real size, and only when it changes.  If the app itself
++    // set a size (or the player sets buffer dimensions), that wins -- this is a
++    // floor so the first producer allocation never sees 0x0.
++    if (mWidth > 0 && mHeight > 0 && (mWidth != mOhLastW || mHeight != mOhLastH)) {
++        ohSt().setDefaultSize(st, mWidth, mHeight);
++        mOhLastW = mWidth;
++        mOhLastH = mHeight;
++    }
++    if (!mOhAttached) {
++        glGenTextures(1, &mOhTexId);
++        if (ohSt().attach(st, mOhTexId) != 0) {
++            ALOGE("oh-adapter: OH SurfaceTexture attach failed (tex=%u)", mOhTexId);
++            glDeleteTextures(1, &mOhTexId);
++            mOhTexId = 0;
++            return;
++        }
++        ohSt().setOwned(st, 1);
++        mOhAttached = true;
++        mUpdateTexImage = true;
++    }
++    if (mUpdateTexImage) {
++        mUpdateTexImage = false;
++        if (ohSt().update(st) != 0) {
++            ALOGE("oh-adapter: OH SurfaceTexture updateTexImage failed");
++            return;
++        }
++        // Image dimensions: the layer's own size.  Sampling from an external
++        // texture is normalized, so any size maps the whole buffer onto the
++        // layer; the producer's configured geometry only decides filtering.
++        int32_t bufW = 0, bufH = 0;
++        ohSt().geometry(st, &bufW, &bufH);
++        const int imgW = mWidth > 0 ? mWidth : std::max(bufW, 1);
++        const int imgH = mHeight > 0 ? mHeight : std::max(bufH, 1);
++        GrGLTextureInfo texInfo;
++        texInfo.fTarget = kGlTextureExternalOes;
++        texInfo.fID = mOhTexId;
++        texInfo.fFormat = kGlRgba8;
++        GrBackendTexture backendTexture =
++                GrBackendTextures::MakeGL(imgW, imgH, skgpu::Mipmapped::kNo, texInfo);
++        sk_sp<SkImage> layerImage = SkImages::BorrowTextureFrom(
++                mRenderState.getRenderThread().getGrContext(), backendTexture,
++                kTopLeft_GrSurfaceOrigin, kRGBA_8888_SkColorType, kPremul_SkAlphaType,
++                SkColorSpace::MakeSRGB());
++        if (!layerImage) {
++            ALOGE("oh-adapter: SkImages::BorrowTextureFrom failed for external texture %u", mOhTexId);
++            return;
++        }
++        float mtx[16];
++        ohSt().matrix(st, mtx);
++        SkRect crop = ohCropFromMatrix(mtx);
++        SkRect cropRect = SkRect::MakeLTRB(crop.fLeft * imgW, crop.fTop * imgH,
++                                           crop.fRight * imgW, crop.fBottom * imgH);
++        const bool forceFilter = (bufW > 0 && bufH > 0) && (bufW != mWidth || bufH != mHeight);
++        mLayer->setBufferFormat(0);   // AHARDWAREBUFFER_FORMAT unknown: no YUV crop adjust
++        updateLayer(forceFilter, layerImage, ohSt().transform(st), cropRect, -1.f);
++    }
++}
++
+ void DeferredLayerUpdater::setSurfaceTexture(AutoTextureRelease&& consumer) {
+     mSurfaceTexture = std::move(consumer);
+ 
+@@ -78,6 +253,7 @@
+         return;
+     }
+ 
++    destroyOhTexture();
+     if (mSurfaceTexture.get() && mGLContextAttached) {
+         ASurfaceTexture_releaseConsumerOwnership(mSurfaceTexture.get());
+         mGLContextAttached = false;
+@@ -148,6 +324,15 @@
+     mLayer->setColorFilter(mColorFilter);
+     mLayer->setAlpha(mAlpha, mMode);
+ 
++    if (mOhSurfaceTexture) {
++        applyOh();
++        if (mTransform) {
++            mLayer->getTransform() = *mTransform;
++            setTransform(nullptr);
++        }
++        return;
++    }
++
+     if (mSurfaceTexture.get()) {
+         if (!mGLContextAttached) {
+             mGLContextAttached = true;
+@@ -242,6 +427,12 @@
+ }
+ 
+ void DeferredLayerUpdater::detachSurfaceTexture() {
++    if (mOhSurfaceTexture) {
++        destroyLayer();   // runs destroyOhTexture
++        destroyOhTexture();
++        if (ohSt().unref) ohSt().unref(static_cast<OhSurfaceTexture*>(mOhSurfaceTexture));
++        mOhSurfaceTexture = nullptr;
++    }
+     if (mSurfaceTexture.get()) {
+         destroyLayer();
+         mSurfaceTexture = nullptr;

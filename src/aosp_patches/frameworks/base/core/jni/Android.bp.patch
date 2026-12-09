@@ -1,0 +1,54 @@
+--- a/frameworks/base/core/jni/Android.bp
++++ b/frameworks/base/core/jni/Android.bp
+@@ -109,6 +109,10 @@
+     ],
+ 
+     include_dirs: [
++        // [adapter G3] OH headers for oh_os_Zygote.cpp (hap_restorecon,
++        // token_setproc), staged from the hap shim's pristine set by
++        // build/inner/apply_zygote_x_patches.sh.
++        "frameworks/base/core/jni/oh_include",
+         "external/skia/include/private",
+         "frameworks/base/media/jni",
+         "system/media/camera/include",
+@@ -270,6 +274,9 @@
+                 "com_android_internal_os_LongArrayMultiStateCounter.cpp",
+                 "com_android_internal_os_LongMultiStateCounter.cpp",
+                 "com_android_internal_os_Zygote.cpp",
++                // [adapter G3] OH child specialization (hap SELinux domain +
++                // access token); copied in by build/inner/apply_zygote_x_patches.sh.
++                "oh_os_Zygote.cpp",
+                 "com_android_internal_os_ZygoteCommandBuffer.cpp",
+                 "com_android_internal_os_ZygoteInit.cpp",
+                 "com_android_internal_security_VerityUtils.cpp",
+@@ -396,6 +403,11 @@
+                 "libhardware",
+                 "libhardware_legacy",
+                 "libselinux",
++                // [adapter G3] OH hap-domain + access-token port (oh-kit appsec
++                // module, built by build/build_oh_kit.sh into out/oh-kit/).  At
++                // runtime the process resolves it from /system/android/lib64/oh-kit
++                // through the Bionic namespace config.
++                "liboh_kit_appsec",
+                 "libmedia",
+                 "libmedia_helper",
+                 "libmediametrics",
+@@ -701,3 +713,18 @@
+         },
+     },
+ }
++
++// [adapter G3] Link-time view of the oh-kit appsec library.  The real artifact
++// is built by build/build_oh_kit.sh into adapter/out/oh-kit and staged here by
++// build/inner/apply_zygote_x_patches.sh; on device it is deployed to
++// /system/android/lib64/oh-kit and found through the Bionic namespace config.
++cc_prebuilt_library_shared {
++    name: "liboh_kit_appsec",
++    srcs: ["oh_prebuilts/liboh_kit_appsec.so"],
++    compile_multilib: "64",
++    strip: {
++        none: true,
++    },
++    check_elf_files: false,
++    installable: false,
++}

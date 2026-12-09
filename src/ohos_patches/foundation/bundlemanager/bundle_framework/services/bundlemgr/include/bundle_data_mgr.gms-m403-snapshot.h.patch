@@ -1,0 +1,20 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_mgr.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_mgr.h
+@@ -1024,6 +1024,17 @@
+     bool UpdateQuickFixInnerBundleInfo(const std::string &bundleName, const InnerBundleInfo &innerBundleInfo);
+ 
+     void NotifyBundleEventCallback(const EventFwk::CommonEventData &eventData) const;
++
++#ifdef OH_ADAPTER_ANDROID
++    struct AdapterAndroidCatalogueRead {
++        std::shared_lock<std::shared_mutex> guard;
++        const std::map<std::string, InnerBundleInfo> &infos;
++    };
++    AdapterAndroidCatalogueRead ReadAdapterAndroidCatalogue() const
++    {
++        return { std::shared_lock<std::shared_mutex>(bundleInfoMutex_), bundleInfos_ };
++    }
++#endif
+ 
+     const std::map<std::string, InnerBundleInfo> GetAllInnerBundleInfos() const
+     {
