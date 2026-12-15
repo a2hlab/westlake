@@ -677,6 +677,9 @@ class CameraDeviceUserAdapter extends ICameraDeviceUser.Stub {
             if (f == android.graphics.ImageFormat.JPEG) {
                 return HAL_FORMAT_BLOB;
             }
+            if (f == android.graphics.ImageFormat.YUV_420_888) {
+                return android.graphics.ImageFormat.YUV_420_888;
+            }
         } catch (Throwable t) {
             AdapterLog.d(TAG, "surface format unavailable (" + t + "), assuming window surface");
         }

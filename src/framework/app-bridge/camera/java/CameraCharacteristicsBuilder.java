@@ -256,6 +256,7 @@ final class CameraCharacteristicsBuilder {
         List<StreamConfiguration> configs = new ArrayList<>();
         List<StreamConfigurationDuration> minDurations = new ArrayList<>();
         List<StreamConfigurationDuration> stallDurations = new ArrayList<>();
+        java.util.HashSet<String> seenConfigs = new java.util.HashSet<>();
         int noEquivalent = 0;
         int withheld = 0;
         for (Stream s : a.streams) {
@@ -276,12 +277,25 @@ final class CameraCharacteristicsBuilder {
                         + " -- not advertised in this stage");
                 continue;
             }
-            configs.add(new StreamConfiguration(halFormat, s.width, s.height, false));
             int fps = (s.maxFps > 0) ? s.maxFps : ASSUMED_MAX_FPS;
-            minDurations.add(new StreamConfigurationDuration(halFormat, s.width, s.height,
-                    1_000_000_000L / fps));
-            stallDurations.add(new StreamConfigurationDuration(halFormat, s.width, s.height,
-                    (halFormat == HAL_FORMAT_BLOB) ? JPEG_STALL_NS : 0L));
+            long minDur = 1_000_000_000L / fps;
+            if (seenConfigs.add(halFormat + ":" + s.width + "x" + s.height)) {
+                configs.add(new StreamConfiguration(halFormat, s.width, s.height, false));
+                minDurations.add(new StreamConfigurationDuration(halFormat, s.width, s.height, minDur));
+                stallDurations.add(new StreamConfigurationDuration(halFormat, s.width, s.height,
+                        (halFormat == HAL_FORMAT_BLOB) ? JPEG_STALL_NS : 0L));
+            }
+            // OH_ConsumerSurface-backed ImageReader (oh_image_reader.cpp) exposes
+            // OH YUV_420_SP / NV12 buffers as ImageFormat.YUV_420_888 planes, so
+            // advertise YUV_420_888 for every OH YUV 4:2:0 stream too.
+            if ((s.ohFormat == OH_FORMAT_YUV_420_SP || s.ohFormat == OH_FORMAT_NV12)
+                    && seenConfigs.add(ImageFormat.YUV_420_888 + ":" + s.width + "x" + s.height)) {
+                configs.add(new StreamConfiguration(ImageFormat.YUV_420_888, s.width, s.height, false));
+                minDurations.add(new StreamConfigurationDuration(
+                        ImageFormat.YUV_420_888, s.width, s.height, minDur));
+                stallDurations.add(new StreamConfigurationDuration(
+                        ImageFormat.YUV_420_888, s.width, s.height, 0L));
+            }
         }
         // The count is the audit signal: "how many of the camera's own
         // configurations did we drop, and for which of the two reasons".
@@ -449,7 +463,8 @@ final class CameraCharacteristicsBuilder {
      */
     private static boolean advertised(int androidFormat) {
         return androidFormat == HAL_FORMAT_IMPLEMENTATION_DEFINED
-                || androidFormat == HAL_FORMAT_BLOB;
+                || androidFormat == HAL_FORMAT_BLOB
+                || androidFormat == ImageFormat.YUV_420_888;
     }
 
     private static Size largestStream(Ability a) {

@@ -290,6 +290,20 @@ CamDevice* AsDevice(jlong handle)
 // Android HAL formats, as they appear in SCALER_AVAILABLE_STREAM_CONFIGURATIONS.
 constexpr int32_t ANDROID_FORMAT_BLOB = 0x21;
 constexpr int32_t ANDROID_FORMAT_IMPLEMENTATION_DEFINED = 0x22;
+constexpr int32_t ANDROID_FORMAT_YUV_420_888 = 0x23;
+
+/** Is this HDI format a YUV 4:2:0 format consumable by OH_ConsumerSurface ImageReader? */
+bool IsYuv420Format(int32_t hdiFormat)
+{
+    switch (hdiFormat) {
+        case OHOS_CAMERA_FORMAT_YCRCB_420_SP:
+        case OHOS_CAMERA_FORMAT_YCBCR_420_SP:
+        case OHOS_CAMERA_FORMAT_YCBCR_420_888:
+            return true;
+        default:
+            return false;
+    }
+}
 
 /** Is this HDI format one that a window surface can consume? */
 bool IsWindowFormat(int32_t hdiFormat)
@@ -326,7 +340,8 @@ int32_t PickHdiFormat(const std::string& cameraId, int32_t androidFormat,
     if (androidFormat == ANDROID_FORMAT_BLOB) {
         return OHOS_CAMERA_FORMAT_JPEG;
     }
-    if (androidFormat != ANDROID_FORMAT_IMPLEMENTATION_DEFINED) {
+    const bool wantYuv420 = (androidFormat == ANDROID_FORMAT_YUV_420_888);
+    if (androidFormat != ANDROID_FORMAT_IMPLEMENTATION_DEFINED && !wantYuv420) {
         LOGE("PickHdiFormat: android format 0x%{public}x is not bridged", androidFormat);
         return 0;
     }
@@ -352,7 +367,7 @@ int32_t PickHdiFormat(const std::string& cameraId, int32_t androidFormat,
     int32_t fallback = 0;
     for (uint32_t i = 0; i + unitStep - 1 < item.count; i += unitStep) {
         int32_t f = item.data.i32[i];
-        if (!IsWindowFormat(f)) {
+        if (wantYuv420 ? !IsYuv420Format(f) : !IsWindowFormat(f)) {
             continue;
         }
         if (item.data.i32[i + 1] == width && item.data.i32[i + 2] == height) {

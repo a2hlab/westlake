@@ -807,7 +807,7 @@ def pick_compiler():
         return found
     for root in (
         Path(os.environ.get("AOSP_ROOT", "")),
-        Path.home() / "team_workspace/aosp.17.0.0.r1",
+        Path.home() / "aosp",
         Path("/data/src/aosp.17.0.0.r1"),
     ):
         cand = root / "prebuilts/clang/host/linux-x86/clang-r584948b/bin/clang++"
