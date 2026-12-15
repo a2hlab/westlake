@@ -515,7 +515,7 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
 
     @Override
     public IPackageInstaller getPackageInstaller() {
-        return null;
+        return PackageInstallerAdapter.getInstance();
     }
 
     @Override
