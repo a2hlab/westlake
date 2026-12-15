@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Compile the actual applied OH7 GetBundleInfosV9 patch with explicit platform boundary fixtures.
 No IPC, device token admission, libbms ABI or Android process is qualified by this host test.
 """
@@ -34,9 +35,9 @@ MUTANTS=[
  ('B19_shared_member', '!verifiedSigner(name, member.signatureInfo.fingerprint)', 'false'),
  ('B20_vending_uid', 'if (hasVending && androidMembers != 1)', 'if (hasVending && androidMembers == 0)'),
  ('B21_complete_inventory', 'if (materialized != ERR_OK)', 'if (false)'),
- ('B01_m403_gate','OHOS::system::GetBoolParameter("persist.oh.adapter.gms_m403", false)','true'),
+ ('B01_m403_gate','if (IsGmsD2Enabled()) {','if (OHOS::system::GetBoolParameter("persist.oh.adapter.gms_m403", false) || IsGmsD2Enabled()) {'),
  ('B02_d2_gate','IsGmsD2Enabled()','true'),
- ('B22_legacy_d2','IsGmsD2Enabled()','(IsGmsD2Enabled() || OHOS::system::GetBoolParameter("persist.oh.adapter.gms_d2", false))'),
+ ('B22_legacy_d2','if (IsGmsD2Enabled()) {','if (IsGmsD2Enabled() || OHOS::system::GetBoolParameter("persist.oh.adapter.gms_d2", true)) {'),
  ('B03_cross_user','userId != callingUid / Constants::BASE_USER_RANGE','false'),
  ('B04_flags','flags != 0x01 && flags != 0x81','false'),
  ('B05_disabled_inclusion','const int32_t internalFlags = flags\n+                | static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_WITH_DISABLE)','const int32_t internalFlags = flags\n+                | static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_WITH_APPLICATION)'),

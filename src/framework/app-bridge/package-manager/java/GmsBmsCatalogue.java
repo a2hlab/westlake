@@ -27,8 +27,11 @@ final class GmsBmsCatalogue {
         this.self=self;this.entries=Collections.unmodifiableMap(entries);
     }
     static GmsBmsCatalogue current() {
-        BmsInstallationIdentity self=adapter.core.GmsM403Runtime.principal();
-        GmsBmsCatalogue snapshot=parse(PackageManagerAdapter.gmsBundleCatalogue(),self);
+        return current(adapter.core.GmsM403Flags.anyEnabled());
+    }
+    static GmsBmsCatalogue current(boolean m403Enabled) {
+        BmsInstallationIdentity self=adapter.core.GmsM403Runtime.principal(m403Enabled);
+        GmsBmsCatalogue snapshot=parse(PackageManagerAdapter.gmsBundleCatalogue(self.packageName),self);
         self.requireSame(PackageManagerAdapter.d2InstalledIdentity(self.packageName));
         return snapshot;
     }
@@ -46,7 +49,7 @@ final class GmsBmsCatalogue {
                 if(rawUid<0||rawUid>Integer.MAX_VALUE||rawUid/200000!=self.uid/200000)throw new IllegalStateException("Invalid catalogue user/UID");
                 Object enabled=row.get("enabled");if(!(enabled instanceof Boolean))throw new IllegalStateException("Missing enabled state");
                 BmsInstallationIdentity identity=new BmsInstallationIdentity(text(row,"name"),(int)rawUid,
-                        number(row,"installTime"),number(row,"updateTime"),text(row,"codePath"));
+                        number(row,"installTime"),number(row,"updateTime"),text(row,"codePath"),text(row,"fingerprint"));
                 long version=number(row,"versionCode");if(version<0)throw new IllegalStateException("Invalid version");
                 Entry entry=new Entry(identity,(Boolean)enabled,version,text(row,"fingerprint"));
                 if(entries.put(identity.packageName,entry)!=null)throw new IllegalStateException("Duplicate catalogue package");
@@ -66,6 +69,18 @@ final class GmsBmsCatalogue {
         return ((Number)value).longValue();
     }
     Entry get(String name){return entries.get(name);}
+
+    /** The complete snapshot and the live V9 record must prove the same enabled generation. */
+    boolean verifiedEnabledInstallation(PackageManagerAdapter.D2Installation installed) {
+        Entry entry = get(installed.bundle());
+        return entry != null && entry.enabled && entry.identity.uid == installed.uid()
+                && entry.identity.installTime == installed.installTime()
+                && entry.identity.updateTime == installed.updateTime()
+                && entry.identity.codePath.equals(installed.codePath())
+                && entry.versionCode == installed.version()
+                && entry.fingerprint.equals(installed.fingerprint());
+    }
+
     List<Entry> all(){return Collections.unmodifiableList(new ArrayList<>(entries.values()));}
     void requireCurrent(){self.requireSame(PackageManagerAdapter.d2InstalledIdentity(self.packageName));}
 }

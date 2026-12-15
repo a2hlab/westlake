@@ -40,12 +40,20 @@ def build(tree, oh, work, experiment):
     if (fixtures / "token_service_host.h").is_file():
         fixture += (fixtures / "token_service_host.h").read_text()
     lifecycle = (fixtures / "lifecycle_cases.cpp").read_text()
+    restore_entries = fixtures / "restore_entry_cases.h"
+    if restore_entries.is_file():
+        lifecycle = lifecycle.replace(
+            "int main(int argc, char **argv)",
+            restore_entries.read_text() + "\nint main(int argc, char **argv)",
+        )
     production = harness.production(tree, oh, work / "oh")
-    if "RemoveHapTokenInfo(AccessTokenID id, bool isTokenReserved, bool transactional)" in production:
+    if not hasattr(harness, "fixture_source") and (
+        "RemoveHapTokenInfo(AccessTokenID id, bool isTokenReserved, bool transactional)" in production
+    ):
         flags.append("-DHAS_TRANSACTIONAL_TOKEN_DELETE")
-    generated.write_text(harness.CPP + fixture + production +
-                         "\n#define main m402LifecycleMain\n" + lifecycle + "\n#undef main\n" +
-                         experiment.read_text())
+    cases = "\n#define main m402LifecycleMain\n" + lifecycle + "\n#undef main\n" + experiment.read_text()
+    generated.write_text(harness.fixture_source(fixture, production, cases) if hasattr(harness, "fixture_source")
+                         else harness.CPP + fixture + production + cases)
     env = os.environ.copy()
     libraries = ["-l:libsqlite3.so.0", "-lcrypto"]
     if "OH_ADAPTER_APK_READ_VIEWS" in (jni / "apk_manifest_parser.cpp").read_text() or (
@@ -59,6 +67,9 @@ def build(tree, oh, work, experiment):
         (stubs / "oh_adapter_log.h").write_text(harness.LOG_STUB)
         includes.extend((jni, stubs, zlib))
         sources.extend((jni / "apk_manifest_parser.cpp", jni / "axml_parser.cpp"))
+        signature = jni / "apk_install_signature.cpp"
+        if signature.is_file():
+            sources.append(signature)
         for name in ("unzip", "ioapi"):
             obj = work / f"{name}.o"
             command([os.environ.get("CC", "cc"), "-c", zlib / f"{name}.c", "-o", obj],

@@ -42,6 +42,8 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 
 public final class SigningLogic {
 
@@ -61,7 +63,14 @@ public final class SigningLogic {
         final byte[][] signers;
         final byte[][] past;   // oldest first, the current signer last; null without a rotation lineage
 
+        private final BooleanSupplier stillCurrent;
+
         public Signing(byte[][] signers, byte[][] past) {
+            this(signers, past, () -> true);
+        }
+
+        Signing(byte[][] signers, byte[][] past, BooleanSupplier stillCurrent) {
+            this.stillCurrent = stillCurrent;
             this.signers = signers != null && signers.length > 0 ? signers : null;
             this.past = past != null && past.length > 0 ? past : null;
         }
@@ -70,6 +79,7 @@ public final class SigningLogic {
     public interface Host {
         /** The package's signing details; null when no such (Android) package is installed. */
         Signing signing(String packageName);
+        default Function<String, Signing> signingForCall() { return this::signing; }
         /** The packages of the uid (getPackagesForUid); null or empty when no package has it. */
         String[] packagesForUid(int uid);
         /** A [PARTIAL] log line. */
@@ -87,9 +97,10 @@ public final class SigningLogic {
     public int checkSignatures(String pkg1, String pkg2) {
         Integer platform = PlatformSignatures.checkPackages(pkg1, pkg2);
         if (platform != null) return platform;
-        Signing s1 = pkg1 == null ? null : host.signing(pkg1);
-        Signing s2 = pkg2 == null ? null : host.signing(pkg2);
-        if (s1 == null || s2 == null) return SIGNATURE_UNKNOWN_PACKAGE;
+        Function<String, Signing> signing = host.signingForCall();
+        Signing s1 = pkg1 == null ? null : signing.apply(pkg1);
+        Signing s2 = pkg2 == null ? null : signing.apply(pkg2);
+        if (s1 == null || s2 == null || !s1.stillCurrent.getAsBoolean()) return SIGNATURE_UNKNOWN_PACKAGE;
         return checkSignaturesInternal(s1, s2);
     }
 
@@ -97,9 +108,11 @@ public final class SigningLogic {
     public int checkUidSignatures(int uid1, int uid2) {
         Integer platform = PlatformSignatures.checkUids(uid1, uid2);
         if (platform != null) return platform;
-        Signing s1 = uidSigning(uid1);
-        Signing s2 = uidSigning(uid2);
+        Function<String, Signing> signing = host.signingForCall();
+        Signing s1 = uidSigning(uid1, signing);
+        Signing s2 = uidSigning(uid2, signing);
         if (s1 == null || s2 == null) return SIGNATURE_UNKNOWN_PACKAGE;
+        if (!s1.stillCurrent.getAsBoolean()) return SIGNATURE_UNKNOWN_PACKAGE;
         return checkSignaturesInternal(s1, s2);
     }
 
@@ -120,6 +133,10 @@ public final class SigningLogic {
      * cannot be resolved in-process ([PARTIAL], once).
      */
     private Signing uidSigning(int uid) {
+        return uidSigning(uid, host::signing);
+    }
+
+    private Signing uidSigning(int uid, Function<String, Signing> signing) {
         String[] pkgs = host.packagesForUid(uid);
         if (pkgs == null || pkgs.length == 0 || pkgs[0] == null) {
             if (uidPartialLogged.compareAndSet(false, true)) {
@@ -129,7 +146,7 @@ public final class SigningLogic {
             }
             return null;
         }
-        return host.signing(pkgs[0]);
+        return signing.apply(pkgs[0]);
     }
 
     /** ComputerEngine.checkSignaturesInternal. */

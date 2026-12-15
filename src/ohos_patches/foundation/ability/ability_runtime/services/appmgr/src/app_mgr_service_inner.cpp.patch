@@ -22,7 +22,7 @@
              appRunningManager_->RemoveAppRunningRecordById(appRecord->GetRecordId());
 @@ -6742,11 +6753,43 @@
 +#ifdef OH_ADAPTER_ANDROID
-+static inline bool IsGmsD2Enabled() { return false; }
++static inline bool IsGmsD2Enabled() { return OHOS::system::GetBoolParameter("persist.oh.adapter.gms_d2", false); }
 +#endif
 +
  int32_t AppMgrServiceInner::GetRunningProcessInfoByPid(const pid_t pid,

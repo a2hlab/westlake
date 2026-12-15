@@ -25,9 +25,12 @@ public final class GmsT149LifecycleTest {
         long end=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
         while(!condition.getAsBoolean()){if(System.nanoTime()>=end)throw new AssertionError("timeout "+reason);Thread.sleep(2);}
     }
-    static void flags(boolean d2,boolean manifest){
+    static void flags(boolean d2,boolean legacy){
         SystemProperties.set("fixture.d2.enabled",d2);
-        SystemProperties.set("persist.nanhaiplus.gms.manifest_receivers",manifest);
+        SystemProperties.set("persist.nanhaiplus.gms.manifest_receivers",legacy);
+        SystemProperties.set("persist.nanhaiplus.gms.dynamic_receivers",legacy);
+        SystemProperties.set("persist.nanhaiplus.gms.content",legacy);
+        SystemProperties.set("persist.nanhaiplus.gms.visibility",legacy);
     }
     static Intent frame(String mode){return new Intent(ManifestProcessLauncher.LaunchRequest.CHECKIN_COMPLETE).setComponent(new ComponentName("owner","owner.R")).putExtra("mode",mode);}
     static void emit(Intent intent,int user,String[] excluded)throws Exception{
@@ -81,6 +84,11 @@ public final class GmsT149LifecycleTest {
         flags(false,staleProperty);
         SystemProperties.set("persist.oh.adapter.gms_d2",staleProperty);
         check(!adapter.core.GmsM403Flags.d2(),"legacy property cannot enable dormant D2");
+        check(!adapter.core.GmsM403Flags.manifestReceivers()&&!adapter.core.GmsM403Flags.dynamicReceivers()
+                &&!adapter.core.GmsM403Flags.content()&&!adapter.core.GmsM403Flags.visibility()
+                &&!adapter.core.GmsM403Flags.anyEnabled(),"legacy sub-properties cannot enable any GmsM403Flags gate when D2 is OFF");
+        var routes=adapter.core.GmsM403Flags.broadcastRoutes();
+        check(!routes.manifest()&&!routes.dynamic(),"legacy sub-properties cannot enable broadcastRoutes when D2 is OFF");
         int before=ActivityThread.queuedTotal;T149AndroidRuntime.publishOwnReceivers();
         emit(new Intent(ManifestProcessLauncher.LaunchRequest.CHECKIN_COMPLETE),0,null);
         check(ActivityManagerAdapter.legacyPublishes==1&&ActivityThread.queuedTotal==before&&GmsM403Runtime.wire.opens==0,
@@ -175,7 +183,7 @@ public final class GmsT149LifecycleTest {
     }
     static void restrictions(boolean flip)throws Exception{
         Intent input=frame("sync");Bundle options=flip?null:new Bundle();if(options!=null)options.putStringArray("android:broadcast.includedPackageNames",new String[]{"another.package"});
-        if(flip){flags(true,false);SystemProperties.afterGet.set(()->SystemProperties.set("persist.nanhaiplus.gms.manifest_receivers",true));}
+        if(flip){flags(false,false);SystemProperties.afterD2.set(()->SystemProperties.set("fixture.d2.enabled",true));}
         boolean rejected=false;
         try{ActivityManagerAdapter.INSTANCE.broadcastIntentWithFeature(null,null,input,null,null,0,null,null,flip?new String[]{"must.hold"}:null,null,null,AppOpsManager.OP_NONE,options,false,false,0);}
         catch(UnsupportedOperationException expected){rejected=true;}
@@ -184,7 +192,6 @@ public final class GmsT149LifecycleTest {
     }
     static void cesPackageFlip() throws Exception {
         flags(false,true);
-        SystemProperties.set("persist.nanhaiplus.gms.dynamic_receivers",false);
         SystemProperties.d2Reads=0;
         SystemProperties.afterD2.set(()->SystemProperties.set("fixture.d2.enabled",true));
         Bundle options=new Bundle();
@@ -246,7 +253,7 @@ public final class GmsT149LifecycleTest {
     }
     static void lateFinish(boolean installChange)throws Exception{
         emit(frame("async"),0,null);run(next(),false);
-        if(installChange)PackageManagerAdapter.current=new BmsInstallationIdentity("owner",101,30,31,"/data/owner");else SystemClock.advance(31000);
+        if(installChange)PackageManagerAdapter.current=new BmsInstallationIdentity("owner",101,30,31,"/data/owner","test-signer");else SystemClock.advance(31000);
         ownAsync.finish();receipt("UNKNOWN");check("UNKNOWN".equals(completion()),"late/changed-install real finish cannot become FINISHED");
     }
     static void exactIntent()throws Exception{

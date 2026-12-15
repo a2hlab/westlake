@@ -5,7 +5,7 @@
  }
  
 +#ifdef OH_ADAPTER_ANDROID
-+static inline bool IsGmsD2Enabled() { return false; }
++static inline bool IsGmsD2Enabled() { return OHOS::system::GetBoolParameter("persist.oh.adapter.gms_d2", false); }
 +
 +static bool IsD2AndroidCaller(const std::shared_ptr<BundleDataMgr> &dataMgr, int32_t uid)
 +{

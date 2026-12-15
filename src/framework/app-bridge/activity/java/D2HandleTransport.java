@@ -9,7 +9,8 @@ public interface D2HandleTransport<B>
         SERVICE,
         PROVIDER,
         OBSERVER,
-        RECEIVER
+        RECEIVER,
+        ACCOUNT
     }
 
     /**
@@ -46,6 +47,7 @@ public interface D2HandleTransport<B>
     /** The service side of one admitted session, with cleanup on either side's close or death. */
     interface Endpoint<B> extends AutoCloseable {
         B handle();
+        default void validate() throws IOException {}
 
         @Override
         void close();

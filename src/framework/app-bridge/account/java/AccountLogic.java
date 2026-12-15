@@ -108,6 +108,20 @@ public final class AccountLogic {
         int packageTargetSdk(String packageName);
         /** PackageManagerInternal.hasSignatureCapability(uidA, uidB, AUTH) for two different uids. */
         boolean signatureMatch(int uidA, int uidB);
+        /** True only when the coordinated D2 account bridge feature is enabled (OFF = main exact behavior). */
+        default boolean d2AccountBridgeEnabled() { return false; }
+        /** True only when auth is owned by this running process (local UID). */
+        default boolean isLocalAuthenticatorOwner(Authenticator auth) { return auth != null; }
+        /** Real BMS/PM signature comparison by package name (empty/missing signature = false). */
+        default boolean packageSignatureMatch(String pkgA, String pkgB) { return false; }
+        /** Immutable caller identity for 6-tuple token cache key; null = unproven (fail-closed, skip cache). */
+        default String callerIdentityKey(String pkg) { return pkg == null ? "" : pkg; }
+        /** Immutable owner identity for 6-tuple token cache key; null = unproven (fail-closed, skip cache). */
+        default String ownerIdentityKey(String accountType) { return accountType == null ? "" : accountType; }
+        /** This process's verified package name (used to scope local invalidateAuthToken under D2 ON). */
+        default String ownPackageName() { return null; }
+        /** Run a session callback with any verified D2 peer context captured when the session was bound. */
+        default void runInSessionContext(Session s, Runnable action) { action.run(); }
         /** This app's registered authenticators (AccountAuthenticatorCache.getAllServices). */
         List<Authenticator> authenticators();
         /** Packages with a receiver for ACTION_ACCOUNT_REMOVED (queryBroadcastReceivers; packageName null = all). */
@@ -254,13 +268,53 @@ public final class AccountLogic {
         }
     }
 
+    /** Structured 6-tuple key for customTokens cache (no delimiter/substring collision). */
+    static final class TokenKey {
+        final int userId;
+        final String accountType;
+        final String accountName;
+        final String ownerIdentity;
+        final String callerIdentity;
+        final String tokenType;
+
+        TokenKey(int userId, String accountType, String accountName,
+                String ownerIdentity, String callerIdentity, String tokenType) {
+            this.userId = userId;
+            this.accountType = accountType;
+            this.accountName = accountName;
+            this.ownerIdentity = ownerIdentity;
+            this.callerIdentity = callerIdentity;
+            this.tokenType = tokenType;
+        }
+
+        @Override
+        public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof TokenKey)) return false;
+            TokenKey that = (TokenKey) o;
+            return userId == that.userId
+                    && Objects.equals(accountType, that.accountType)
+                    && Objects.equals(accountName, that.accountName)
+                    && Objects.equals(ownerIdentity, that.ownerIdentity)
+                    && Objects.equals(callerIdentity, that.callerIdentity)
+                    && Objects.equals(tokenType, that.tokenType);
+        }
+
+        @Override
+        public int hashCode() {
+            return Objects.hash(userId, accountType, accountName, ownerIdentity, callerIdentity, tokenType);
+        }
+    }
+
     private final Host host;
     private final Object lock = new Object();
     /** Insertion order is AMS's account cache order (per type, by insert). */
     private final LinkedHashMap<Acct, Data> store = new LinkedHashMap<>();
     private final Map<Acct, Integer> cacheSize = new HashMap<>();
     private final Map<String, Map<String, Integer>> receiversForType = new HashMap<>();
-    private final Map<String, CachedToken> tokenCache = new HashMap<>();
+    private final Map<TokenKey, CachedToken> tokenCache = new HashMap<>();
+    /** D2 OFF exact-main token cache keyed by NUL-delimited String to preserve full main parity. */
+    private final Map<String, CachedToken> tokenCacheOff = new HashMap<>();
     private final Set<Session> sessions = Collections.synchronizedSet(new HashSet<Session>());
     private final Set<String> said = new HashSet<>();
     private boolean loaded;
@@ -304,11 +358,11 @@ public final class AccountLogic {
         }
     }
 
-    private boolean isCrossUser(int userId) {
+    boolean isCrossUser(int userId) {
         return userId != host.userId() && uid() != SYSTEM_UID && !host.callerHasPermission(INTERACT_ACROSS_USERS_FULL);
     }
 
-    private Authenticator authenticatorFor(String type) {
+    Authenticator authenticatorFor(String type) {
         if (type == null) return null;
         for (Authenticator a : host.authenticators()) {
             if (type.equals(a.type)) return a;
@@ -341,15 +395,38 @@ public final class AccountLogic {
         return type != null && typesManagedByCaller(callingUid).contains(type);
     }
 
+    private boolean isAccountManagedByPackage(String type, int callingUid, String callingPkg) {
+        if (type == null || callingPkg == null) return false;
+        Authenticator auth = authenticatorFor(type);
+        if (auth == null) return false;
+        return (auth.uid == callingUid && auth.packageName.equals(callingPkg))
+                || (host.packageUid(callingPkg) == callingUid && host.packageSignatureMatch(auth.packageName, callingPkg));
+    }
+
     private boolean isAccountVisibleToCaller(String type, int callingUid) {
         return type != null && typesVisibleToCaller(callingUid).contains(type);
     }
 
     /** checkPackageSignature (AMS:6004-6027). */
     private int checkPackageSignature(String type, int callingUid) {
+        return checkPackageSignature(type, callingUid, null);
+    }
+
+    private int checkPackageSignature(String type, int callingUid, String callingPkg) {
         if (type == null) return SIGNATURE_CHECK_MISMATCH;
+        final boolean d2Bridge = host.d2AccountBridgeEnabled();
         for (Authenticator a : host.authenticators()) {
             if (type.equals(a.type)) {
+                if (d2Bridge && callingPkg != null) {
+                    if (a.uid == callingUid && a.packageName.equals(callingPkg)) {
+                        return SIGNATURE_CHECK_UID_MATCH;
+                    }
+                    if (host.packageUid(callingPkg) == callingUid
+                            && host.packageSignatureMatch(a.packageName, callingPkg)) {
+                        return SIGNATURE_CHECK_MATCH;
+                    }
+                    continue;
+                }
                 if (a.uid == callingUid) return SIGNATURE_CHECK_UID_MATCH;
                 if (host.signatureMatch(a.uid, callingUid)) return SIGNATURE_CHECK_MATCH;
             }
@@ -595,7 +672,7 @@ public final class AccountLogic {
         int uid = host.packageUid(pkg);
         if (uid < 0) return VISIBILITY_NOT_VISIBLE;
         if (isSystemUid(uid)) return VISIBILITY_VISIBLE;
-        int sig = checkPackageSignature(a.type, uid);
+        int sig = checkPackageSignature(a.type, uid, pkg);
         if (sig == SIGNATURE_CHECK_UID_MATCH) return VISIBILITY_VISIBLE;   // AMS:728-731
         int v = visibilityFromCache(a, pkg);
         if (v != VISIBILITY_UNDEFINED) return v;
@@ -713,7 +790,7 @@ public final class AccountLogic {
         if (!isSystemUid(uid())) {
             throw new SecurityException("getAccountsForPackage() called from unauthorized uid " + uid() + " with uid=" + uidArg);
         }
-        return accountsAsUserForPackage(null, host.userId(), packageName, uidArg, opPackageName, true);
+        return accountsAsUserForPackage(null, host.userId(), packageName, uidArg, opPackageName, true, false);
     }
 
     /** #5 getAccountsByTypeForPackage (AMS:4840-4864). */
@@ -721,28 +798,33 @@ public final class AccountLogic {
         checkPackage(opPackageName);
         int packageUid = host.packageUid(packageName);
         if (packageUid < 0) return Collections.emptyList();
-        if (!isSystemUid(uid()) && type != null && !isAccountManagedByCaller(type, uid())) return Collections.emptyList();
+        boolean managed = host.d2AccountBridgeEnabled()
+                ? isAccountManagedByPackage(type, uid(), opPackageName)
+                : isAccountManagedByCaller(type, uid());
+        if (!isSystemUid(uid()) && type != null && !managed) return Collections.emptyList();
         if (!isSystemUid(uid()) && type == null) {
-            return accountsAsUserForPackage(null, host.userId(), packageName, packageUid, opPackageName, false);
+            return accountsAsUserForPackage(null, host.userId(), packageName, packageUid, opPackageName, false, false);
         }
-        return accountsAsUserForPackage(type, host.userId(), packageName, packageUid, opPackageName, true);
+        return accountsAsUserForPackage(type, host.userId(), packageName, packageUid, opPackageName, true, managed);
     }
 
     /** #6 getAccountsAsUser (AMS:4645-4657). */
     public List<Acct> getAccountsAsUser(String type, int userId, String opPackageName) {
         checkPackage(opPackageName);
-        return accountsAsUserForPackage(type, userId, opPackageName, -1, opPackageName, false);
+        return accountsAsUserForPackage(type, userId, opPackageName, -1, opPackageName, false, false);
     }
 
     /** getAccountsAsUserForPackage (AMS:4669-4732). */
     private List<Acct> accountsAsUserForPackage(String type, int userId, String callingPackage, int packageUid,
-            String opPackageName, boolean includeUserManagedNotVisible) {
+            String opPackageName, boolean includeUserManagedNotVisible, boolean callerAlreadyVerifiedManaged) {
         int callingUid = uid();
         if (userId != host.userId() && callingUid != SYSTEM_UID && !host.callerHasPermission(INTERACT_ACROSS_USERS_FULL)) {
             throw new SecurityException("User " + host.userId() + " trying to get account for " + userId);
         }
-        List<String> managed = typesManagedByCaller(callingUid);
-        if (packageUid != -1 && (isSystemUid(callingUid) || (type != null && managed.contains(type)))) {
+        boolean callerManagesType = callerAlreadyVerifiedManaged || (type != null && (host.d2AccountBridgeEnabled()
+                ? isAccountManagedByPackage(type, callingUid, opPackageName)
+                : typesManagedByCaller(callingUid).contains(type)));
+        if (packageUid != -1 && (isSystemUid(callingUid) || callerManagesType)) {
             callingUid = packageUid;
             opPackageName = callingPackage;
         }
@@ -895,7 +977,14 @@ public final class AccountLogic {
                 if (!removed.isEmpty() && !persist()) {
                     for (Map.Entry<Data, Map<String, String>> e : removed.entrySet()) e.getKey().authTokens.putAll(e.getValue());
                 }
-                removeCachedTokens(accountType, authToken);
+                if (host.d2AccountBridgeEnabled()) {
+                    String ownPkg = host.ownPackageName();
+                    if (ownPkg != null) {
+                        invalidateAuthTokenForCaller(accountType, authToken, ownPkg);
+                    }
+                } else {
+                    removeCachedTokens(accountType, authToken);
+                }
             } finally {
                 endWrite(fl);
             }
@@ -1298,17 +1387,56 @@ public final class AccountLogic {
     }
 
     // ------------------------------------------------------------------
-    // custom tokens (AMS TokenCache; keyed by account, type and package: the signature digest is the caller's own)
+    // custom tokens (AMS TokenCache; structured 6-tuple keyed by userId, type, name, ownerId, callerId, tokenType)
 
-    private static String tokenKey(Acct a, String tokenType, String pkg) {
+    private static String legacyTokenKey(Acct a, String tokenType, String pkg) {
         return a.type + "\u0000" + a.name + "\u0000" + tokenType + "\u0000" + pkg;
     }
 
+    private TokenKey buildTokenKey(Acct a, String tokenType, String ownerId, String callerId) {
+        if (ownerId == null || callerId == null) return null;
+        return new TokenKey(host.userId(), a.type, a.name, ownerId, callerId, tokenType);
+    }
+
     private void removeCachedTokens(String accountType, String token) {
+        int currentUser = host.userId();
         synchronized (tokenCache) {
-            for (java.util.Iterator<Map.Entry<String, CachedToken>> it = tokenCache.entrySet().iterator(); it.hasNext(); ) {
+            for (java.util.Iterator<Map.Entry<TokenKey, CachedToken>> it = tokenCache.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<TokenKey, CachedToken> e = it.next();
+                TokenKey k = e.getKey();
+                if (k.userId == currentUser && Objects.equals(accountType, k.accountType)
+                        && (token == null || token.equals(e.getValue().token))) {
+                    it.remove();
+                }
+            }
+            String prefix = accountType + "\u0000";
+            for (java.util.Iterator<Map.Entry<String, CachedToken>> it = tokenCacheOff.entrySet().iterator(); it.hasNext(); ) {
                 Map.Entry<String, CachedToken> e = it.next();
-                if (e.getKey().startsWith(accountType + "\u0000") && (token == null || token.equals(e.getValue().token))) {
+                if (e.getKey().startsWith(prefix) && (token == null || token.equals(e.getValue().token))) {
+                    it.remove();
+                }
+            }
+        }
+    }
+
+    /** Invalidate cached custom tokens belonging strictly to callerPkg for a locally owned accountType. */
+    public void invalidateAuthTokenForCaller(String accountType, String authToken, String callerPkg) {
+        if (accountType == null || authToken == null || callerPkg == null) return;
+        Authenticator auth = authenticatorFor(accountType);
+        if (auth == null || !host.isLocalAuthenticatorOwner(auth)) return;
+        String ownerId = host.ownerIdentityKey(accountType);
+        String callerId = host.callerIdentityKey(callerPkg);
+        if (ownerId == null || callerId == null) return;
+        int currentUser = host.userId();
+        synchronized (tokenCache) {
+            for (java.util.Iterator<Map.Entry<TokenKey, CachedToken>> it = tokenCache.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<TokenKey, CachedToken> e = it.next();
+                TokenKey k = e.getKey();
+                if (k.userId == currentUser
+                        && accountType.equals(k.accountType)
+                        && ownerId.equals(k.ownerIdentity)
+                        && callerId.equals(k.callerIdentity)
+                        && authToken.equals(e.getValue().token)) {
                     it.remove();
                 }
             }
@@ -1365,7 +1493,10 @@ public final class AccountLogic {
 
         /** bind (AMS:5280-5288, 5504-5548). */
         void bind() {
-            Authenticator a = authenticatorFor(accountType);
+            bind(authenticatorFor(accountType));
+        }
+
+        void bind(Authenticator a) {
             authenticator = a;
             if (a == null || !host.bindAuthenticator(a, this)) {
                 onError(ERROR_CODE_REMOTE_EXCEPTION, "bind failure");
@@ -1397,6 +1528,10 @@ public final class AccountLogic {
 
         /** onServiceConnected (AMS:5306-5317): run the call; RemoteException -> "remote exception". */
         public void connected(Object authenticatorBinder, Object authResponse) {
+            host.runInSessionContext(this, () -> connectedBody(authenticatorBinder, authResponse));
+        }
+
+        private void connectedBody(Object authenticatorBinder, Object authResponse) {
             try {
                 run(authenticatorBinder, authResponse);
             } catch (RemoteFailure e) {
@@ -1429,6 +1564,11 @@ public final class AccountLogic {
             if (r != null) r.onError(errorCode, errorMessage);
         }
 
+        int sessionAuthUid() {
+            Authenticator a = authenticator;
+            return (host.d2AccountBridgeEnabled() && a != null) ? a.uid : uid();
+        }
+
         /** Session.onResult (AMS:5373-5475). */
         public void onResult(Result result) {
             if (result != null) {
@@ -1454,7 +1594,7 @@ public final class AccountLogic {
                         result.putLong(KEY_LAST_AUTHENTICATED_TIME, t);
                     }
                 }
-                if (!result.checkKeyIntent(uid())) {
+                if (!result.checkKeyIntent(sessionAuthUid())) {
                     onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");
                     return;
                 }
@@ -1472,7 +1612,7 @@ public final class AccountLogic {
             }
             if (stripAuthTokenFromResult) {
                 result.remove(KEY_AUTHTOKEN);
-                if (!result.checkKeyIntent(uid())) {
+                if (!result.checkKeyIntent(sessionAuthUid())) {
                     onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");
                     return;
                 }
@@ -1569,35 +1709,62 @@ public final class AccountLogic {
             response.onError(ERROR_CODE_BAD_ARGUMENTS, "authTokenType is null");
             return;
         }
+        final boolean d2Bridge = host.d2AccountBridgeEnabled();
         Authenticator auth = authenticatorFor(account.type);
         final boolean customTokens = auth != null && auth.customTokens;
         final int callerUid = uid();
-        final boolean permissionGranted = customTokens || isSystemUid(callerUid)
-                || isAccountManagedByCaller(account.type, callerUid);
         if (optionsNull) throw new NullPointerException();   // loginOptions.getString on null options
         if (callerPkg == null || host.packageUid(callerPkg) != callerUid) {
             throw new SecurityException(String.format("Uid %s is attempting to illegally masquerade as package %s!",
                     callerUid, callerPkg));
         }
-        if (!customTokens && permissionGranted) {
-            String token;
+        final String pkg = callerPkg;
+        final boolean isOwnAuthPkg = auth != null && auth.uid == callerUid && auth.packageName.equals(pkg);
+        final boolean managedByCaller = d2Bridge
+                ? (auth != null && (isOwnAuthPkg || host.packageSignatureMatch(auth.packageName, pkg)))
+                : isAccountManagedByCaller(account.type, callerUid);
+        final boolean permissionGranted = customTokens || isSystemUid(callerUid)
+                || managedByCaller;
+        if (d2Bridge && auth == null) {
+            response.onError(ERROR_CODE_REMOTE_EXCEPTION, "bind failure");
+            return;
+        }
+        final boolean needVisibilityGate = d2Bridge && !isSystemUid(callerUid) && !isOwnAuthPkg;
+        final boolean needPersistedToken = !customTokens && permissionGranted;
+        if (needVisibilityGate || needPersistedToken) {
+            boolean visible = true;
+            String token = null;
             synchronized (lock) {
                 ensureLoaded();
-                Data d = find(account);
-                token = d == null ? null : d.authTokens.get(authTokenType);
+                if (needVisibilityGate) {
+                    visible = isVisible(resolveAccountVisibility(account, pkg));
+                }
+                if (visible && needPersistedToken) {
+                    Data d = find(account);
+                    token = d == null ? null : d.authTokens.get(authTokenType);
+                }
+            }
+            if (!visible) {
+                response.onError(ERROR_CODE_CANCELED, "account not visible to caller");
+                return;
             }
             if (token != null) {
                 response.onResult(tokenResult(account, token, null, response));
                 return;
             }
         }
-        final String pkg = callerPkg;
-        if (customTokens) {
+        final String legacyKey = (!d2Bridge && customTokens) ? legacyTokenKey(account, authTokenType, pkg) : null;
+        final String expectedOwnerId = (d2Bridge && customTokens) ? host.ownerIdentityKey(account.type) : null;
+        final String expectedCallerId = (d2Bridge && customTokens) ? host.callerIdentityKey(pkg) : null;
+        final TokenKey expectedKey = (d2Bridge && customTokens)
+                ? buildTokenKey(account, authTokenType, expectedOwnerId, expectedCallerId) : null;
+        if (customTokens && (d2Bridge ? expectedKey != null : legacyKey != null)) {
             CachedToken c;
             synchronized (tokenCache) {
-                c = tokenCache.get(tokenKey(account, authTokenType, pkg));
+                c = d2Bridge ? tokenCache.get(expectedKey) : tokenCacheOff.get(legacyKey);
                 if (c != null && c.expiry <= host.currentTimeMillis()) {
-                    tokenCache.remove(tokenKey(account, authTokenType, pkg));
+                    if (d2Bridge) tokenCache.remove(expectedKey);
+                    else tokenCacheOff.remove(legacyKey);
                     c = null;
                 }
             }
@@ -1640,13 +1807,27 @@ public final class AccountLogic {
                         if (!customTokens) saveAuthToken(new Acct(name, type, null), authTokenType, token);
                         long expiry = result.getLong(KEY_CUSTOM_TOKEN_EXPIRY, 0L);
                         if (customTokens && expiry > host.currentTimeMillis()) {
-                            synchronized (tokenCache) {
-                                tokenCache.put(tokenKey(account, authTokenType, pkg), new CachedToken(token, expiry));
+                            if (d2Bridge) {
+                                if (expectedKey != null) {
+                                    // Re-verify owner and caller installation identities outside tokenCache lock
+                                    // before caching, so an upgrade/reinstall mid-flight cannot poison the cache.
+                                    String curOwnerId = host.ownerIdentityKey(account.type);
+                                    String curCallerId = host.callerIdentityKey(pkg);
+                                    if (expectedOwnerId.equals(curOwnerId) && expectedCallerId.equals(curCallerId)) {
+                                        synchronized (tokenCache) {
+                                            tokenCache.put(expectedKey, new CachedToken(token, expiry));
+                                        }
+                                    }
+                                }
+                            } else if (legacyKey != null) {
+                                synchronized (tokenCache) {
+                                    tokenCacheOff.put(legacyKey, new CachedToken(token, expiry));
+                                }
                             }
                         }
                     }
                     if (result.containsKey(KEY_INTENT) && notifyOnAuthFailure && !customTokens) {
-                        if (!result.checkKeyIntent(uid())) {
+                        if (!result.checkKeyIntent(sessionAuthUid())) {
                             onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");
                             return;
                         }
@@ -1658,7 +1839,11 @@ public final class AccountLogic {
             }
         };
         s.run = run;
-        s.bind();
+        if (d2Bridge) {
+            s.bind(auth);
+        } else {
+            s.bind();
+        }
     }
 
     private Result tokenResult(Acct account, String token, Long expiry, Response response) {
@@ -1871,6 +2056,9 @@ public final class AccountLogic {
             @Override
             public void onError(int errorCode, String errorMessage) {
                 // AMS:4954-4958: "Will not be called in this case." -- the caller gets no callback
+                if (host.d2AccountBridgeEnabled()) {
+                    outer.onError(errorCode, errorMessage);
+                }
             }
         };
         new FeaturesSession(retrieve, accountType, opPackageName, true, featureRun).bind();
@@ -1956,7 +2144,7 @@ public final class AccountLogic {
 
         @Override
         public void onResult(Result result) {
-            if (result != null && !result.checkKeyIntent(uid())) {
+            if (result != null && !result.checkKeyIntent(sessionAuthUid())) {
                 onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");
                 return;
             }
@@ -1973,7 +2161,7 @@ public final class AccountLogic {
             }
             result.remove(KEY_PASSWORD);
             result.remove(KEY_AUTHTOKEN);
-            if (!result.checkKeyIntent(uid())) {
+            if (!result.checkKeyIntent(sessionAuthUid())) {
                 onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");
                 return;
             }

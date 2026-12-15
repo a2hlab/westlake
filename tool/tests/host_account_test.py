@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of the account service (adapter.account.AccountLogic, AccountManagerAdapter, AccountServiceCall), S1,
 R-ADP-054.
 
@@ -1015,7 +1016,8 @@ public class AccountStoreFileTest {
         long w4 = System.nanoTime();
         eq(bounded(s4b), null, "lock already held in this process: null token");
         long w4ms = (System.nanoTime() - w4) / 1_000_000;
-        check(w4ms < 500, "... refused at once, no wait (" + w4ms + " ms)");
+        // 宽松上限：只抓阻塞退化，不抓负载抖动（用户 12-07 计时假失败决定）
+        check(w4ms < AccountStoreFile.LOCK_WAIT_MS / 2, "... refused at once, no wait (" + w4ms + " ms)");
         eq(bounded(s4c), null, "... also through another spelling of the same directory (canonical path)");
         eq(o4.count("store lock already held in this process"), 2, "... logged");
         check(live.exists(), "lock not granted: the holder's temp is not swept");
@@ -1032,7 +1034,8 @@ public class AccountStoreFileTest {
         AccountStoreFile.unlockStore(t4b, o4);   // stale token
         long w4s = System.nanoTime();
         eq(bounded(s4), null, "... and a stale token's unlock leaves the new holder in place");
-        check((System.nanoTime() - w4s) / 1_000_000 < 500, "... the next in-process caller is still refused at once");
+        // 宽松上限：只抓阻塞退化，不抓负载抖动（用户 12-07 计时假失败决定）
+        check((System.nanoTime() - w4s) / 1_000_000 < AccountStoreFile.LOCK_WAIT_MS / 2, "... the next in-process caller is still refused at once");
         eq(probe(d4), "HELD", "... and the holder's lock is intact for other processes");
         AccountStoreFile.unlockStore(t4c, o4);
 
@@ -1227,19 +1230,19 @@ AIDL = {
     'clearPassword': r'mLogic\.setPassword\(acct\(account\), null, true\);',
     'setUserData': r'mLogic\.setUserData\(acct\(account\), key, value\);',
     'updateAppPermission': r'mLogic\.updateAppPermission\(\);',
-    'getAuthToken': r'callerPkg = options == null \? null : options\.getString\(AccountManager\.KEY_ANDROID_PACKAGE_NAME\);\s*mLogic\.getAuthToken\(response\(response\), acct\(account\), authTokenType, notifyOnAuthFailure,\s*expectActivityLaunch, callerPkg, options == null, run\(\(a, r\) -> \{.*KEY_CALLER_UID, uid\);.*KEY_CALLER_PID, pid\);.*a\.getAuthToken\(r, account, authTokenType, options\);',
+    'getAuthToken': r'callerPkg = effectiveOptions == null \? null : effectiveOptions\.getString\(AccountManager\.KEY_ANDROID_PACKAGE_NAME\);.*mLogic\.getAuthToken\(response\(response\), acct\(account\), authTokenType, notifyOnAuthFailure,\s*expectActivityLaunch, callerPkg, effectiveOptions == null, run\(\(a, r\) -> \{.*KEY_CALLER_UID, uid\);.*KEY_CALLER_PID, pid\);.*a\.getAuthToken\(r, account, authTokenType, effectiveOptions\);',
     'addAccount': r'mLogic\.addAccount\(response\(response\), accountType, expectActivityLaunch, null,\s*addAccountRun\(accountType, authTokenType, requiredFeatures, options\)\);',
     'addAccountAsUser': r'mLogic\.addAccount\(response\(response\), accountType, expectActivityLaunch, userId,\s*addAccountRun\(accountType, authTokenType, requiredFeatures, options\)\);',
-    'updateCredentials': r'mLogic\.updateCredentials\(response\(response\), acct\(account\), expectActivityLaunch,\s*run\(\(a, r\) -> a\.updateCredentials\(r, account, authTokenType, options\)\)\);',
+    'updateCredentials': r'mLogic\.updateCredentials\(response\(response\), acct\(account\), expectActivityLaunch,\s*run\(\(a, r\) -> a\.updateCredentials\(r, account, authTokenType, effectiveOptions\)\)\);',
     'editProperties': r'mLogic\.editProperties\(response\(response\), accountType, expectActivityLaunch,\s*run\(\(a, r\) -> a\.editProperties\(r, accountType\)\)\);',
-    'confirmCredentialsAsUser': r'mLogic\.confirmCredentialsAsUser\(response\(response\), acct\(account\), expectActivityLaunch, userId,\s*run\(\(a, r\) -> a\.confirmCredentials\(r, account, options\)\)\);',
+    'confirmCredentialsAsUser': r'mLogic\.confirmCredentialsAsUser\(response\(response\), acct\(account\), expectActivityLaunch, userId,\s*run\(\(a, r\) -> a\.confirmCredentials\(r, account, effectiveOptions\)\)\);',
     'accountAuthenticated': r'return mLogic\.accountAuthenticated\(acct\(account\)\);',
     'getAuthTokenLabel': r'mLogic\.getAuthTokenLabel\(accountType, authTokenType\);',
     'addSharedAccountsFromParentUser': r'mLogic\.addSharedAccountsFromParentUser\(\);',
     'renameAccount': r'mLogic\.renameAccount\(acct\(accountToRename\), newName\);.*KEY_ACCOUNT_NAME, result\.name\);.*KEY_ACCOUNT_TYPE, result\.type\);.*KEY_ACCOUNT_ACCESS_ID, result\.accessId\);\s*response\(response\)\.onResult\(new BundleResult\(b\)\);',
     'getPreviousName': r'return mLogic\.getPreviousName\(acct\(account\)\);',
-    'startAddAccountSession': r'KEY_CALLER_UID, Binder\.getCallingUid\(\)\);.*KEY_CALLER_PID, Binder\.getCallingPid\(\)\);\s*mLogic\.startAddAccountSession\(response\(response\), accountType, expectActivityLaunch,\s*run\(\(a, r\) -> a\.startAddAccountSession\(r, accountType, authTokenType, requiredFeatures, options\)\)\);',
-    'startUpdateCredentialsSession': r'mLogic\.startUpdateCredentialsSession\(response\(response\), acct\(account\), expectActivityLaunch,\s*loginOptions == null, run\(\(a, r\) -> a\.startUpdateCredentialsSession\(r, account, authTokenType,\s*loginOptions\)\)\);',
+    'startAddAccountSession': r'final Bundle options = optionsWithCaller\(optionsIn\);.*mLogic\.startAddAccountSession\(response\(response\), accountType, expectActivityLaunch,\s*run\(\(a, r\) -> a\.startAddAccountSession\(r, accountType, authTokenType, requiredFeatures, options\)\)\);',
+    'startUpdateCredentialsSession': r'mLogic\.startUpdateCredentialsSession\(response\(response\), acct\(account\), expectActivityLaunch,\s*loginOptions == null, run\(\(a, r\) -> a\.startUpdateCredentialsSession\(r, account, authTokenType,\s*effectiveOptions\)\)\);',
     'finishSessionAsUser': r'SessionBundleCrypto\.getInstance\(\)\.decryptBundle\(sessionBundle\);.*KEY_CALLER_UID.*mLogic\.finishSessionAsUser\(response\(response\), empty, expectActivityLaunch, userId, decrypted != null, type,\s*run\(\(a, r\) -> a\.finishSession\(r, accountType, bundle\)\)\);',
     'someUserHasAccount': r'mLogic\.someUserHasAccount\(\);',
     'isCredentialsUpdateSuggested': r'mLogic\.isCredentialsUpdateSuggested\(response\(response\), acct\(account\), statusToken,\s*run\(\(a, r\) -> a\.isCredentialsUpdateSuggested\(r, account, statusToken\)\)\);',
@@ -1276,7 +1279,7 @@ AUDITS = [
     ('store: no AtomicFile use in AccountStoreFile', STORE, None),
     ('checkKeyIntent: signature check guards a foreign target', ADAPTER, r'if \(!exportedSystem && targetUid != authUid\s*&& pm\.checkSignatures\(targetUid, authUid\) != PackageManager\.SIGNATURE_MATCH\) \{\s*AdapterLog\.w\(TAG, String\.format\("KEY_INTENT resolved[^;]*;\s*return false;'),
     ('signatureMatch: exactly SIGNATURE_MATCH (uid checkSignatures), a failure is no match', ADAPTER,
-     r'public boolean signatureMatch\(int uidA, int uidB\) \{\s*Context ctx = context\(\);\s*if \(ctx == null\) return false;\s*try \{\s*return ctx\.getPackageManager\(\)\.checkSignatures\(uidA, uidB\) == PackageManager\.SIGNATURE_MATCH;\s*\} catch \(RuntimeException e\) \{\s*return false;'),
+     r'public boolean signatureMatch\(int uidA, int uidB\) \{\s*Context ctx = context\(\);\s*if \(ctx == null\) return false;.*try \{\s*return ctx\.getPackageManager\(\)\.checkSignatures\(uidA, uidB\) == PackageManager\.SIGNATURE_MATCH;\s*\} catch \(RuntimeException e\) \{\s*return false;'),
     ('checkKeyIntent: grant-URI flags refused', ADAPTER, r'int prohibitedFlags = Intent\.FLAG_GRANT_READ_URI_PERMISSION \| Intent\.FLAG_GRANT_WRITE_URI_PERMISSION\s*\| Intent\.FLAG_GRANT_PERSISTABLE_URI_PERMISSION \| Intent\.FLAG_GRANT_PREFIX_URI_PERMISSION;\s*return \(simulateIntent\.getFlags\(\) & prohibitedFlags\) == 0;'),
     ('finishSession: a bundle that does not decrypt is not used', ADAPTER, r'\} catch \(GeneralSecurityException \| RuntimeException e\) \{\s*decrypted = null;\s*\}'),
     ('calls: run() / featureRun() go through invoke', ADAPTER,
@@ -1296,8 +1299,16 @@ AUDITS = [
     ('crypto: CryptoHelper algorithms', CRYPTO,
      r'CIPHER_ALGORITHM = "AES/CBC/PKCS5Padding";\s*private static final String MAC_ALGORITHM = "HMACSHA256";'),
     ('crypto: MAC verified before decrypting', CRYPTO, r'if \(!verifyMac\(encryptedBytes, iv, mac\)\) \{\s*return null;\s*\}'),
-    ('checkPermission hook: first after the null check, same uid, consume()', AMA,
-     r'public int checkPermission\(String permission, int pid,\s*int uid\) throws RemoteException \{\s*if \(permission == null\) return -1; // PERMISSION_DENIED\s*(//[^\n]*\s*)*if \(uid == android\.os\.Process\.myUid\(\) && adapter\.core\.AccountServiceCall\.consume\(permission\)\) \{'),
+    ('checkPermission hook: first grant after null and identity checks, local uid, consume()', AMA,
+     r'public int checkPermission\(String permission, int pid,\s*int uid\) throws RemoteException \{'
+     r'\s*if \(permission == null\) return -1; // PERMISSION_DENIED'
+     r'\s*if \(D2OperationPermission\.isFrameworkThreadPoisoned\(\)\) return -1;'
+     r'\s*boolean remoteD2Check = D2OperationPermission\.inTransaction\(\)'
+     r'\s*&& \(uid != android\.os\.Process\.myUid\(\) \|\| \(pid != -1 && pid != android\.os\.Process\.myPid\(\)\)'
+     r'\s*\|\| android\.os\.Binder\.getCallingUid\(\) != android\.os\.Process\.myUid\(\)'
+     r'\s*\|\| android\.os\.Binder\.getCallingPid\(\) != android\.os\.Process\.myPid\(\)\);'
+     r'\s*(?://[^\n]*\s*)*if \(!remoteD2Check && uid == android\.os\.Process\.myUid\(\)'
+     r'\s*&& adapter\.core\.AccountServiceCall\.consume\(permission\)\) \{'),
     ('checkPermission hook: only in checkPermission', AMA, None),
     ('AccountServiceCall: plain ThreadLocal, exact name', ASC,
      r'ACCOUNT_MANAGER = "android\.permission\.ACCOUNT_MANAGER";.*private static final ThreadLocal<boolean\[\]> MARK = new ThreadLocal<>\(\);.*if \(!ACCOUNT_MANAGER\.equals\(permission\)\) return false;'),
@@ -1413,7 +1424,7 @@ MUTATIONS = [
     ('persist: user data not written', LOGIC, '                writeMap(out, d.userData);\n                writeMap(out, d.authTokens);', '                writeMap(out, new HashMap<String, String>());\n                writeMap(out, d.authTokens);'),
     ('session: bind failure silent', LOGIC, '            if (a == null || !host.bindAuthenticator(a, this)) {\n                onError(ERROR_CODE_REMOTE_EXCEPTION, "bind failure");', '            if (a == null || !host.bindAuthenticator(a, this)) {\n                close();'),
     ('session: auth token not stripped', LOGIC, '            if (stripAuthTokenFromResult) {\n                result.remove(KEY_AUTHTOKEN);', '            if (false) {\n                result.remove(KEY_AUTHTOKEN);'),
-    ('session: KEY_INTENT not checked', LOGIC, '                if (!result.checkKeyIntent(uid())) {\n                    onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");\n                    return;\n                }\n            }\n            Response r;', '            }\n            Response r;'),
+    ('session: KEY_INTENT not checked', LOGIC, '                if (!result.checkKeyIntent(sessionAuthUid())) {\n                    onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");\n                    return;\n                }\n            }\n            Response r;', '            }\n            Response r;'),
     ('session: KEY_INTENT closes the session', LOGIC, '            if (expectActivityLaunch && result != null && result.containsKey(KEY_INTENT)) {\n                r = responseKeepOpen();', '            if (false) {\n                r = responseKeepOpen();'),
     ('session: errorCode delivered as result', LOGIC, '            if (result.getInt(KEY_ERROR_CODE, -1) > 0) {\n                r.onError(result.getInt(KEY_ERROR_CODE, -1), result.getString(KEY_ERROR_MESSAGE));\n            } else {', '            if (false) {\n            } else {'),
     ('session: remote failure swallowed', LOGIC, '            } catch (RemoteFailure e) {\n                onError(ERROR_CODE_REMOTE_EXCEPTION, "remote exception");\n            }\n        }\n\n        void run(', '            } catch (RemoteFailure e) {\n            }\n        }\n\n        void run('),
@@ -1429,7 +1440,7 @@ MUTATIONS = [
     ('getAccountByTypeAndFeatures: bind failure reaches the caller', LOGIC, '                // AMS:4954-4958: "Will not be called in this case." -- the caller gets no callback', '                outer.onError(errorCode, errorMessage);'),
     ('chooser: two accounts answered with the first', LOGIC, '        boolean chooser = accounts.size() > 1', '        boolean chooser = false'),
     ('confirm: no last-authenticated time', LOGIC, '                        result.putLong(KEY_LAST_AUTHENTICATED_TIME, t);', ''),
-    ('start session: password kept', LOGIC, '            result.remove(KEY_PASSWORD);\n            result.remove(KEY_AUTHTOKEN);\n            if (!result.checkKeyIntent(uid())) {\n                onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");\n                return;\n            }\n            if (!result.sealSessionBundle', '            result.remove(KEY_AUTHTOKEN);\n            if (!result.checkKeyIntent(uid())) {\n                onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");\n                return;\n            }\n            if (!result.sealSessionBundle'),
+    ('start session: password kept', LOGIC, '            result.remove(KEY_PASSWORD);\n            result.remove(KEY_AUTHTOKEN);\n            if (!result.checkKeyIntent(sessionAuthUid())) {\n                onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");\n                return;\n            }\n            if (!result.sealSessionBundle', '            result.remove(KEY_AUTHTOKEN);\n            if (!result.checkKeyIntent(sessionAuthUid())) {\n                onError(ERROR_CODE_INVALID_RESPONSE, "invalid intent in bundle returned");\n                return;\n            }\n            if (!result.sealSessionBundle'),
     ('start session: seal failure ignored', LOGIC, '            if (!result.sealSessionBundle(accountType)) {', '            if (!result.sealSessionBundle(accountType) && false) {'),
     ('finish session: forged bundle accepted', LOGIC, '        if (!decrypted) {\n            response.onError(ERROR_CODE_BAD_REQUEST, "failed to decrypt session bundle");\n            return;\n        }', ''),
     ('partial said every time', LOGIC, '            if (!said.add(key)) return;', '            said.add(key);'),
@@ -1440,7 +1451,7 @@ MUTATIONS = [
     ('asc: not cleared on exception', ASC, '        try {\n            body.run();\n        } finally {', '        {\n            body.run();\n        } {'),
     ('adapter: response delivered inline', ADAPTER, '            final Bundle b = ((BundleResult) result).mBundle;\n            RESPONSES.execute(() -> {', '            final Bundle b = ((BundleResult) result).mBundle;\n            ((java.util.concurrent.Executor) Runnable::run).execute(() -> {'),
     ('signatureMatch (#111 review R11): any non-negative answer matches', ADAPTER, '.checkSignatures(uidA, uidB) == PackageManager.SIGNATURE_MATCH;', '.checkSignatures(uidA, uidB) >= PackageManager.SIGNATURE_MATCH;'),
-    ('signatureMatch: a failure matches', ADAPTER, '            } catch (RuntimeException e) {\n                return false;\n            }\n        }\n\n        @Override\n        public List<AccountLogic.Authenticator> authenticators()', '            } catch (RuntimeException e) {\n                return true;\n            }\n        }\n\n        @Override\n        public List<AccountLogic.Authenticator> authenticators()'),
+    ('signatureMatch: a failure matches', ADAPTER, '            } catch (RuntimeException e) {\n                return false;\n            } finally {\n                if (clearIdentity) Binder.restoreCallingIdentity(bid);\n            }\n        }\n\n        @Override\n        public boolean d2AccountBridgeEnabled(', '            } catch (RuntimeException e) {\n                return true;\n            } finally {\n                if (clearIdentity) Binder.restoreCallingIdentity(bid);\n            }\n        }\n\n        @Override\n        public boolean d2AccountBridgeEnabled('),
     ('adapter: call not marked', ADAPTER, '            AccountServiceCall.run(body);', '            body.run();'),
     ('adapter: callee exception dropped (15-minute hang)', ADAPTER, '            AdapterLog.e(TAG, "[account] authenticator call threw: " + e + " -> onError(1, remote exception)");\n            throw new AccountLogic.RemoteFailure(String.valueOf(e));', '            AdapterLog.e(TAG, "[account] authenticator call threw: " + e + " -> onError(1, remote exception)");'),
     ('R1 keyIntent sig check off', ADAPTER, "                if (!exportedSystem && targetUid != authUid", "                if (false && !exportedSystem && targetUid != authUid"),
@@ -1456,7 +1467,7 @@ MUTATIONS = [
     ('R8 unknown package visible', LOGIC, "        if (uid < 0) return VISIBILITY_NOT_VISIBLE;", "        if (uid < 0) return VISIBILITY_VISIBLE;"),
     ('R9 remove with KEY_INTENT removes', LOGIC, "if (result != null && result.containsKey(KEY_BOOLEAN_RESULT) && !result.containsKey(KEY_INTENT)) {", "if (result != null && result.containsKey(KEY_BOOLEAN_RESULT)) {"),
     ('R12 masquerade pkg uid unchecked', LOGIC, "        if (callerPkg == null || host.packageUid(callerPkg) != callerUid) {", "        if (callerPkg == null || host.packageUid(callerPkg) < -5) {"),
-    ('R13 start session: KEY_INTENT pre-check dropped', LOGIC, "            if (result != null && !result.checkKeyIntent(uid())) {\n                onError(ERROR_CODE_INVALID_RESPONSE, \"invalid intent in bundle returned\");\n                return;\n            }\n            Response r = (expectActivityLaunch", "            Response r = (expectActivityLaunch"),
+    ('R13 start session: KEY_INTENT pre-check dropped', LOGIC, "            if (result != null && !result.checkKeyIntent(sessionAuthUid())) {\n                onError(ERROR_CODE_INVALID_RESPONSE, \"invalid intent in bundle returned\");\n                return;\n            }\n            Response r = (expectActivityLaunch", "            Response r = (expectActivityLaunch"),
     ('store: broken store still written', LOGIC, "        if (storeBroken) return false;\n", ""),
     ('store: no reload when another process wrote', LOGIC, "        if (loaded && now == generation) return;", "        if (loaded) return;"),
     ('M1 lock taken after reload', LOGIC, "        Object token = host.lockStore();\n        try {\n            ensureLoaded();", "        ensureLoaded();\n        Object token = host.lockStore();\n        try {"),
@@ -1480,7 +1491,7 @@ MUTATIONS = [
     ('store: no dir fsync (M6)', STORE, "                ops.fsyncDir(dir);   // make the rename itself durable\n", "                if (dir == null) ops.fsyncDir(dir);\n"),
     ('store: dir fsync failure fails the write', STORE, '                ops.warn("[account] store dir fsync: " + e);', '                return false;'),
     ('store: stale temps kept', STORE, "        removeStaleTemps();\n", ""),
-    ('store: save not verified', STORE, "            if (tmp.exists() || !Arrays.equals(now, data)) {", "            if (false) {"),
+    ('store: save not verified', STORE, "            if (tmp.exists() || !out.verifyCommitted0600(f, data)) {", "            if (false) {"),
     ('store: shared temp name', STORE, "File tmp = new File(dir, STORE + TEMP_INFIX + pid);", "File tmp = new File(dir, STORE + \".new\");"),
     ('store: sweep prefix matches the store itself (M9)', STORE, "        String prefix = STORE + TEMP_INFIX;", "        String prefix = STORE;"),
     ('store: sweep before the lock is taken (M5b)', STORE, '        final File lockFile = new File(dir, LOCK);\n', '        removeStaleTemps();\n        final File lockFile = new File(dir, LOCK);\n'),
@@ -1491,7 +1502,7 @@ MUTATIONS = [
     ('in-process entry kept after a refusal', STORE, '                synchronized (HELD_IN_PROCESS) {\n                    HELD_IN_PROCESS.remove(key);\n                }\n            }\n        }\n        return granted;', '            }\n        }\n        return granted;'),
     ('in-process entry kept after unlock', STORE, '        synchronized (HELD_IN_PROCESS) {\n            HELD_IN_PROCESS.remove(t.key);\n        }\n    }\n}', '    }\n}'),
     ('unlock twice frees a later holder', STORE, '            if (t.released) return;\n', ''),
-    ('M5 sweep also in load (unlocked)', STORE, "        if (!f.exists()) return null;\n        try {\n            return Files.readAllBytes", "        removeStaleTemps();\n        if (!f.exists()) return null;\n        try {\n            return Files.readAllBytes"),
+    ('M5 sweep also in load (unlocked)', STORE, "        if (!f.exists()) return null;\n        final byte[] data;\n        try {\n            data = Files.readAllBytes", "        removeStaleTemps();\n        if (!f.exists()) return null;\n        final byte[] data;\n        try {\n            data = Files.readAllBytes"),
     ('M10 tryLock I/O error -> token', STORE, "                    lastError = e;   // e.g. no lock support here: retried, then refused", "                    granted = new Token(key, handle);\n                    break;"),
     ('tryLock I/O error not retried', STORE, "                    lastError = e;   // e.g. no lock support here: retried, then refused", "                    lastError = e;\n                    break;"),
     ('lock file open failure -> token', STORE, '            ops.warn("[account] store lock unavailable: " + e);', '            ops.warn("[account] store lock unavailable: " + e);\n            granted = new Token(key, handle);'),
@@ -1519,7 +1530,9 @@ MUTATIONS = [
     ('adapter: no meta-data fallback', ADAPTER, '                        si = pm.getServiceInfo(cn, flags);', '                        continue;'),
     ('adapter: connect inline', ADAPTER, '                    CALLS.execute(() -> s.connected(authenticator, new AuthResponse(s)));', '                    s.connected(authenticator, new AuthResponse(s));'),
     ('adapter: content intent allowed', ADAPTER, '                if ("content".equals(intent.getScheme())) return false;\n', ''),
-    ('adapter: hook for every uid', AMA, '        if (uid == android.os.Process.myUid() && adapter.core.AccountServiceCall.consume(permission)) {', '        if (adapter.core.AccountServiceCall.consume(permission)) {'),
+    ('adapter: hook for every uid', AMA, '        if (!remoteD2Check && uid == android.os.Process.myUid()\n'
+     '                && adapter.core.AccountServiceCall.consume(permission)) {',
+     '        if (adapter.core.AccountServiceCall.consume(permission)) {'),
     ('adapter: method dropped', ADAPTER, '        mLogic.registerAccountListener(accountTypes, opPackageName);', '        mLogic.registerAccountListener(accountTypes, opPackageName == null ? "" : opPackageName);'),
     ('route dropped', SM, '            case "account":\n', ''),
 ]

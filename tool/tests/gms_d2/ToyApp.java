@@ -165,6 +165,12 @@ public final class ToyApp {
                 System.out.println("CLIENT REFUSED");
             } catch (IOException disconnected) {
                 check(!misplaced.get(), "nested IPC did not return to the waiting thread");
+                if (!allow && serverUid != HostNative.uid()
+                        && "D2 service socket owner unverified".equals(disconnected.getMessage())
+                        && disconnected.getCause() instanceof SecurityException) {
+                    System.out.println("CLIENT OWNER UNKNOWN");
+                    continue;
+                }
                 throw disconnected;
             }
         }

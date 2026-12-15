@@ -154,7 +154,8 @@ public final class DevicePolicyManagerAdapter extends DevicePolicyDeniedOperatio
 
     @Override
     public ComponentName getDeviceOwnerComponent(boolean callingUserOnly) {
-        if (!deviceAdminFeatureDisabled() && !callingUserOnly) {
+        if (!deviceAdminFeatureDisabled() && !callingUserOnly
+                && !adapter.packagemanager.GmsPackageTrust.ownerQueryCaller()) {
             enforceOwnerQueryPermission();
         }
         return null;

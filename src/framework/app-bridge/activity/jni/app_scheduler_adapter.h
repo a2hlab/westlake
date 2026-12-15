@@ -211,6 +211,9 @@ private:
      */
     void callJavaMethod(const char* methodName, const char* signature, ...);
 
+    /** Synchronously retire this process's D2 listener before exit. */
+    void stopD2Listener();
+
     /**
      * Map OH memory level to Android TRIM_MEMORY_* constant.
      */

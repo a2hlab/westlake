@@ -52,9 +52,18 @@ import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
 import android.content.pm.Signature;
 import android.content.pm.SigningDetails;
+import android.content.pm.parsing.ApkLite;
+import android.content.pm.parsing.ApkLiteParseUtils;
+import android.content.pm.parsing.PackageLite;
 import android.content.pm.parsing.result.ParseTypeImpl;
 import android.content.pm.pkg.FrameworkPackageUserState;
 import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
+import android.util.ArrayMap;
 import android.util.apk.ApkSignatureVerifier;
 import adapter.core.AdapterLog;
 
@@ -67,10 +76,13 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -100,9 +112,6 @@ public final class AndroidPackageResolver {
     /** packageName -> device paths (uid/dataDir/nativeLib/abi), computed once. */
     private static final ConcurrentHashMap<String, DevicePaths> sDevicePaths =
             new ConcurrentHashMap<>();
-    /** Cross-UID lookup cache populated via kernel el2 stat fallback. */
-    private static final ConcurrentHashMap<Integer, String> sUidToPkgCache =
-            new ConcurrentHashMap<>();
     /**
      * #131 part B: install dir -> the isolated-split wiring derived for it, so
      * a package's splits are cluster-parsed once, not on every generated
@@ -120,6 +129,8 @@ public final class AndroidPackageResolver {
     private static final Object sParsePublicationLock = new Object();
     private static long sParseEpoch; // guarded by sParsePublicationLock
     private static final HashMap<String, Long> sParsePathEpochs = new HashMap<>(); // same lock
+    private static final HashMap<String, Long> sParsePackageEpochs = new HashMap<>(); // same lock
+    private static int sAdmittedReadsInFlight; // same lock
 
     private AndroidPackageResolver() {}
 
@@ -133,24 +144,89 @@ public final class AndroidPackageResolver {
      * An empty name clears every table; a package that was never looked up is
      * a no-op.  The next query re-locates and re-parses on demand.
      */
-    static void invalidate(String pkgName) {
+    private record ForeignCandidate(PackageParser.Package pkg, BmsMinimalPackageRecord record,
+            List<ApkMemberStamp> clusterStamp) {}
+
+    private static volatile int sLastVisibilityRoute = -1;
+    private static final Set<String> sWarmPackagesBeforeFlip = ConcurrentHashMap.newKeySet();
+    private static final ThreadLocal<Map<PackageParser.Package, ForeignCandidate>> sForeignBeforeScope =
+            new ThreadLocal<>();
+
+    static void syncVisibilityRoute(boolean d2, boolean visibility) {
+        int state = visibility ? (d2 ? 2 : 1) : 0;
+        if (sLastVisibilityRoute == state) return;
+        int invalidatedCount = -1;
         synchronized (sParsePublicationLock) {
-            if (pkgName == null || pkgName.isEmpty()) {
+            int prev = sLastVisibilityRoute;
+            if (prev != state) {
+                if (prev != -1) {
+                    sParseEpoch++;
+                    if (visibility) {
+                        List<String> preserved = new ArrayList<>();
+                        for (String path : sParsed.keySet()) {
+                            PackageParser.Package p = sParsed.get(path);
+                            if (p != null && p.packageName != null && !p.packageName.isEmpty()) {
+                                preserved.add(p.packageName);
+                            }
+                        }
+                        preserved.addAll(sWarmPackagesBeforeFlip);
+                        sParsePathEpochs.clear();
+                        sParsePackageEpochs.clear();
+                        invalidatedCount = sApkPathByPkg.size() + sParsed.size() + sDevicePaths.size();
+                        sApkPathByPkg.clear();
+                        sParsed.clear();
+                        sParseFailed.clear();
+                        sApkClusters.clear();
+                        sKnownClusters.clear();
+                        sDevicePaths.clear();
+                        sWarmPackagesBeforeFlip.clear();
+                        invalidateIsolatedSplits(null);
+                        synchronized (sCertsFailed) {
+                            sCertsFailed.clear();
+                        }
+                        sWarmPackagesBeforeFlip.addAll(preserved);
+                    } else {
+                        // Switching OFF preserves shared parse/path/device caches (matching main);
+                        // only clear D2/visibility-specific flip tracking.
+                        sWarmPackagesBeforeFlip.clear();
+                    }
+                }
+                sLastVisibilityRoute = state;
+            }
+        }
+        if (invalidatedCount >= 0) {
+            AdapterLog.i(TAG, "[RESOLVE] invalidated all (" + invalidatedCount + " entries)");
+        }
+    }
+
+    static void invalidate(String pkgName) {
+        if (pkgName == null || pkgName.isEmpty()) {
+            int n;
+            synchronized (sParsePublicationLock) {
                 sParseEpoch++;
                 sParsePathEpochs.clear();
-                int n = sApkPathByPkg.size() + sParsed.size() + sDevicePaths.size();
+                sParsePackageEpochs.clear();
+                n = sApkPathByPkg.size() + sParsed.size() + sDevicePaths.size();
                 sApkPathByPkg.clear();
                 sParsed.clear();
                 sParseFailed.clear();
                 sApkClusters.clear();
                 sKnownClusters.clear();
                 sDevicePaths.clear();
+                sWarmPackagesBeforeFlip.clear();
                 invalidateIsolatedSplits(null);
                 synchronized (sCertsFailed) {
                     sCertsFailed.clear();
                 }
-                AdapterLog.i(TAG, "[RESOLVE] invalidated all (" + n + " entries)");
-                return;
+            }
+            AdapterLog.i(TAG, "[RESOLVE] invalidated all (" + n + " entries)");
+            return;
+        }
+        String logMsg = null;
+        synchronized (sParsePublicationLock) {
+            sWarmPackagesBeforeFlip.remove(pkgName);
+            if (sAdmittedReadsInFlight > 0) {
+                sParsePackageEpochs.merge(pkgName, 1L, Long::sum);
             }
             String apk = sApkPathByPkg.remove(pkgName);
             if (apk != null) apk = cachePath(apk);
@@ -172,9 +248,21 @@ public final class AndroidPackageResolver {
                 }
             }
             if (apk != null || dp != null) {
-                AdapterLog.i(TAG, "[RESOLVE] invalidated " + pkgName + " (apk=" + apk
-                        + " parsed=" + parsed + " devicePaths=" + (dp != null) + ")");
+                logMsg = "[RESOLVE] invalidated " + pkgName + " (apk=" + apk
+                        + " parsed=" + parsed + " devicePaths=" + (dp != null) + ")";
             }
+        }
+        if (logMsg != null) {
+            AdapterLog.i(TAG, logMsg);
+        }
+    }
+
+    /** RC-65: Clear auxiliary per-package manifest caches (nativeService flags). */
+    static void invalidateAuxiliary(String pkgName) {
+        if (pkgName == null || pkgName.isEmpty()) {
+            sNativeServices.clear();
+        } else {
+            sNativeServices.remove(pkgName);
         }
     }
 
@@ -188,39 +276,101 @@ public final class AndroidPackageResolver {
      */
     public static String locateApk(String pkgName) {
         if (pkgName == null || pkgName.isEmpty()) return null;
+        return locateApk(pkgName, PackageManagerAdapter.packageReadRoute());
+    }
+
+    private static String locateApk(String pkgName, PackageManagerAdapter.PackageReadRoute route) {
+        if (pkgName == null || pkgName.isEmpty()) return null;
         if (PLATFORM_PACKAGE.equals(pkgName)) return platformApk();
+        if (route.admitted()
+                && adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkgName) == null) {
+            BmsMinimalPackageRecord record = PackageManagerAdapter.readAdmittedPackageMinimalRecord(pkgName, route);
+            if (record.status() == BmsMinimalPackageRecord.Status.ABSENT) return null;
+            if (record.status() != BmsMinimalPackageRecord.Status.PRESENT)
+                throw new SecurityException("Authenticated BMS APK location unavailable: " + record.status());
+            String apk = resolveBaseApkPath(record.identity().codePath, pkgName);
+            if (apk == null || !new File(apk).isFile())
+                throw new IllegalStateException("Installed BMS APK path unreadable");
+            return apk;
+        }
+        if (GmsPackageQueries.foreignCoreCandidate(pkgName, route)) {
+            BmsMinimalPackageRecord record = PackageManagerAdapter.readAdmittedPackageMinimalRecord(pkgName, route);
+            if (record.status() != BmsMinimalPackageRecord.Status.PRESENT) return null;
+            String apk = resolveBaseApkPath(record.identity().codePath, pkgName);
+            return apk != null && new File(apk).isFile() ? apk : null;
+        }
+        if (!route.admitted() && route.visibility()
+                && adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkgName) == null
+                && !PackageManagerAdapter.isM403Visible(pkgName, route)) {
+            return null;
+        }
         String cached = sApkPathByPkg.get(pkgName);
         if (cached != null) return cached;
+        for (int attempt = 0; attempt < 4; attempt++) {
+            final long startEpoch;
+            final long startPackageEpoch;
+            synchronized (sParsePublicationLock) {
+                cached = sApkPathByPkg.get(pkgName);
+                if (cached != null) return cached;
+                sAdmittedReadsInFlight++;
+                startEpoch = sParseEpoch;
+                startPackageEpoch = sParsePackageEpochs.getOrDefault(pkgName, 0L);
+            }
 
-        String path = adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkgName);
-        if (path == null) {
-            String json = PackageManagerAdapter.ohApplicationInfoJson(pkgName);
-            if (json != null && !json.isEmpty()) {
-                try {
-                    JSONObject j = new JSONObject(json);
-                    JSONObject ohApp = j.optJSONObject("applicationInfo");
-                    String codePath = ohApp != null ? ohApp.optString("codePath", "") : "";
-                    path = resolveBaseApkPath(codePath, pkgName);
-                } catch (Throwable t) {
-                    AdapterLog.w(TAG, "locateApk(" + pkgName + "): BMS json unreadable: " + t);
+            try {
+                String path = adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkgName);
+                if (path == null) {
+                    String json = PackageManagerAdapter.ordinaryApplicationInfoJson(pkgName, route);
+                    if (json != null && !json.isEmpty()) {
+                        try {
+                            JSONObject j = new JSONObject(json);
+                            JSONObject ohApp = j.optJSONObject("applicationInfo");
+                            String codePath = ohApp != null ? ohApp.optString("codePath", "") : "";
+                            path = resolveBaseApkPath(codePath, pkgName);
+                        } catch (Throwable t) {
+                            AdapterLog.w(TAG, "locateApk(" + pkgName + "): BMS json unreadable: " + t);
+                        }
+                    }
+                }
+                // PR-M4b: no unverified D2 discovery here. It located any package's APK for any caller under D2; a core
+                // package PR-M4 admits to a non-core caller is read on the admitted route from its verified installation.
+                if (path != null && new File(path).isFile()) {
+                    synchronized (sParsePublicationLock) {
+                        if (startEpoch == sParseEpoch
+                                && startPackageEpoch == sParsePackageEpochs.getOrDefault(pkgName, 0L)) {
+                            sApkPathByPkg.put(pkgName, path);
+                            return path;
+                        }
+                    }
+                    // Generation invalidated while resolving: retry against fresh state
+                    // rather than caching the stale path or returning a false null.
+                    continue;
+                }
+                synchronized (sParsePublicationLock) {
+                    if (startEpoch != sParseEpoch
+                            || startPackageEpoch != sParsePackageEpochs.getOrDefault(pkgName, 0L)) {
+                        continue;
+                    }
+                }
+                return null;
+            } finally {
+                synchronized (sParsePublicationLock) {
+                    if (--sAdmittedReadsInFlight == 0) {
+                        sParsePackageEpochs.clear();
+                    }
                 }
             }
-        }
-        if (path == null && adapter.core.GmsD2Feature.enabled()) {
-            PackageManagerAdapter.D2Installation installed =
-                    PackageManagerAdapter.d2DiscoverInstallation(pkgName);
-            if (installed != null) path = resolveBaseApkPath(installed.codePath(), pkgName);
-        }
-        if (path != null && new File(path).isFile()) {
-            sApkPathByPkg.put(pkgName, path);
-            return path;
         }
         return null;
     }
 
     /** True when this package is described by an APK we can parse. */
     public static boolean canResolve(String pkgName) {
-        return locateApk(pkgName) != null;
+        return canResolve(pkgName, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static boolean canResolve(String pkgName, PackageManagerAdapter.PackageReadRoute route) {
+        return locateApk(pkgName, route) != null;
     }
 
     private record PreinstalledProof(Path path, Map<String, Object> generation, PackageParser.Package parsed) {}
@@ -278,8 +428,28 @@ public final class AndroidPackageResolver {
 
     /** True when the intent explicitly targets a package we can parse. */
     public static boolean targetsResolvable(Intent intent) {
+        return targetsResolvable(intent, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static boolean canResolveForFallback(String pkgName, PackageManagerAdapter.PackageReadRoute route) {
+        try {
+            return canResolve(pkgName, route);
+        } catch (SecurityException | IllegalStateException unverified) {
+            if (route.admitted() || GmsPackageQueries.foreignCoreCandidate(pkgName, route)) return true;
+            throw unverified;
+        }
+    }
+
+    static boolean targetsResolvable(Intent intent, PackageManagerAdapter.PackageReadRoute route) {
         String pkg = targetPackage(intent);
-        return pkg != null && canResolve(pkg);
+        if (pkg == null) return false;
+        if (route.visibility() && !PackageManagerAdapter.isM403Visible(pkg, route)) return false;
+        try {
+            return canResolve(pkg, route);
+        } catch (SecurityException | IllegalStateException unverified) {
+            if (route.admitted() || GmsPackageQueries.foreignCoreCandidate(pkg, route)) return false;
+            throw unverified;
+        }
     }
 
     /**
@@ -318,8 +488,8 @@ public final class AndroidPackageResolver {
         }
         if (apkCount == 1) return onlyApk.getAbsolutePath();
         if (canonical != null) {
-            AdapterLog.i(TAG, "resolveBaseApkPath: " + apkCount + " APKs under " + codePath
-                    + " for " + packageName + "; base.apk is the base, split_*.apk are its splits (#131)");
+            AdapterLog.i(TAG, "resolveBaseApkPath: " + apkCount + " APKs for "
+                    + packageName + "; base.apk is the base, split_*.apk are its splits (#131)");
             return canonical.getAbsolutePath();
         }
         return null;
@@ -333,41 +503,406 @@ public final class AndroidPackageResolver {
     private static final PackageParser.Callback sCallback = new PackageParser.Callback() {
         @Override
         public boolean hasFeature(String feature) {
-            return PackageManagerAdapter.queryFeature(feature);
+            boolean answer = PackageManagerAdapter.queryFeature(feature);
+            D2ManifestCache.recordFeature(feature, answer);
+            return answer;
         }
     };
 
-    /** Read and verify an APK from the current BMS install generation, without resolver caches. */
+    static {
+        D2ManifestCache.featureSource = PackageManagerAdapter::queryFeature;
+    }
+
+    /**
+     * Read and verify an APK from the current BMS install generation, without the resolver's package
+     * caches; a repeat read of unchanged APK files reuses the verified parse (D2ManifestCache).
+     */
     public static PackageParser.Package d2ReadInstalledManifest(PackageManagerAdapter.D2Installation installed) {
-        return d2ReadManifest(installed.bundle(), installed.codePath(), installed.version(), true);
+        return d2ReadManifest(installed.bundle(), installed.codePath(), installed.version(), true,
+                installed.fingerprint());
     }
 
     public static PackageParser.Package d2ReadPermissionManifest(
             PackageManagerAdapter.D2PermissionPackage installed, boolean verifySigning) {
-        return d2ReadManifest(installed.bundle(), installed.path(), installed.version(), verifySigning);
+        return d2ReadManifest(installed.bundle(), installed.path(), installed.version(), verifySigning,
+                installed.fingerprint());
     }
 
     /** The legacy parser verifies splits but drops modern signature scheme metadata. */
     public static SigningDetails d2VerifiedSigningDetails(PackageParser.Package apk) {
         try {
-            var input = ParseTypeImpl.forDefaultParsing();
             int minimum = ApkSignatureVerifier
                     .getMinimumSignatureSchemeVersionForTargetSdk(apk.applicationInfo.targetSdkVersion);
             if (apk.applicationInfo.isStaticSharedLibrary()) {
                 minimum = SigningDetails.SignatureSchemeVersion.SIGNING_BLOCK_V2;
             }
-            var checked = ApkSignatureVerifier.verify(input, apk.baseCodePath, minimum);
-            if (!checked.isSuccess()) return null;
-            var details = checked.getResult();
-            return Signature.areExactMatch(details, apk.mSigningDetails.signatures) ? details : null;
+            SigningDetails details = verifiedSigningDetails(apk.baseCodePath, minimum);
+            return details != null && Signature.areExactMatch(details, apk.mSigningDetails.signatures)
+                    ? details : null;
         } catch (RuntimeException | LinkageError failure) {
             return null;
         }
     }
 
+    private static SigningDetails verifiedSigningDetails(String path, int minimum) {
+        var checked = ApkSignatureVerifier.verify(ParseTypeImpl.forDefaultParsing(), path, minimum);
+        return checked.isSuccess() ? checked.getResult() : null;
+    }
+
+    /** Opens and verifies the uncached committed code set; the caller owns the whole set until launch. */
+    public static D2ApkSet d2OpenColdstartApks(PackageManagerAdapter.D2Installation installed)
+            throws IOException {
+        String pin = GmsPackageTrust.corePin(installed.bundle());
+        if (!"com.google.android.gms".equals(installed.bundle()) || !pin.equals(installed.fingerprint())) {
+            throw new IOException("D2 cold-start signer not pinned");
+        }
+        D2ApkSet set = new D2ApkSet(new File(installed.codePath()));
+        boolean verified = false;
+        try {
+            Set<String> splits = new HashSet<>();
+            ApkLite base = null;
+            ArrayMap<String, ApkLite> splitApks = new ArrayMap<>();
+            for (var entry : set.members.entrySet()) {
+                ParcelFileDescriptor fd = entry.getValue();
+                // The FD overload parses the same file the verifier opens through procfs.
+                // Certificate collection in parseApkLite's FD overload requires a pathname.
+                var result = ApkLiteParseUtils.parseApkLite(ParseTypeImpl.forDefaultParsing(),
+                        fd.getFileDescriptor(), entry.getKey().getName(), 0);
+                if (!result.isSuccess()) throw new IOException("Unparseable D2 APK");
+                var apk = result.getResult();
+                // V9 exposes a 32-bit version. A nonzero major version cannot be proven by V9.
+                if (!installed.bundle().equals(apk.getPackageName())
+                        || apk.getLongVersionCode() != installed.version()
+                        || ("base.apk".equals(entry.getKey().getName()) != (apk.getSplitName() == null))
+                        || !splits.add(apk.getSplitName())) {
+                    throw new IOException("D2 APK set does not match the committed package");
+                }
+                int minimum = Math.max(SigningDetails.SignatureSchemeVersion.SIGNING_BLOCK_V2,
+                        ApkSignatureVerifier.getMinimumSignatureSchemeVersionForTargetSdk(apk.getTargetSdkVersion()));
+                SigningDetails details = verifiedSigningDetails("/proc/self/fd/" + fd.getFd(), minimum);
+                if (details == null || !pin.equals(uniqueSignerDigest(details.getSignatures()))) {
+                    throw new IOException("D2 APK signer not pinned");
+                }
+                if (apk.getSplitName() == null) base = apk;
+                else splitApks.put(apk.getSplitName(), apk);
+            }
+            if (!splits.contains(null)) throw new IOException("D2 APK set has no base");
+            requireColdstartSplits(set.code, base, splitApks);
+            set.requireCurrent();
+            verified = true;
+            return set;
+        } finally {
+            if (!verified) set.close();
+        }
+    }
+
+    private static void requireColdstartSplits(File code, ApkLite base, ArrayMap<String, ApkLite> splits)
+            throws IOException {
+        // Compose the cluster from the already verified descriptors. A second pathname parse could
+        // validate a different APK set from the one held by the launcher proof.
+        var cluster = ApkLiteParseUtils.composePackageLiteFromApks(ParseTypeImpl.forDefaultParsing(),
+                code, base, splits);
+        if (!cluster.isSuccess() || !hasRequiredSplitTypes(cluster.getResult(), base)) {
+            throw new IOException("D2 APK set is missing required splits");
+        }
+    }
+
+    private static String uniqueSignerDigest(Signature[] signers) {
+        if (signers == null || signers.length != 1) return null;
+        try {
+            StringBuilder hex = new StringBuilder(64);
+            for (byte value : MessageDigest.getInstance("SHA-256").digest(signers[0].toByteArray())) {
+                hex.append(Character.forDigit((value & 0xff) >>> 4, 16));
+                hex.append(Character.forDigit(value & 15, 16));
+            }
+            return hex.toString();
+        } catch (NoSuchAlgorithmException impossible) {
+            throw new AssertionError(impossible);
+        }
+    }
+
+    public static final class D2ApkSet implements AutoCloseable {
+        // OH installs service identity also used by the registered
+        // base_bundle_installer.cpp.patch when publishing Android code.
+        private static final int INSTALLS_UID = 3060;
+        private final File code;
+        private final Map<File, FileStamp> observed;
+        private final Map<File, ParcelFileDescriptor> members = new LinkedHashMap<>();
+
+        private record FileStamp(long dev, long ino, int mode, int uid, int gid, long size,
+                long changed, long changedNs, long modified, long modifiedNs) {
+            FileStamp(StructStat s) {
+                this(s.st_dev, s.st_ino, s.st_mode, s.st_uid, s.st_gid, s.st_size,
+                        s.st_ctim.tv_sec, s.st_ctim.tv_nsec, s.st_mtim.tv_sec, s.st_mtim.tv_nsec);
+            }
+        }
+
+        private D2ApkSet(File code) throws IOException {
+            this.code = code;
+            boolean complete = false;
+            try {
+                observed = snapshot();
+                for (var entry : observed.entrySet()) {
+                    if (!OsConstants.S_ISREG(entry.getValue().mode())) continue;
+                    var fd = Os.open(entry.getKey().getPath(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW
+                            | OsConstants.O_NONBLOCK | OsConstants.O_CLOEXEC, 0);
+                    try {
+                        if (!entry.getValue().equals(new FileStamp(Os.fstat(fd)))) {
+                            throw new IOException("D2 APK changed during open");
+                        }
+                        members.put(entry.getKey(), ParcelFileDescriptor.dup(fd));
+                    } finally {
+                        Os.close(fd);
+                    }
+                }
+                complete = true;
+            } catch (ErrnoException denied) {
+                throw new IOException("D2 APK descriptors unverified", denied);
+            } finally {
+                if (!complete) close();
+            }
+        }
+
+        private Map<File, FileStamp> snapshot() throws IOException, ErrnoException {
+            if (!code.isAbsolute() || !code.equals(code.getCanonicalFile())) {
+                throw new IOException("Noncanonical D2 code path");
+            }
+            File dir = code.isDirectory() ? code : code.getParentFile();
+            if (dir == null || (!code.equals(dir) && !"base.apk".equals(code.getName()))) {
+                throw new IOException("D2 code path does not identify a complete APK set");
+            }
+            Map<File, FileStamp> facts = new LinkedHashMap<>();
+            for (File parent = dir; parent != null; parent = parent.getParentFile()) {
+                StructStat stat = Os.lstat(parent.getPath());
+                if (!OsConstants.S_ISDIR(stat.st_mode) || !installerControlled(stat)) {
+                    throw new IOException("Untrusted D2 APK directory");
+                }
+                facts.put(parent, new FileStamp(stat));
+            }
+            File[] files = dir.listFiles((parent, name) -> name.endsWith(".apk"));
+            if (files == null || files.length == 0 || files.length > 128) {
+                throw new IOException("Incomplete D2 APK set");
+            }
+            for (File file : files) {
+                StructStat stat = Os.lstat(file.getPath());
+                if (!OsConstants.S_ISREG(stat.st_mode) || !installerControlled(stat) || stat.st_size <= 0) {
+                    throw new IOException("Untrusted D2 APK file");
+                }
+                facts.put(file, new FileStamp(stat));
+            }
+            return facts;
+        }
+
+        private static boolean installerControlled(StructStat stat) {
+            return (stat.st_uid == 0 || stat.st_uid == INSTALLS_UID) && (stat.st_mode & 0002) == 0
+                    && ((stat.st_mode & 0020) == 0 || stat.st_gid == INSTALLS_UID || stat.st_gid == 0);
+        }
+
+        public void requireCurrent() throws IOException {
+            try {
+                if (members.isEmpty() || !observed.equals(snapshot())) {
+                    throw new IOException("D2 APK set changed");
+                }
+                for (var entry : members.entrySet()) {
+                    if (!observed.get(entry.getKey()).equals(
+                            new FileStamp(Os.fstat(entry.getValue().getFileDescriptor())))) {
+                        throw new IOException("D2 APK descriptor changed");
+                    }
+                }
+            } catch (ErrnoException denied) {
+                throw new IOException("D2 APK generation unverified", denied);
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            IOException failure = null;
+            for (ParcelFileDescriptor fd : members.values()) {
+                try {
+                    fd.close();
+                } catch (IOException closeFailed) {
+                    if (failure == null) failure = closeFailed;
+                    else failure.addSuppressed(closeFailed);
+                }
+            }
+            members.clear();
+            if (failure != null) throw failure;
+        }
+    }
+
+    /**
+     * bmsFingerprint: BMS's recorded signer for this installation. An installation without one (older
+     * Android installs) is authenticated from the APK's own signature, so its parse is never reused:
+     * each read parses and verifies the APK as it is now (Copilot ruling 12-09, PR-M3-c).
+     */
     private static PackageParser.Package d2ReadManifest(String bundle, String path, long version,
-            boolean verifySigning) {
-        return readManifest(bundle, path, version, verifySigning, false);
+            boolean verifySigning, String bmsFingerprint) {
+        if (path == null) return null;
+        if (bmsFingerprint == null || bmsFingerprint.replace(":", "").isEmpty()) {
+            return readManifest(bundle, path, version, verifySigning, false);
+        }
+        File code = new File(path);
+        List<ApkMemberStamp> before = d2ManifestStamp(code);
+        java.time.Instant stampedAt = D2ManifestCache.clock.get();
+        D2ManifestCache.Key key = before == null ? null
+                : new D2ManifestCache.Key(bundle, path, version, verifySigning, before);
+        // A racy stamp is never served either (Codex A1): after a clock step back a stamp can lie in the future, and an
+        // entry written under it may hide a change that landed in the same coarse tick.
+        boolean racyNow = key != null && D2ManifestCache.racy(before, stampedAt);
+        if (racyNow) D2ManifestCache.remove(key);   // and never kept for after the clock recovers (Codex R2 A1)
+        PackageParser.Package cached = key == null || racyNow ? null : D2ManifestCache.get(key);
+        if (cached != null) return cached;
+        D2ManifestCache.Recording features = D2ManifestCache.beginRecording();
+        PackageParser.Package parsed;
+        try {
+            parsed = readManifest(bundle, path, version, verifySigning, false);
+        } finally {
+            D2ManifestCache.endRecording();
+        }
+        // Kept only if no input moved while it ran: a concurrent reader that stamped the inputs before
+        // the change holds this same key, so a parse of the changed APK must not be stored under it.
+        // Not kept either: a parse that saw one feature answered both ways (it changed mid-parse), and
+        // an overlay, whose eligibility AOSP reads from a system property outside the stamp; nor a racy stamp
+        // (an input changed within the last RACY_WINDOW, see D2ManifestCache.racy).
+        if (parsed != null && key != null && !features.conflicted && parsed.mOverlayTarget == null
+                && before.equals(d2ManifestStamp(code))
+                && !D2ManifestCache.racy(before, stampedAt) && !D2ManifestCache.racy(before, D2ManifestCache.clock.get())) {
+            D2ManifestCache.put(key, parsed, features.answers);
+        }
+        return parsed;
+    }
+
+    /**
+     * Verified D2 manifests: D2 peer authentication, requested-permission and service endpoint checks
+     * read one per bind. An entry is reused only while (a) the APK directory and every APK it holds keep
+     * the same file key, size, mtime, birth time and ctime, so an added, removed, replaced or rewritten
+     * APK (even with the same size and mtime) is parsed again, and (b) every device feature the parse
+     * asked about (uses-permission requiredFeature/requiredNotFeature) still has the same answer.
+     * Overlays are never kept, and neither is a racy stamp (an input changed within RACY_WINDOW_NANOS of the
+     * write). Entries are shared and must be treated as read-only: every current D2
+     * caller only reads them. Residual window, as for the uncached read: an APK changed after the stamp
+     * is taken but before the entry is used is seen at its stamped state.
+     */
+    private static final class D2ManifestCache {
+        record Key(String bundle, String path, long version, boolean verifySigning,
+                List<ApkMemberStamp> stamp) {}
+        /**
+         * Racy-timestamp rule (git's): kernels before multigrain timestamps (Linux 6.13) move mtime/ctime only on a
+         * clock tick (1-10 ms), so an APK added and removed within the tick of the last change leaves every stamp
+         * as it was. An entry is therefore never written while any stamped mtime or ctime is less than this before
+         * the clock (UR1-M3C-RACY), checked both when the stamp is taken and when the entry would be written: a parse
+         * that outlasts the window must not launder a stamp that was racy when it was taken (GLM pre-review B1).
+         */
+        static final long RACY_WINDOW_NANOS = 100_000_000L;
+        /** A stamped time before this is absurd (no APK is that old), so it is racy too (Codex R2 A2). */
+        static final java.time.Instant RACY_FLOOR = java.time.Instant.parse("1980-01-01T00:00:00Z");
+        /** The clock an entry is written against; injectable for tests. */
+        static volatile java.util.function.Supplier<java.time.Instant> clock = java.time.Instant::now;
+        /** Applied to every timestamp of a D2 manifest stamp: identity in production, a simulated tick in tests. */
+        static volatile java.util.function.UnaryOperator<FileTime> stampTime = time -> time;
+
+        static boolean racy(List<ApkMemberStamp> stamp, java.time.Instant now) {
+            for (ApkMemberStamp member : stamp) {
+                for (FileTime time : new FileTime[] {member.modified(), member.ctime()}) {
+                    // Never throws (GLM B2, Codex A2): an absurd timestamp (Instant.MAX) is racy, so the parse that was
+                    // read is still returned, just not kept.
+                    try {
+                        if (time == null || time.toInstant().isBefore(RACY_FLOOR)
+                                || time.toInstant().plusNanos(RACY_WINDOW_NANOS).isAfter(now)) {
+                            return true;   // too recent, or in the future
+                        }
+                    } catch (java.time.DateTimeException | ArithmeticException absurd) {
+                        return true;
+                    }
+                }
+            }
+            return false;
+        }
+        private record Cached(PackageParser.Package parsed, Map<String, Boolean> features) {}
+        private static final int MAX = 64;
+        private static final Map<Key, Cached> ENTRIES =
+                new java.util.LinkedHashMap<>(16, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<Key, Cached> eldest) {
+                        return size() > MAX;
+                    }
+                };
+        static final class Recording {
+            final Map<String, Boolean> answers = new java.util.TreeMap<>();
+            boolean conflicted;
+        }
+        private static final ThreadLocal<Recording> RECORDING = new ThreadLocal<>();
+        /** The live feature answer; until the resolver sets it, an entry that asked about a feature is not reused. */
+        static volatile java.util.function.Predicate<String> featureSource;
+
+        static Recording beginRecording() {
+            Recording recording = new Recording();
+            RECORDING.set(recording);
+            return recording;
+        }
+
+        static void endRecording() {
+            RECORDING.remove();
+        }
+
+        /** Called by the parser callback with each answer it gives during a recorded parse. */
+        static void recordFeature(String feature, boolean answer) {
+            Recording recording = RECORDING.get();
+            if (recording == null) return;
+            Boolean previous = recording.answers.putIfAbsent(feature, answer);
+            if (previous != null && previous != answer) recording.conflicted = true;
+        }
+
+        static PackageParser.Package get(Key key) {
+            Cached entry;
+            synchronized (D2ManifestCache.class) {
+                entry = ENTRIES.get(key);
+            }
+            if (entry == null) return null;
+            java.util.function.Predicate<String> source = featureSource;
+            for (Map.Entry<String, Boolean> asked : entry.features().entrySet()) {
+                if (source == null || source.test(asked.getKey()) != asked.getValue()) return null;
+            }
+            return entry.parsed();
+        }
+
+        static synchronized void put(Key key, PackageParser.Package parsed, Map<String, Boolean> features) {
+            ENTRIES.put(key, new Cached(parsed, Map.copyOf(features)));
+        }
+
+        static synchronized void remove(Key key) {
+            ENTRIES.remove(key);
+        }
+    }
+
+    /**
+     * What a D2 read parses: the APK directory entry, then every *.apk in it (a directory path, or an APK
+     * file path with its siblings). Null (read uncached) if unreadable, if the path is not absolute and
+     * normal, if there is no APK, or if a file path is not itself one of the stamped APKs.
+     */
+    private static List<ApkMemberStamp> d2ManifestStamp(File code) {
+        try {
+            if (!code.isAbsolute() || !code.toPath().normalize().equals(code.toPath())) return null;
+            File dir = code.isDirectory() ? code : code.getParentFile();
+            List<ApkMemberStamp> members = apkClusterStamp(new File(dir, "base.apk"));
+            if (members.isEmpty()) return null;
+            if (dir != code && members.stream().noneMatch(member -> member.name().equals(code.getName()))) {
+                return null;
+            }
+            Path dirPath = dir.toPath();
+            BasicFileAttributes attrs = Files.readAttributes(dirPath, BasicFileAttributes.class);
+            List<ApkMemberStamp> stamp = new ArrayList<>(members.size() + 1);
+            java.util.function.UnaryOperator<FileTime> tick = D2ManifestCache.stampTime;
+            stamp.add(new ApkMemberStamp(".", attrs.fileKey(), attrs.size(), tick.apply(attrs.lastModifiedTime()),
+                    tick.apply(attrs.creationTime()), tick.apply(readCtime(dirPath))));
+            for (ApkMemberStamp member : members) {
+                stamp.add(new ApkMemberStamp(member.name(), member.key(), member.size(), tick.apply(member.modified()),
+                        tick.apply(member.created()), tick.apply(member.ctime())));
+            }
+            return stamp;
+        } catch (IOException | RuntimeException unreadable) {
+            return null;
+        }
     }
 
     private static PackageParser.Package readManifest(String bundle, String path, long version,
@@ -389,7 +924,15 @@ public final class AndroidPackageResolver {
     }
 
     private record ApkMemberStamp(String name, Object key, long size, FileTime modified,
-            FileTime created) {}
+            FileTime created, FileTime ctime) {}
+
+    private static FileTime readCtime(Path path) throws IOException {
+        Object value = Files.getAttribute(path, "unix:ctime");
+        if (!(value instanceof FileTime)) {
+            throw new IOException("POSIX ctime unavailable: " + path);
+        }
+        return (FileTime) value;
+    }
 
     private static List<ApkMemberStamp> apkClusterStamp(File base) throws IOException {
         File[] files = base.getParentFile().listFiles((dir, name) -> name.endsWith(".apk"));
@@ -397,12 +940,13 @@ public final class AndroidPackageResolver {
         Arrays.sort(files);
         List<ApkMemberStamp> stamps = new ArrayList<>(files.length);
         for (File file : files) {
-            BasicFileAttributes attrs = Files.readAttributes(file.toPath(), BasicFileAttributes.class);
-            if (!attrs.isRegularFile() || !Files.isReadable(file.toPath())) {
+            Path path = file.toPath();
+            BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+            if (!attrs.isRegularFile() || !Files.isReadable(path)) {
                 throw new IOException("Unreadable APK: " + file);
             }
             stamps.add(new ApkMemberStamp(file.getName(), attrs.fileKey(), attrs.size(),
-                    attrs.lastModifiedTime(), attrs.creationTime()));
+                    attrs.lastModifiedTime(), attrs.creationTime(), readCtime(path)));
         }
         return stamps;
     }
@@ -635,9 +1179,13 @@ public final class AndroidPackageResolver {
      * Android APKs on OH today, so only /system/ is marked.
      */
     static void markSystemPartition(ApplicationInfo ai, String apk) {
-        if (ai != null && apk != null && apk.startsWith("/system/")) {
+        if (ai != null && isSystemPartition(apk)) {
             ai.flags |= ApplicationInfo.FLAG_SYSTEM;
         }
+    }
+
+    static boolean isSystemPartition(String apk) {
+        return apk != null && apk.startsWith("/system/");
     }
 
     /**
@@ -646,10 +1194,13 @@ public final class AndroidPackageResolver {
      * components are not offered to component / intent queries.
      */
     private static PackageParser.Package getParsedPackage(String pkgName) {
-        if (adapter.core.GmsM403Flags.visibility()
-                && adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkgName) != null)
+        return getParsedPackage(pkgName, PackageManagerAdapter.packageReadRoute());
+    }
+
+    private static PackageParser.Package getParsedPackage(String pkgName, PackageManagerAdapter.PackageReadRoute route) {
+        if (route.visibility() && adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkgName) != null)
             return preinstalledPackage(pkgName);
-        String apk = locateApk(pkgName);
+        String apk = locateApk(pkgName, route);
         return apk != null && !FRAMEWORK_RES.equals(apk) ? parseApk(apk) : null;
     }
 
@@ -801,178 +1352,153 @@ public final class AndroidPackageResolver {
         return true;
     }
 
-    /** Invalidate auxiliary RC-50/RC-65 caches alongside {@link #invalidate(String)}. */
-    static void invalidateAuxiliary(String pkgName) {
-        if (pkgName == null || pkgName.isEmpty()) {
-            sUidToPkgCache.clear();
-            sNativeServices.clear();
-            return;
-        }
-        sNativeServices.remove(pkgName);
-        sUidToPkgCache.values().removeIf(pkgName::equals);
-    }
-
-    /**
-     * RC-50: Fast zero-IPC discovery of every installed Android package on device.
-     * Checks /data/app/el1/bundle/public/<pkg>/android directly with local stat()
-     * so we NEVER burn 100+ OH BMS IPCs probing OH-native system bundles.
-     */
-    public static List<String> listInstalledPackageNames() {
-        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
-        try {
-            String self = android.app.ActivityThread.currentPackageName();
-            if (self != null && !self.isEmpty() && canResolve(self)) {
-                names.add(self);
-            }
-        } catch (Throwable ignored) {}
-        if (canResolve(PLATFORM_PACKAGE)) {
-            names.add(PLATFORM_PACKAGE);
-        }
-        if (canResolve(adapter.webview.PreinstalledApkInfoBuilder.PROVIDER_PACKAGE)) {
-            names.add(adapter.webview.PreinstalledApkInfoBuilder.PROVIDER_PACKAGE);
-        }
-        try {
-            java.io.File pubDir = new java.io.File("/data/app/el1/bundle/public");
-            java.io.File[] dirs = pubDir.listFiles();
-            if (dirs != null) {
-                for (java.io.File d : dirs) {
-                    if (!d.isDirectory()) continue;
-                    String pkg = d.getName();
-                    if (names.contains(pkg)) continue;
-                    String cached = sApkPathByPkg.get(pkg);
-                    if (cached != null) {
-                        names.add(pkg);
-                        continue;
-                    }
-                    java.io.File androidDir = new java.io.File(d, "android");
-                    if (!androidDir.isDirectory()) continue;
-                    String apk = resolveBaseApkPath(androidDir.getAbsolutePath(), pkg);
-                    if (apk != null && new java.io.File(apk).isFile()) {
-                        sApkPathByPkg.put(pkg, apk);
-                        names.add(pkg);
-                    }
-                }
-            }
-        } catch (Throwable t) {
-            AdapterLog.w(TAG, "listInstalledPackageNames scan note: " + t);
-        }
-        for (String keyPkg : new String[] { "com.google.android.gms", "com.android.vending" }) {
-            if (!names.contains(keyPkg) && canResolve(keyPkg)) {
-                names.add(keyPkg);
-            }
-        }
-        return new ArrayList<>(names);
-    }
-
-    private static volatile java.util.Set<String> sCachedSelfQueriesPkgs;
-    private static volatile String sCachedSelfQueriesOwner;
-
-    private static java.util.Set<String> readQueriesPackages(String selfPkg) {
-        if (selfPkg == null || selfPkg.isEmpty()) return java.util.Collections.emptySet();
-        if (selfPkg.equals(sCachedSelfQueriesOwner) && sCachedSelfQueriesPkgs != null) {
-            return sCachedSelfQueriesPkgs;
-        }
-        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<>();
-        String apkPath = locateApk(selfPkg);
-        if (apkPath != null && !FRAMEWORK_RES.equals(apkPath)) {
-            try {
-                final android.content.res.ApkAssets assets = android.content.res.ApkAssets.loadFromPath(apkPath);
-                try (android.content.res.XmlResourceParser p = assets.openXml("AndroidManifest.xml")) {
-                    boolean inQueries = false;
-                    for (int t = p.next(); t != org.xmlpull.v1.XmlPullParser.END_DOCUMENT; t = p.next()) {
-                        if (t == org.xmlpull.v1.XmlPullParser.START_TAG) {
-                            if (p.getDepth() == 2 && "queries".equals(p.getName())) {
-                                inQueries = true;
-                            } else if (inQueries && p.getDepth() == 3 && "package".equals(p.getName())) {
-                                String qPkg = p.getAttributeValue(
-                                        "http://schemas.android.com/apk/res/android", "name");
-                                if (qPkg != null && !qPkg.isEmpty()) out.add(qPkg);
-                            }
-                        } else if (t == org.xmlpull.v1.XmlPullParser.END_TAG
-                                && p.getDepth() == 2 && "queries".equals(p.getName())) {
-                            inQueries = false;
-                        }
-                    }
-                } finally {
-                    assets.close();
-                }
-            } catch (Throwable ignored) {}
-        }
-        java.util.Set<String> unmod = java.util.Collections.unmodifiableSet(out);
-        sCachedSelfQueriesPkgs = unmod;
-        sCachedSelfQueriesOwner = selfPkg;
-        return unmod;
-    }
-
-    /**
-     * RC-50 (AOSP API 30+ package visibility + startup perf):
-     * Return installed packages visible to the calling process without forcing
-     * synchronous PackageParser parses of unrelated giant third-party APKs.
-     */
-    public static List<String> visibleInstalledPackageNames() {
-        String self = null;
-        try {
-            self = android.app.ActivityThread.currentPackageName();
-        } catch (Throwable ignored) {}
-        if (self == null || self.isEmpty()
-                || PLATFORM_PACKAGE.equals(self)
-                || "com.google.android.gms".equals(self)
-                || "com.android.vending".equals(self)
-                || "com.google.android.gsf".equals(self)) {
-            return listInstalledPackageNames();
-        }
-        PackageParser.Package selfParsed = getParsedPackage(self);
-        boolean seeAll = false;
-        if (selfParsed != null) {
-            if (selfParsed.applicationInfo != null
-                    && (selfParsed.applicationInfo.targetSdkVersion < 30
-                        || (selfParsed.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0)) {
-                seeAll = true;
-            } else if (selfParsed.requestedPermissions != null
-                    && selfParsed.requestedPermissions.contains("android.permission.QUERY_ALL_PACKAGES")) {
-                seeAll = true;
-            }
-        }
-        if (seeAll) {
-            return listInstalledPackageNames();
-        }
-        java.util.LinkedHashSet<String> visible = new java.util.LinkedHashSet<>();
-        if (canResolve(self)) visible.add(self);
-        for (String core : new String[] {
-                PLATFORM_PACKAGE,
-                adapter.webview.PreinstalledApkInfoBuilder.PROVIDER_PACKAGE,
-                "com.google.android.gms",
-                "com.android.vending",
-                "com.google.android.gsf" }) {
-            if (canResolve(core)) visible.add(core);
-        }
-        for (String qPkg : readQueriesPackages(self)) {
-            if (!visible.contains(qPkg) && canResolve(qPkg)) {
-                visible.add(qPkg);
-            }
-        }
-        return new ArrayList<>(visible);
-    }
-
     /**
      * Parsed packages for implicit lookups (intent filters, content authorities): framework-res is left out.  Its
      * components run in system_server, never in an app process.  Since B2 framework-res never reaches the legacy
      * parse at all (getParsedPackage; PlatformPackage answers "android"), so the filter is defensive only.
      */
-    private static List<PackageParser.Package> implicitCandidates() {
+    private static ForeignCandidate parseAdmittedForeignCandidate(
+            BmsMinimalPackageRecord before, PackageManagerAdapter.PackageReadRoute route) {
+        if (before == null || before.status() != BmsMinimalPackageRecord.Status.PRESENT) return null;
+        BmsInstallationIdentity identity = before.identity();
+        String canonicalCode = cachePath(identity.codePath);
+        if (canonicalCode == null) return null;
+        try {
+            List<ApkMemberStamp> beforeCluster = admittedApkStamp(canonicalCode);
+            File codeFile = new File(identity.codePath);
+            File baseFile = codeFile.isDirectory() ? new File(codeFile, "base.apk") : codeFile;
+            if (beforeCluster.stream().noneMatch(member -> member.name().startsWith("split_"))
+                    && "base.apk".equals(baseFile.getName())) {
+                var lite = android.content.pm.parsing.ApkLiteParseUtils.parseApkLite(
+                        ParseTypeImpl.forParsingWithoutPlatformCompat(), baseFile, 0);
+                if (lite.isError() || lite.getResult() == null || lite.getResult().isSplitRequired()) {
+                    return null;
+                }
+            }
+            PackageParser.Package parsed = readManifest(identity.packageName, identity.codePath,
+                    before.versionCode(), true, false);
+            if (parsed == null || parsed.mSigningDetails.signatures == null
+                    || parsed.mSigningDetails.signatures.length != 1) {
+                return null;
+            }
+            if (!beforeCluster.equals(admittedApkStamp(canonicalCode))) return null;
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(parsed.mSigningDetails.signatures[0].toByteArray());
+            StringBuilder signerHex = new StringBuilder();
+            for (byte b : digest) signerHex.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
+            if (!signerHex.toString().equals(identity.signerFingerprint)) return null;
+            before.requireSame(GmsPackageQueries.admittedForeignRecord(identity.packageName, route));
+            return new ForeignCandidate(parsed, before, beforeCluster);
+        } catch (Exception unverified) {
+            return null;
+        }
+    }
+
+    private static boolean foreignSplitSnapshotCurrent(ForeignCandidate fc) {
+        if (fc == null || fc.record() == null || fc.record().status() != BmsMinimalPackageRecord.Status.PRESENT) {
+            return false;
+        }
+        String canonicalCode = cachePath(fc.record().identity().codePath);
+        if (canonicalCode == null) return false;
+        try {
+            return fc.clusterStamp().equals(admittedApkStamp(canonicalCode));
+        } catch (Exception unverified) {
+            return false;
+        }
+    }
+
+    private static List<PackageParser.Package> implicitCandidates(PackageManagerAdapter.PackageReadRoute route) {
         List<PackageParser.Package> out = new ArrayList<>();
-        String webviewPath = adapter.core.GmsM403Flags.visibility()
+        if (PackageManagerAdapter.isCrossUserQuery(route)) return out;
+        Set<String> seenPackages = new HashSet<>();
+        String webviewPath = route.visibility()
                 ? adapter.webview.PreinstalledApkInfoBuilder.WEBVIEW_APK_PATH : null;
         Set<String> paths = new HashSet<>(sKnownClusters);
         paths.addAll(sParsed.keySet());
         for (String path : paths) {
             if (FRAMEWORK_RES.equals(path) || path.equals(webviewPath)) continue;
             PackageParser.Package current = parseApk(path, true);
-            if (current != null) out.add(current);
+            if (current == null) continue;
+            if (GmsPackageQueries.foreignCoreCandidate(current.packageName, route)) continue;
+            if (route.visibility()) {
+                try {
+                    if (!PackageManagerAdapter.isM403Visible(current.packageName, route)) continue;
+                } catch (SecurityException | IllegalStateException unavailable) {
+                    continue;
+                }
+            }
+            out.add(current);
+            if (current.packageName != null) seenPackages.add(current.packageName);
         }
         if (webviewPath != null && sVerifiedPreinstalled != null) {
-            PackageParser.Package webview = preinstalledPackage(adapter.webview.PreinstalledApkInfoBuilder.PROVIDER_PACKAGE);
-            if (webview != null) out.add(webview);
+            boolean webviewVisible = true;
+            if (route.visibility()) {
+                try {
+                    webviewVisible = PackageManagerAdapter.isM403Visible(
+                            adapter.webview.PreinstalledApkInfoBuilder.PROVIDER_PACKAGE, route);
+                } catch (SecurityException | IllegalStateException unavailable) {
+                    webviewVisible = false;
+                }
+            }
+            if (webviewVisible) {
+                PackageParser.Package webview = preinstalledPackage(adapter.webview.PreinstalledApkInfoBuilder.PROVIDER_PACKAGE);
+                if (webview != null) out.add(webview);
+                if (webview != null) seenPackages.add(webview.packageName);
+            }
+        }
+        if (route.d2() && route.visibility()) {
+            String selfPkg = PackageManagerAdapter.currentSelfPackageName();
+            if (selfPkg != null && !selfPkg.isEmpty() && !seenPackages.contains(selfPkg)) {
+                try {
+                    if (PackageManagerAdapter.isM403Visible(selfPkg, route)) {
+                        PackageParser.Package selfParsed = getParsedPackage(selfPkg, route);
+                        if (selfParsed != null && selfPkg.equals(selfParsed.packageName) && seenPackages.add(selfPkg)) {
+                            out.add(selfParsed);
+                        }
+                    }
+                } catch (SecurityException | IllegalStateException unavailable) {
+                    AdapterLog.w(TAG, "implicitCandidates: self lookup unavailable for " + selfPkg + ": " + unavailable);
+                }
+            }
+        }
+        if (!sWarmPackagesBeforeFlip.isEmpty()) {
+            for (String warmPkg : new ArrayList<>(sWarmPackagesBeforeFlip)) {
+                if (warmPkg == null || warmPkg.isEmpty() || seenPackages.contains(warmPkg)) continue;
+                if (GmsPackageQueries.foreignCoreCandidate(warmPkg, route)) continue;
+                try {
+                    if (route.visibility() && !PackageManagerAdapter.isM403Visible(warmPkg, route)) continue;
+                    PackageParser.Package warmParsed = getParsedPackage(warmPkg, route);
+                    if (warmParsed != null && warmPkg.equals(warmParsed.packageName) && seenPackages.add(warmPkg)) {
+                        sWarmPackagesBeforeFlip.remove(warmPkg);
+                        out.add(warmParsed);
+                    }
+                } catch (SecurityException | IllegalStateException unavailable) {
+                    AdapterLog.w(TAG, "implicitCandidates: warm peer unavailable for " + warmPkg + ": " + unavailable);
+                }
+            }
+        }
+        if (route.m403() && route.d2() && route.visibility()) {
+            Map<PackageParser.Package, ForeignCandidate> scope = sForeignBeforeScope.get();
+            for (BmsMinimalPackageRecord rec : GmsPackageQueries.admittedForeignCoreRecords(route)) {
+                String coreName = rec.identity().packageName;
+                if (seenPackages.contains(coreName)) continue;
+                ForeignCandidate fc = parseAdmittedForeignCandidate(rec, route);
+                if (fc != null && coreName.equals(fc.pkg().packageName) && seenPackages.add(coreName)) {
+                    if (scope != null) scope.put(fc.pkg(), fc);
+                    out.add(fc.pkg());
+                }
+            }
+            for (String visiblePkg : GmsPackageQueries.visibleCoreCataloguePackages(route)) {
+                if (seenPackages.contains(visiblePkg)) continue;
+                try {
+                    PackageParser.Package visParsed = getParsedPackage(visiblePkg, route);
+                    if (visParsed != null && visiblePkg.equals(visParsed.packageName) && seenPackages.add(visiblePkg)) {
+                        out.add(visParsed);
+                    }
+                } catch (SecurityException | IllegalStateException unavailable) {
+                    AdapterLog.w(TAG, "implicitCandidates: catalogue package unavailable: " + visiblePkg);
+                }
+            }
         }
         return out;
     }
@@ -1045,8 +1571,26 @@ public final class AndroidPackageResolver {
      * gives getPackageInfo(GET_SIGNING_CERTIFICATES).
      */
     public static SigningLogic.Signing signing(String pkgName) {
+        return signing(pkgName, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static SigningLogic.Signing signing(String pkgName, PackageManagerAdapter.PackageReadRoute route) {
         if (PLATFORM_PACKAGE.equals(pkgName)) return PlatformPackage.signing();
-        PackageParser.Package pkg = getParsedPackage(pkgName);
+        if (pkgName != null && !pkgName.isEmpty() && route.admitted()
+                && adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkgName) == null) {
+            try {
+                BmsMinimalPackageRecord record = PackageManagerAdapter.readAdmittedPackageMinimalRecord(pkgName, route);
+                PackageInfo info = getAdmittedPackageInfo(pkgName, PackageManager.GET_SIGNING_CERTIFICATES, record, route);
+                if (info == null || info.signingInfo == null) return null;
+                return new SigningLogic.Signing(certBytes(info.signingInfo.getApkContentsSigners()),
+                        info.signingInfo.hasPastSigningCertificates()
+                                ? certBytes(info.signingInfo.getSigningCertificateHistory()) : null,
+                        () -> record.equals(PackageManagerAdapter.readAdmittedPackageMinimalRecord(pkgName, route)));
+            } catch (SecurityException | IllegalStateException unavailable) {
+                return null;
+            }
+        }
+        PackageParser.Package pkg = getParsedPackage(pkgName, route);
         if (pkg == null) return null;
         ensureCertificates(pkg, pkgName);
         PackageParser.SigningDetails d;
@@ -1135,41 +1679,24 @@ public final class AndroidPackageResolver {
      * must treat that as "unknown", not as "no such package".
      */
     public static String packageNameForUid(int uid) {
+        return packageNameForUid(uid, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static String packageNameForUid(int uid, PackageManagerAdapter.PackageReadRoute route) {
         if (uid < 0) return null;
         for (java.util.Map.Entry<String, DevicePaths> e : sDevicePaths.entrySet()) {
             if (e.getValue() != null && e.getValue().uid == uid) {
-                String k = e.getKey();
-                if (uid < 20000000 || new File("/data/app/el1/bundle/public/" + k).isDirectory()) {
-                    return k;
-                }
+                if (route.visibility() && !PackageManagerAdapter.isM403Visible(e.getKey(), route)) continue;
+                return e.getKey();
             }
         }
-        String cached = sUidToPkgCache.get(uid);
-        if (cached != null) {
-            if (uid < 20000000 || new File("/data/app/el1/bundle/public/" + cached).isDirectory()) {
-                return cached;
+        if (route.d2()) {
+            String webviewPkg = adapter.webview.PreinstalledApkInfoBuilder.PROVIDER_PACKAGE;
+            if (uid == adapter.webview.PreinstalledApkInfoBuilder.uidFor(webviewPkg)
+                    && verifiedPreinstalledApk(webviewPkg)
+                    && (!route.visibility() || PackageManagerAdapter.isM403Visible(webviewPkg, route))) {
+                return webviewPkg;
             }
-            sUidToPkgCache.remove(uid, cached);
-        }
-        if (uid >= 20000000) {
-            try {
-                File pubDir = new File("/data/app/el1/bundle/public");
-                File[] dirs = pubDir.listFiles();
-                if (dirs != null) {
-                    for (File d : dirs) {
-                        if (!d.isDirectory()) continue;
-                        String name = d.getName();
-                        try {
-                            android.system.StructStat st = android.system.Os.stat(
-                                    "/data/app/el2/100/base/" + name);
-                            if (st != null && st.st_uid >= 20000000) {
-                                sUidToPkgCache.put(st.st_uid, name);
-                                if (st.st_uid == uid) return name;
-                            }
-                        } catch (Throwable ignored) {}
-                    }
-                }
-            } catch (Throwable ignored) {}
         }
         return null;
     }
@@ -1232,17 +1759,53 @@ public final class AndroidPackageResolver {
     }
 
     private static DevicePaths devicePathsFor(String pkgName, String apkPath,
-            PackageParser.Package pkg) {
+            PackageParser.Package pkg, PackageManagerAdapter.PackageReadRoute route) {
+        if (route.admitted()
+                && adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkgName) == null)
+            return readDevicePaths(pkgName, apkPath, pkg, null, route);
+        if (GmsPackageQueries.foreignCoreCandidate(pkgName, route)) {
+            BmsMinimalPackageRecord record = PackageManagerAdapter.readAdmittedPackageMinimalRecord(pkgName, route);
+            if (record.status() != BmsMinimalPackageRecord.Status.PRESENT) {
+                throw new SecurityException("Admitted foreign core package unavailable");
+            }
+            return readDevicePaths(pkgName, apkPath, pkg, record.identity(), route);
+        }
         final String key = cachePath(apkPath);
-        final long epoch, pathEpoch;
+        final long epoch, pathEpoch, packageEpoch;
         final List<ApkMemberStamp> cluster;
         synchronized (sParsePublicationLock) {
             DevicePaths cached = sDevicePaths.get(pkgName);
             if (cached != null) return cached;
+            sAdmittedReadsInFlight++;
             epoch = sParseEpoch;
             pathEpoch = sParsePathEpochs.getOrDefault(key, 0L);
+            packageEpoch = sParsePackageEpochs.getOrDefault(pkgName, 0L);
             cluster = sApkClusters.get(key);
         }
+        try {
+            DevicePaths fresh = readDevicePaths(pkgName, apkPath, pkg, null, route);
+            synchronized (sParsePublicationLock) {
+                String currentApk = sApkPathByPkg.get(pkgName);
+                if (epoch != sParseEpoch || pathEpoch != sParsePathEpochs.getOrDefault(key, 0L)
+                        || packageEpoch != sParsePackageEpochs.getOrDefault(pkgName, 0L)
+                        || currentApk == null || !key.equals(cachePath(currentApk))
+                        || cluster != sApkClusters.get(key) || pkg != sParsed.get(key)) {
+                    throw new IsolatedSplitsFailure("APK changed while reading device paths");
+                }
+                sDevicePaths.put(pkgName, fresh);
+            }
+            return fresh;
+        } finally {
+            synchronized (sParsePublicationLock) {
+                if (--sAdmittedReadsInFlight == 0) {
+                    sParsePackageEpochs.clear();
+                }
+            }
+        }
+    }
+
+    private static DevicePaths readDevicePaths(String pkgName, String apkPath, PackageParser.Package pkg,
+            BmsInstallationIdentity admitted, PackageManagerAdapter.PackageReadRoute route) {
         DevicePaths d = new DevicePaths();
 
         String bmsDataDir = "";
@@ -1258,7 +1821,9 @@ public final class AndroidPackageResolver {
         if (preinstalled) {
             d.uid = adapter.webview.PreinstalledApkInfoBuilder.uidFor(pkgName);
         }
-        String json = preinstalled ? null : PackageManagerAdapter.ohApplicationInfoJson(pkgName);
+        if (admitted != null) d.uid = admitted.uid;
+        String json = preinstalled || (admitted != null && admitted.uid != android.os.Process.myUid())
+                ? null : PackageManagerAdapter.ohApplicationInfoJson(pkgName, route);
         if (json != null && !json.isEmpty()) {
             try {
                 JSONObject j = new JSONObject(json);
@@ -1272,24 +1837,7 @@ public final class AndroidPackageResolver {
                 AdapterLog.w(TAG, "devicePathsFor(" + pkgName + "): BMS json unreadable: " + t);
             }
         }
-        if (!preinstalled && d.uid < 0 && adapter.core.GmsD2Feature.enabled()) {
-            PackageManagerAdapter.D2Installation installed =
-                    PackageManagerAdapter.d2DiscoverInstallation(pkgName);
-            if (installed != null && apkPath.equals(resolveBaseApkPath(installed.codePath(), pkgName))) {
-                d.uid = installed.uid();
-            }
-        }
-        if (!preinstalled && d.uid < 0) {
-            // Authoritative kernel fallback when OH BMS denies cross-package GetApplicationInfo
-            // or lags on a freshly installed bundle.
-            try {
-                android.system.StructStat st = android.system.Os.stat(
-                        "/data/app/el2/100/base/" + pkgName);
-                if (st != null && st.st_uid >= 20000000) {
-                    d.uid = st.st_uid;
-                }
-            } catch (Throwable ignored) {}
-        }
+        // PR-M4b: no unverified D2 discovery of a uid either (see locateApk).
         final String apkDir = new File(apkPath).getParent();
         String abiSource = "bms";
         if (d.primaryCpuAbi == null) {
@@ -1337,30 +1885,64 @@ public final class AndroidPackageResolver {
             d.nativeLibraryDir = apkDir + "/lib/" + dalvik.system.VMRuntime.getInstructionSet(
                     android.os.Build.SUPPORTED_ABIS[0]);
         }
-        findSplitsBesideBase(apkPath, d);
-        synchronized (sParsePublicationLock) {
-            if (epoch != sParseEpoch || pathEpoch != sParsePathEpochs.getOrDefault(key, 0L)
-                    || cluster != sApkClusters.get(key) || pkg != sParsed.get(key)) {
-                throw new IsolatedSplitsFailure("APK changed while reading device paths");
+        if (GmsPackageQueries.foreignCoreCandidate(pkgName, route)) {
+            if (pkg != null && pkg.splitNames != null && pkg.splitCodePaths != null
+                    && pkg.splitNames.length == pkg.splitCodePaths.length) {
+                d.splitNames = pkg.splitNames.clone();
+                d.splitPaths = pkg.splitCodePaths.clone();
             }
-            sDevicePaths.put(pkgName, d);
+        } else {
+            findSplitsBesideBase(apkPath, d);
         }
+        boolean redactLog = (route.d2() || route.admitted()) && d.uid != android.os.Process.myUid();
         AdapterLog.i(TAG, "[RESOLVE] device paths " + pkgName + ": uid=" + d.uid
-                + " dataDir=" + d.dataDir + " nativeLibraryDir=" + d.nativeLibraryDir
+                + " dataDir=" + (redactLog ? "<redacted>" : d.dataDir)
+                + " nativeLibraryDir=" + (redactLog ? "<redacted>" : d.nativeLibraryDir)
                 + " abi=" + d.primaryCpuAbi + " (" + abiSource + ")"
                 + " splits=" + (d.splitNames == null ? "[]" : java.util.Arrays.toString(d.splitNames)));
         return d;
     }
 
-    private static void applyDevicePaths(ApplicationInfo ai) {
+    private static PackageParser.Package parsedForDevicePaths(
+            String pkgName, String apk, PackageManagerAdapter.PackageReadRoute route) {
+        if (GmsPackageQueries.foreignCoreCandidate(pkgName, route)) {
+            Map<PackageParser.Package, ForeignCandidate> scope = sForeignBeforeScope.get();
+            if (scope != null) {
+                for (ForeignCandidate fc : scope.values()) {
+                    if (fc != null && pkgName.equals(fc.pkg().packageName)) {
+                        return fc.pkg();
+                    }
+                }
+            }
+            return null;
+        }
+        return sParsed.get(cachePath(apk));
+    }
+
+    static String sharedUserIdForPackage(String pkgName, PackageManagerAdapter.PackageReadRoute route) {
+        if (pkgName == null || pkgName.isEmpty()) return null;
+        try {
+            PackageParser.Package pkg = getParsedPackage(pkgName, route);
+            return pkg != null ? pkg.mSharedUserId : null;
+        } catch (SecurityException | IllegalStateException unavailable) {
+            return null;
+        }
+    }
+
+    private static void applyDevicePaths(ApplicationInfo ai, PackageManagerAdapter.PackageReadRoute route) {
         if (ai == null || ai.packageName == null) return;
-        String apk = locateApk(ai.packageName);
+        String apk = locateApk(ai.packageName, route);
         if (apk == null) return;
         if (applyPlatformPaths(ai, apk)) return;
-        DevicePaths d = devicePathsFor(ai.packageName, apk, sParsed.get(cachePath(apk)));
+        DevicePaths d = devicePathsFor(ai.packageName, apk, parsedForDevicePaths(ai.packageName, apk, route), route);
+        boolean freshSplits = GmsPackageQueries.foreignCoreCandidate(ai.packageName, route);
+        applyDevicePaths(ai, apk, d, freshSplits, route);
+    }
+
+    private static void applyDevicePaths(ApplicationInfo ai, String apk, DevicePaths d, boolean freshSplits,
+            PackageManagerAdapter.PackageReadRoute route) {
         if (d.uid >= 0) ai.uid = d.uid;
-        PackageDataDirs dirs = PackageDataDirs.resolve(d.dataDir,
-                adapter.core.GmsD2Feature.enabled());
+        PackageDataDirs dirs = PackageDataDirs.resolve(d.dataDir, route.d2());
         ai.dataDir = dirs.data;
         ai.deviceProtectedDataDir = dirs.device;
         ai.credentialProtectedDataDir = dirs.credential;
@@ -1380,7 +1962,7 @@ public final class AndroidPackageResolver {
         // two writes is completed, not trusted).
         if (d.splitNames != null) {
             synchronized (ai) {
-                if (!applyIsolatedSplits(ai) && ai.splitSourceDirs == null) {
+                if (!applyIsolatedSplits(ai, freshSplits) && ai.splitSourceDirs == null) {
                     ai.splitNames = d.splitNames.clone();
                     ai.splitPublicSourceDirs = d.splitPaths.clone();
                     ai.splitSourceDirs = d.splitPaths.clone();
@@ -1484,10 +2066,11 @@ public final class AndroidPackageResolver {
      * @throws IsolatedSplitsFailure the base is isolatedSplits and its splits
      *                       cannot be wired.
      */
-    private static boolean applyIsolatedSplits(ApplicationInfo ai) {
+    private static boolean applyIsolatedSplits(ApplicationInfo ai, boolean fresh) {
         if ((ai.privateFlags & ApplicationInfo.PRIVATE_FLAG_ISOLATED_SPLIT_LOADING) == 0) return false;
         final String dir = ai.sourceDir == null ? null : new File(ai.sourceDir).getParent();
-        final IsolatedSplits s = dir == null ? IsolatedSplits.failed("no install dir") : isolatedSplitsFor(dir);
+        final IsolatedSplits s = dir == null ? IsolatedSplits.failed("no install dir")
+                : fresh ? deriveIsolatedSplits(new File(dir)) : isolatedSplitsFor(dir);
         if (s.failure != null) {
             throw new IsolatedSplitsFailure("[B][FAIL-CLOSED] isolatedSplits package " + ai.packageName
                     + " (" + dir + "): " + s.failure);
@@ -1543,10 +2126,17 @@ public final class AndroidPackageResolver {
                 ParseTypeImpl.forParsingWithoutPlatformCompat(), new File(lite.getBaseApkPath()), 0);
         if (base.isError() || base.getResult() == null) return false;
         if (!base.getResult().isSplitRequired()) return true;
+        return hasRequiredSplitTypes(lite, base.getResult());
+    }
+
+    private static boolean hasRequiredSplitTypes(PackageLite lite, ApkLite base) {
+        if (base.isSplitRequired() && (lite.getSplitNames() == null || lite.getSplitNames().length == 0)) {
+            return false;
+        }
         Set<String> required = new HashSet<>();
         Set<String> provided = new HashSet<>();
         if (lite.getBaseRequiredSplitTypes() != null) required.addAll(lite.getBaseRequiredSplitTypes());
-        if (base.getResult().getSplitTypes() != null) provided.addAll(base.getResult().getSplitTypes());
+        if (base.getSplitTypes() != null) provided.addAll(base.getSplitTypes());
         if (lite.getRequiredSplitTypes() != null) {
             for (Set<String> types : lite.getRequiredSplitTypes()) {
                 if (types != null) required.addAll(types);
@@ -1645,7 +2235,6 @@ public final class AndroidPackageResolver {
         }
     }
 
-    /** AOSP 17 ServiceInfo.FLAG_NATIVE_SERVICE (android:nativeService="true", attr 0x010106ae). */
     public static final int SERVICE_FLAG_NATIVE_SERVICE = 0x20;
     private static final int ATTR_NATIVE_SERVICE = 0x010106ae;
     private static final ConcurrentHashMap<String, Set<String>> sNativeServices = new ConcurrentHashMap<>();
@@ -1729,9 +2318,19 @@ public final class AndroidPackageResolver {
      * without android:process runs in its application's process
      * (ParsingPackageUtils / PackageInfoUtils semantics).
      */
-    private static void normalize(android.content.pm.ComponentInfo ci) {
+    private static void normalize(android.content.pm.ComponentInfo ci, PackageManagerAdapter.PackageReadRoute route) {
         if (ci == null) return;
-        applyDevicePaths(ci.applicationInfo);
+        if ((route.d2() || route.visibility()) && ci.applicationInfo != null) {
+            ci.applicationInfo = new ApplicationInfo(ci.applicationInfo);
+        }
+        applyDevicePaths(ci.applicationInfo, route);
+        if (ci.applicationInfo != null && route.visibility()) {
+            ci.applicationInfo = PackageManagerAdapter.redactApplicationInfoForRoute(ci.applicationInfo, route);
+        }
+        applyComponentProcess(ci);
+    }
+
+    private static void applyComponentProcess(android.content.pm.ComponentInfo ci) {
         if (ci.processName == null) {
             ci.processName = ci.applicationInfo != null && ci.applicationInfo.processName != null
                     ? ci.applicationInfo.processName : ci.packageName;
@@ -1751,28 +2350,210 @@ public final class AndroidPackageResolver {
                 ci.enabled, ComponentEnabledPolicy.key(ci.packageName, ci.name), flags);
     }
 
-    private static void normalize(PackageInfo pi) {
+    private static void normalize(PackageInfo pi, PackageManagerAdapter.PackageReadRoute route) {
         if (pi == null) return;
-        applyDevicePaths(pi.applicationInfo);
+        applyDevicePaths(pi.applicationInfo, route);
+        finishPackagePaths(pi, component -> normalize(component, route));
+    }
+
+    private static void finishPackagePaths(PackageInfo pi,
+            java.util.function.Consumer<android.content.pm.ComponentInfo> finishComponent) {
         // #131: PackageInfo.splitNames mirrors the application's (PMS fills
         // both); revision codes default to 0 as for a split without one.
         if (pi.splitNames == null && pi.applicationInfo != null && pi.applicationInfo.splitNames != null) {
             pi.splitNames = pi.applicationInfo.splitNames.clone();
             pi.splitRevisionCodes = new int[pi.splitNames.length];
         }
-        if (pi.activities != null) for (ActivityInfo c : pi.activities) normalize(c);
-        if (pi.receivers != null) for (ActivityInfo c : pi.receivers) normalize(c);
-        if (pi.services != null) for (ServiceInfo c : pi.services) normalize(c);
-        if (pi.providers != null) for (ProviderInfo c : pi.providers) normalize(c);
+        if (pi.activities != null) for (ActivityInfo c : pi.activities) finishComponent.accept(c);
+        if (pi.receivers != null) for (ActivityInfo c : pi.receivers) finishComponent.accept(c);
+        if (pi.services != null) for (ServiceInfo c : pi.services) finishComponent.accept(c);
+        if (pi.providers != null) for (ProviderInfo c : pi.providers) finishComponent.accept(c);
     }
 
     // ------------------------------------------------------------------
     // Whole-package + application query faces
     // ------------------------------------------------------------------
 
+    private static List<ApkMemberStamp> admittedApkStamp(String codePath) {
+        try {
+            File target = new File(codePath);
+            List<ApkMemberStamp> stamps;
+            if (target.isDirectory()) {
+                stamps = apkClusterStamp(new File(target, "base.apk"));
+            } else if ("base.apk".equals(target.getName())) {
+                stamps = apkClusterStamp(target);
+            } else {
+                Path path = target.toPath();
+                BasicFileAttributes attrs = Files.readAttributes(path, BasicFileAttributes.class);
+                if (!attrs.isRegularFile() || !Files.isReadable(path)) {
+                    throw new IllegalStateException("Unreadable admitted APK");
+                }
+                stamps = List.of(new ApkMemberStamp(target.getName(), attrs.fileKey(), attrs.size(),
+                        attrs.lastModifiedTime(), attrs.creationTime(), readCtime(path)));
+            }
+            if (stamps.isEmpty()) {
+                throw new IllegalStateException("Admitted APK cluster empty");
+            }
+            return stamps;
+        } catch (IOException failure) {
+            throw new IllegalStateException("Admitted APK cluster unreadable");
+        }
+    }
+
+    /** No resolver cache or legacy OH fallback on the authenticated single-package route. */
+    static PackageInfo getAdmittedPackageInfo(String name, int flags, BmsMinimalPackageRecord record,
+            PackageManagerAdapter.PackageReadRoute route) {
+        if (record.status() == BmsMinimalPackageRecord.Status.ABSENT) return null;
+        if (record.status() != BmsMinimalPackageRecord.Status.PRESENT)
+            throw new SecurityException("Authenticated BMS package unavailable: " + record.status());
+        BmsInstallationIdentity identity = record.identity();
+        if (!name.equals(identity.packageName)) throw new SecurityException("Wrong BMS package");
+        String canonicalCode = cachePath(identity.codePath);
+        if (canonicalCode == null) throw new IllegalStateException("Invalid admitted codePath");
+        File codeFile = new File(canonicalCode);
+        String resolvedBase = codeFile.isDirectory() ? resolveBaseApkPath(canonicalCode, name) : canonicalCode;
+        String baseKey = cachePath(resolvedBase != null
+                ? resolvedBase : new File(codeFile, "base.apk").getPath());
+        final long startEpoch, startPathEpoch, startBaseEpoch, startPackageEpoch;
+        synchronized (sParsePublicationLock) {
+            sAdmittedReadsInFlight++;
+            startEpoch = sParseEpoch;
+            startPathEpoch = sParsePathEpochs.getOrDefault(canonicalCode, 0L);
+            startBaseEpoch = baseKey != null ? sParsePathEpochs.getOrDefault(baseKey, 0L) : 0L;
+            startPackageEpoch = sParsePackageEpochs.getOrDefault(name, 0L);
+        }
+        try {
+            List<ApkMemberStamp> beforeCluster = admittedApkStamp(canonicalCode);
+            PackageParser.Package parsed = readManifest(name, identity.codePath, record.versionCode(), true, false);
+            if (parsed == null || parsed.mSigningDetails.signatures == null || parsed.mSigningDetails.signatures.length != 1)
+                throw new IllegalStateException("Installed APK verification failed");
+            if (!beforeCluster.equals(admittedApkStamp(canonicalCode))) {
+                throw new SecurityException("Admitted APK cluster changed during manifest parse");
+            }
+            try {
+                byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
+                        .digest(parsed.mSigningDetails.signatures[0].toByteArray());
+                StringBuilder hex = new StringBuilder();
+                for (byte b : digest) hex.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
+                if (!identity.signerFingerprint.equals(hex.toString())) throw new SecurityException("APK signer changed");
+            } catch (java.security.NoSuchAlgorithmException unavailable) { throw new IllegalStateException(unavailable); }
+            record.requireSame(PackageManagerAdapter.readAdmittedPackageMinimalRecord(name, route));
+            markSystemPartition(parsed.applicationInfo, identity.codePath);
+            applySharedLibraries(parsed);
+            final boolean enabled = parsed.applicationInfo.enabled && record.enabled();
+            parsed.applicationInfo.uid = identity.uid;
+            parsed.applicationInfo.enabled = enabled;
+            PackageInfo info = PackageParser.generatePackageInfo(parsed, null,
+                    adjustFlags(flags) | PackageManager.MATCH_DISABLED_COMPONENTS, record.identity().installTime,
+                    record.identity().updateTime, null, FrameworkPackageUserState.DEFAULT);
+            if (info == null) return null; // AOSP flag mismatch, e.g. MATCH_SYSTEM_ONLY on a data APK.
+            if (info.applicationInfo == null) throw new IllegalStateException("APK metadata unavailable");
+            String apk = parsed.baseCodePath;
+            applyDevicePaths(info.applicationInfo, apk, readDevicePaths(name, apk, parsed, identity, route), true, route);
+            finishPackagePaths(info, component -> {
+                if (component == null) return;
+                component.applicationInfo = info.applicationInfo;
+                applyComponentProcess(component);
+            });
+            info.applicationInfo.uid = identity.uid;
+            info.applicationInfo.enabled = enabled;
+            info.firstInstallTime = identity.installTime;
+            info.lastUpdateTime = identity.updateTime;
+            info.activities = keepEnabled(info.activities, flags, ActivityInfo[]::new);
+            info.receivers = keepEnabled(info.receivers, flags, ActivityInfo[]::new);
+            info.services = keepEnabled(info.services, flags, ServiceInfo[]::new);
+            info.providers = keepEnabled(info.providers, flags, ProviderInfo[]::new);
+            record.requireSame(PackageManagerAdapter.readAdmittedPackageMinimalRecord(name, route));
+            List<ApkMemberStamp> afterCluster = admittedApkStamp(canonicalCode);
+            if (!beforeCluster.equals(afterCluster)) {
+                throw new SecurityException("Admitted APK cluster changed during read");
+            }
+            requireAdmittedSplitPathsMatchCluster(canonicalCode, parsed, info.applicationInfo, afterCluster);
+            synchronized (sParsePublicationLock) {
+                if (startEpoch != sParseEpoch
+                        || startPackageEpoch != sParsePackageEpochs.getOrDefault(name, 0L)
+                        || startPathEpoch != sParsePathEpochs.getOrDefault(canonicalCode, 0L)
+                        || (baseKey != null && startBaseEpoch != sParsePathEpochs.getOrDefault(baseKey, 0L))) {
+                    throw new SecurityException("Admitted APK parse epoch invalidated during read");
+                }
+            }
+            return info;
+        } finally {
+            synchronized (sParsePublicationLock) {
+                if (--sAdmittedReadsInFlight == 0) {
+                    sParsePackageEpochs.clear();
+                }
+            }
+        }
+    }
+
+    private static void requireAdmittedSplitPathsMatchCluster(String canonicalCode,
+            PackageParser.Package parsed, ApplicationInfo ai, List<ApkMemberStamp> cluster) {
+        File codeTarget = new File(canonicalCode);
+        File clusterDir = codeTarget.isDirectory() ? codeTarget : codeTarget.getParentFile();
+        String expectedBase = cachePath(codeTarget.isDirectory()
+                ? new File(codeTarget, "base.apk").getPath() : canonicalCode);
+        String parsedBase = parsed.baseCodePath != null ? cachePath(parsed.baseCodePath) : null;
+        String returnedBase = ai.sourceDir != null ? cachePath(ai.sourceDir) : null;
+        if (expectedBase == null || !expectedBase.equals(parsedBase) || !expectedBase.equals(returnedBase)) {
+            throw new SecurityException("Admitted base APK path diverged from verified snapshot");
+        }
+        if (ai.publicSourceDir != null && !expectedBase.equals(cachePath(ai.publicSourceDir))) {
+            throw new SecurityException("Admitted public base APK path diverged from verified snapshot");
+        }
+        Set<String> stampedSplits = new HashSet<>();
+        for (ApkMemberStamp member : cluster) {
+            if (member.name().startsWith("split_") && member.name().endsWith(".apk")
+                    && member.name().length() > 10) {
+                String full = clusterDir != null ? cachePath(new File(clusterDir, member.name()).getPath()) : null;
+                if (full == null) {
+                    throw new SecurityException("Admitted stamped split path invalid");
+                }
+                stampedSplits.add(full);
+            }
+        }
+        Set<String> verifiedSplits = new HashSet<>();
+        if (parsed.splitCodePaths != null) {
+            for (String splitPath : parsed.splitCodePaths) {
+                if (splitPath == null) {
+                    throw new SecurityException("Verified split path missing");
+                }
+                String full = cachePath(splitPath);
+                if (full == null || !verifiedSplits.add(full)) {
+                    throw new SecurityException("Verified split path invalid or duplicate");
+                }
+            }
+        }
+        Set<String> returnedSplits = new HashSet<>();
+        if (ai.splitSourceDirs != null) {
+            if (ai.splitPublicSourceDirs != null && !Arrays.equals(ai.splitSourceDirs, ai.splitPublicSourceDirs)) {
+                throw new SecurityException("Admitted split public paths diverged from split source paths");
+            }
+            for (String splitPath : ai.splitSourceDirs) {
+                if (splitPath == null) {
+                    throw new SecurityException("Admitted split path missing");
+                }
+                String full = cachePath(splitPath);
+                if (full == null || !returnedSplits.add(full)) {
+                    throw new SecurityException("Admitted split path invalid or duplicate");
+                }
+            }
+        }
+        if (!returnedSplits.equals(verifiedSplits)) {
+            throw new SecurityException("Admitted split paths diverged from verified PackageParser splits");
+        }
+        if (!returnedSplits.equals(stampedSplits)) {
+            throw new SecurityException("Admitted split paths diverged from verified APK cluster");
+        }
+    }
+
     public static PackageInfo getPackageInfo(String pkgName, int flags) {
+        return getPackageInfo(pkgName, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static PackageInfo getPackageInfo(String pkgName, int flags, PackageManagerAdapter.PackageReadRoute route) {
         if (PLATFORM_PACKAGE.equals(pkgName)) return PlatformPackage.packageInfo(flags & 0xffffffffL);
-        PackageParser.Package pkg = getParsedPackage(pkgName);
+        PackageParser.Package pkg = getParsedPackage(pkgName, route);
         if (pkg == null) return null;
         try {
             int f = adjustFlags(flags);
@@ -1792,7 +2573,7 @@ public final class AndroidPackageResolver {
                     null /*grantedPermissions*/, FrameworkPackageUserState.DEFAULT);
             // Components share pi.applicationInfo (generatePackageInfo:717-723),
             // so correcting it once fixes every embedded ComponentInfo too.
-            normalize(pi);
+            normalize(pi, route);
             pi.activities = keepEnabled(pi.activities, flags, ActivityInfo[]::new);
             pi.receivers = keepEnabled(pi.receivers, flags, ActivityInfo[]::new);
             pi.services = keepEnabled(pi.services, flags, ServiceInfo[]::new);
@@ -1818,13 +2599,23 @@ public final class AndroidPackageResolver {
     }
 
     public static ApplicationInfo getApplicationInfo(String pkgName, int flags) {
+        return getApplicationInfo(pkgName, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static ApplicationInfo getApplicationInfo(String pkgName, int flags, PackageManagerAdapter.PackageReadRoute route) {
+        if (route.admitted() && !PLATFORM_PACKAGE.equals(pkgName)
+                && adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkgName) == null) {
+            PackageInfo info = getAdmittedPackageInfo(pkgName, flags,
+                    PackageManagerAdapter.readAdmittedPackageMinimalRecord(pkgName, route), route);
+            return info == null ? null : info.applicationInfo;
+        }
         if (PLATFORM_PACKAGE.equals(pkgName)) return PlatformPackage.applicationInfo(flags & 0xffffffffL);
-        PackageParser.Package pkg = getParsedPackage(pkgName);
+        PackageParser.Package pkg = getParsedPackage(pkgName, route);
         if (pkg == null) return null;
         try {
             ApplicationInfo ai = PackageParser.generateApplicationInfo(pkg,
                     adjustFlags(flags), FrameworkPackageUserState.DEFAULT, 0);
-            applyDevicePaths(ai);
+            applyDevicePaths(ai, route);
             return pkg.splitNames == null || currentSplitSnapshot(pkg) ? ai : null;
         } catch (Throwable t) {
             AdapterLog.e(TAG, "getApplicationInfo(" + pkgName + ") failed: " + t);
@@ -1848,9 +2639,39 @@ public final class AndroidPackageResolver {
         }
     }
 
+    private static boolean admittedComponentRead(String packageName, PackageManagerAdapter.PackageReadRoute route) {
+        return (route.admitted()
+                && !PLATFORM_PACKAGE.equals(packageName)
+                && adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(packageName) == null)
+                // PR-M4b: a core package PR-M4 admits to this non-core caller is read on the admitted route.
+                || GmsPackageQueries.foreignCoreCandidate(packageName, route);
+    }
+
+    private static <T extends android.content.pm.ComponentInfo> T getAdmittedComponent(
+            ComponentName cn, int flags, int componentFlag, java.util.function.Function<PackageInfo, T[]> select,
+            PackageManagerAdapter.PackageReadRoute route) {
+        String name = cn.getPackageName();
+        PackageInfo info = getAdmittedPackageInfo(name, flags | componentFlag,
+                PackageManagerAdapter.readAdmittedPackageMinimalRecord(name, route), route);
+        if (info == null) return null;
+        T[] components = select.apply(PackageManagerAdapter.redactPackageDataDirs(info, route));
+        if (components != null) {
+            for (T component : components) {
+                if (cn.getClassName().equals(component.name)) return component;
+            }
+        }
+        return null;
+    }
+
     public static ActivityInfo getActivityInfo(ComponentName cn, int flags) {
+        return getActivityInfo(cn, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static ActivityInfo getActivityInfo(ComponentName cn, int flags, PackageManagerAdapter.PackageReadRoute route) {
         if (cn == null) return null;
-        PackageParser.Package pkg = getParsedPackage(cn.getPackageName());
+        if (admittedComponentRead(cn.getPackageName(), route))
+            return getAdmittedComponent(cn, flags, PackageManager.GET_ACTIVITIES, info -> info.activities, route);
+        PackageParser.Package pkg = getParsedPackage(cn.getPackageName(), route);
         if (pkg == null) return null;
         try {
             int f = adjustFlags(flags);
@@ -1859,7 +2680,8 @@ public final class AndroidPackageResolver {
                 if (cls.equals(a.className)) {
                     ActivityInfo ai = PackageParser.generateActivityInfo(a, f,
                             FrameworkPackageUserState.DEFAULT, 0);
-                    normalize(ai);
+                    if (ai != null && (route.d2() || route.visibility())) ai = new ActivityInfo(ai);
+                    normalize(ai, route);
                     if (ai != null && pkg.splitNames != null && !currentSplitSnapshot(pkg)) return null;
                     return enabledFor(ai, flags) ? ai : null;
                 }
@@ -1872,8 +2694,14 @@ public final class AndroidPackageResolver {
     }
 
     public static ActivityInfo getReceiverInfo(ComponentName cn, int flags) {
+        return getReceiverInfo(cn, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static ActivityInfo getReceiverInfo(ComponentName cn, int flags, PackageManagerAdapter.PackageReadRoute route) {
         if (cn == null) return null;
-        PackageParser.Package pkg = getParsedPackage(cn.getPackageName());
+        if (admittedComponentRead(cn.getPackageName(), route))
+            return getAdmittedComponent(cn, flags, PackageManager.GET_RECEIVERS, info -> info.receivers, route);
+        PackageParser.Package pkg = getParsedPackage(cn.getPackageName(), route);
         if (pkg == null) return null;
         try {
             int f = adjustFlags(flags);
@@ -1882,7 +2710,8 @@ public final class AndroidPackageResolver {
                 if (cls.equals(r.className)) {
                     ActivityInfo ai = PackageParser.generateActivityInfo(r, f,
                             FrameworkPackageUserState.DEFAULT, 0);
-                    normalize(ai);
+                    if (ai != null && (route.d2() || route.visibility())) ai = new ActivityInfo(ai);
+                    normalize(ai, route);
                     if (ai != null && pkg.splitNames != null && !currentSplitSnapshot(pkg)) return null;
                     return enabledFor(ai, flags) ? ai : null;
                 }
@@ -1895,8 +2724,14 @@ public final class AndroidPackageResolver {
     }
 
     public static ServiceInfo getServiceInfo(ComponentName cn, int flags) {
+        return getServiceInfo(cn, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static ServiceInfo getServiceInfo(ComponentName cn, int flags, PackageManagerAdapter.PackageReadRoute route) {
         if (cn == null) return null;
-        PackageParser.Package pkg = getParsedPackage(cn.getPackageName());
+        if (admittedComponentRead(cn.getPackageName(), route))
+            return getAdmittedComponent(cn, flags, PackageManager.GET_SERVICES, info -> info.services, route);
+        PackageParser.Package pkg = getParsedPackage(cn.getPackageName(), route);
         if (pkg == null) return null;
         try {
             int f = adjustFlags(flags);
@@ -1905,7 +2740,8 @@ public final class AndroidPackageResolver {
                 if (cls.equals(s.className)) {
                     ServiceInfo si = PackageParser.generateServiceInfo(s, f,
                             FrameworkPackageUserState.DEFAULT, 0);
-                    normalize(si);
+                    if (si != null && (route.d2() || route.visibility())) si = new ServiceInfo(si);
+                    normalize(si, route);
                     if (si != null && pkg.splitNames != null && !currentSplitSnapshot(pkg)) return null;
                     return enabledFor(si, flags) ? si : null;
                 }
@@ -1918,8 +2754,14 @@ public final class AndroidPackageResolver {
     }
 
     public static ProviderInfo getProviderInfo(ComponentName cn, int flags) {
+        return getProviderInfo(cn, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static ProviderInfo getProviderInfo(ComponentName cn, int flags, PackageManagerAdapter.PackageReadRoute route) {
         if (cn == null) return null;
-        PackageParser.Package pkg = getParsedPackage(cn.getPackageName());
+        if (admittedComponentRead(cn.getPackageName(), route))
+            return getAdmittedComponent(cn, flags, PackageManager.GET_PROVIDERS, info -> info.providers, route);
+        PackageParser.Package pkg = getParsedPackage(cn.getPackageName(), route);
         if (pkg == null) return null;
         try {
             int f = adjustFlags(flags);
@@ -1928,7 +2770,8 @@ public final class AndroidPackageResolver {
                 if (cls.equals(p.className)) {
                     ProviderInfo pi = PackageParser.generateProviderInfo(p, f,
                             FrameworkPackageUserState.DEFAULT, 0);
-                    normalize(pi);
+                    if (pi != null && (route.d2() || route.visibility())) pi = new ProviderInfo(pi);
+                    normalize(pi, route);
                     if (pi != null && pkg.splitNames != null && !currentSplitSnapshot(pkg)) return null;
                     return enabledFor(pi, flags) ? pi : null;
                 }
@@ -1946,19 +2789,62 @@ public final class AndroidPackageResolver {
      * list — split and match each segment exactly, as PMS does.
      */
     public static ProviderInfo resolveContentProvider(String authority, int flags) {
+        return resolveContentProvider(authority, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static ProviderInfo resolveContentProvider(String authority, int flags,
+            PackageManagerAdapter.PackageReadRoute route) {
         if (authority == null) return null;
+        Map<PackageParser.Package, ForeignCandidate> prevForeign = sForeignBeforeScope.get();
+        Map<PackageParser.Package, ForeignCandidate> foreignBeforeMap = new java.util.IdentityHashMap<>();
+        sForeignBeforeScope.set(foreignBeforeMap);
         try {
             int f = adjustFlags(flags);
-            for (PackageParser.Package pkg : implicitCandidates()) {
+            for (PackageParser.Package pkg : implicitCandidates(route)) {
+                if (route.visibility() && !PackageManagerAdapter.isM403Visible(pkg.packageName, route)) continue;
                 for (PackageParser.Provider p : pkg.providers) {
                     String auth = p.info != null ? p.info.authority : null;
                     if (auth == null) continue;
                     for (String seg : auth.split(";")) {
                         if (authority.equals(seg)) {
-                            ProviderInfo pi = PackageParser.generateProviderInfo(p, f,
+                            boolean foreignCore = GmsPackageQueries.foreignCoreCandidate(pkg.packageName, route);
+                            ForeignCandidate fc = foreignCore ? foreignBeforeMap.get(pkg) : null;
+                            BmsMinimalPackageRecord before = fc != null ? fc.record() : null;
+                            if (foreignCore && (before == null || before.status() != BmsMinimalPackageRecord.Status.PRESENT)) {
+                                continue;
+                            }
+                            ProviderInfo gen = PackageParser.generateProviderInfo(p, f,
                                     FrameworkPackageUserState.DEFAULT, 0);
-                            normalize(pi);
-                            if (pi != null && pkg.splitNames != null && !currentSplitSnapshot(pkg)) return null;
+                            if (gen == null) return null;
+                            final boolean copy = foreignCore || route.d2() || route.visibility();
+                            final ProviderInfo pi = copy ? new ProviderInfo(gen) : gen;
+                            if (copy && pi.applicationInfo != null) {
+                                pi.applicationInfo = new ApplicationInfo(pi.applicationInfo);
+                            }
+                            if (foreignCore) {
+                                ProviderInfo checked = GmsPackageQueries.foreignCoreRead(() -> {
+                                    normalize(pi, route);
+                                    before.requireSame(GmsPackageQueries.admittedForeignRecord(pkg.packageName, route));
+                                    return pi;
+                                }, null);
+                                if (checked == null) continue;
+                                if (!foreignSplitSnapshotCurrent(fc)) return null;
+                            } else {
+                                normalize(pi, route);
+                                if (pkg.splitNames != null && !currentSplitSnapshot(pkg)) return null;
+                            }
+                            if (route.d2()) {
+                                if ((flags & PackageManager.MATCH_SYSTEM_ONLY) != 0
+                                        && (pi.applicationInfo == null
+                                            || (pi.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) == 0)) {
+                                    return null;
+                                }
+                                int bootMask = PackageManager.MATCH_DIRECT_BOOT_AWARE | PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
+                                int effBoot = (f & bootMask) == 0 ? bootMask : (f & bootMask);
+                                boolean matchesAware = (effBoot & PackageManager.MATCH_DIRECT_BOOT_AWARE) != 0 && pi.directBootAware;
+                                boolean matchesUnaware = (effBoot & PackageManager.MATCH_DIRECT_BOOT_UNAWARE) != 0 && !pi.directBootAware;
+                                if (!matchesAware && !matchesUnaware) return null;
+                            }
                             return enabledFor(pi, flags) ? pi : null;
                         }
                     }
@@ -1968,6 +2854,12 @@ public final class AndroidPackageResolver {
         } catch (Throwable t) {
             AdapterLog.e(TAG, "resolveContentProvider(" + authority + ") failed: " + t);
             return null;
+        } finally {
+            if (prevForeign == null) {
+                sForeignBeforeScope.remove();
+            } else {
+                sForeignBeforeScope.set(prevForeign);
+            }
         }
     }
 
@@ -1985,7 +2877,8 @@ public final class AndroidPackageResolver {
      */
     public static ProviderInfo findDeclaredProvider(String pkgName, String authority) {
         if (pkgName == null || authority == null) return null;
-        PackageParser.Package pkg = getParsedPackage(pkgName);
+        PackageManagerAdapter.PackageReadRoute route = PackageManagerAdapter.packageReadRoute();
+        PackageParser.Package pkg = getParsedPackage(pkgName, route);
         if (pkg == null) return null;
         try {
             int f = adjustFlags(PackageManager.MATCH_DISABLED_COMPONENTS);
@@ -1996,7 +2889,13 @@ public final class AndroidPackageResolver {
                     if (authority.equals(seg.trim())) {
                         ProviderInfo pi = PackageParser.generateProviderInfo(p, f,
                                 FrameworkPackageUserState.DEFAULT, 0);
-                        normalize(pi);
+                        if (pi != null) {
+                            pi = new ProviderInfo(pi);
+                            if (pi.applicationInfo != null) {
+                                pi.applicationInfo = new ApplicationInfo(pi.applicationInfo);
+                            }
+                        }
+                        normalize(pi, route);
                         if (pi != null && pkg.splitNames != null && !currentSplitSnapshot(pkg)) {
                             throw new StaleProviderDeclaration();
                         }
@@ -2017,7 +2916,8 @@ public final class AndroidPackageResolver {
 
     /** Prove an own declaration or its absence before reserving a cacheable OH authority. */
     public static ProviderInfo findCurrentDeclaredProvider(String authority) {
-        BmsInstallationIdentity identity = adapter.core.GmsM403Runtime.principal();
+        PackageManagerAdapter.PackageReadRoute route = PackageManagerAdapter.packageReadRoute();
+        BmsInstallationIdentity identity = adapter.core.GmsM403Runtime.principal(route.m403());
         // The targetless self proof is token-bound, including a shared-UID member
         // that does not occupy the UID index.
         long version = PackageManagerAdapter.committedOwnVersion(identity);
@@ -2037,7 +2937,7 @@ public final class AndroidPackageResolver {
         if (pkg == null) throw new IllegalStateException("Own provider manifest unavailable");
         if (base == null ? pkg.splitNames != null : !base.getPath().equals(pkg.baseCodePath))
             throw new StaleProviderDeclaration();
-        ProviderInfo provider = declaredProvider(pkg, authority);
+        ProviderInfo provider = declaredProvider(pkg, authority, route);
         if (version != PackageManagerAdapter.committedOwnVersion(identity))
             throw new IllegalStateException("Own provider manifest version changed");
         if (base != null && !before.equals(providerClusterStamp(base))) {
@@ -2057,7 +2957,8 @@ public final class AndroidPackageResolver {
         }
     }
 
-    private static ProviderInfo declaredProvider(PackageParser.Package pkg, String authority) {
+    private static ProviderInfo declaredProvider(PackageParser.Package pkg, String authority,
+            PackageManagerAdapter.PackageReadRoute route) {
         int flags = adjustFlags(PackageManager.MATCH_DISABLED_COMPONENTS);
         for (PackageParser.Provider declaration : pkg.providers) {
             String names = declaration.info == null ? null : declaration.info.authority;
@@ -2067,7 +2968,11 @@ public final class AndroidPackageResolver {
                 ProviderInfo info = PackageParser.generateProviderInfo(declaration, flags,
                         FrameworkPackageUserState.DEFAULT, 0);
                 if (info == null) throw new IllegalStateException("Own provider declaration unavailable");
-                normalize(info);
+                info = new ProviderInfo(info);
+                if (info.applicationInfo != null) {
+                    info.applicationInfo = new ApplicationInfo(info.applicationInfo);
+                }
+                normalize(info, route);
                 return info;
             }
         }
@@ -2080,7 +2985,11 @@ public final class AndroidPackageResolver {
      * .hasComponentClassName.
      */
     public static boolean hasComponentClass(String pkgName, String cls) {
-        PackageParser.Package pkg = getParsedPackage(pkgName);
+        return hasComponentClass(pkgName, cls, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static boolean hasComponentClass(String pkgName, String cls, PackageManagerAdapter.PackageReadRoute route) {
+        PackageParser.Package pkg = getParsedPackage(pkgName, route);
         if (pkg == null || cls == null) return false;
         for (PackageParser.Activity a : pkg.activities) if (cls.equals(a.className)) return true;
         for (PackageParser.Activity r : pkg.receivers) if (cls.equals(r.className)) return true;
@@ -2100,7 +3009,12 @@ public final class AndroidPackageResolver {
      * ComponentEnabledPolicy says it is enabled for these flags.
      */
     public static List<ProviderInfo> getProvidersForPackage(String pkgName, int flags) {
-        return getProvidersForProcess(pkgName, null, flags);
+        return getProvidersForPackage(pkgName, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static List<ProviderInfo> getProvidersForPackage(String pkgName, int flags,
+            PackageManagerAdapter.PackageReadRoute route) {
+        return getProvidersForProcess(pkgName, null, flags, route);
     }
 
     /**
@@ -2116,8 +3030,28 @@ public final class AndroidPackageResolver {
      * PackageManagerAdapter.getProvidersForBind.
      */
     public static List<ProviderInfo> getProvidersForProcess(String pkgName, String processName, int flags) {
-        PackageParser.Package pkg = getParsedPackage(pkgName);
+        return getProvidersForProcess(pkgName, processName, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static List<ProviderInfo> getProvidersForProcess(String pkgName, String processName, int flags,
+            PackageManagerAdapter.PackageReadRoute route) {
+        if (PackageManagerAdapter.isCrossUserQuery(route)) return null;
+        if (route.visibility() && !PackageManagerAdapter.isM403Visible(pkgName, route)) return null;
+        boolean foreignCore = GmsPackageQueries.foreignCoreCandidate(pkgName, route);
+        BmsMinimalPackageRecord before = foreignCore
+                ? GmsPackageQueries.admittedForeignRecord(pkgName, route) : null;
+        if (foreignCore && before.status() != BmsMinimalPackageRecord.Status.PRESENT) return null;
+        ForeignCandidate fc = foreignCore ? parseAdmittedForeignCandidate(before, route) : null;
+        PackageParser.Package pkg = foreignCore
+                ? (fc != null ? fc.pkg() : null)
+                : getParsedPackage(pkgName, route);
         if (pkg == null) return null;
+        Map<PackageParser.Package, ForeignCandidate> prevForeign = sForeignBeforeScope.get();
+        if (foreignCore && fc != null) {
+            Map<PackageParser.Package, ForeignCandidate> scoped = new java.util.IdentityHashMap<>();
+            scoped.put(fc.pkg(), fc);
+            sForeignBeforeScope.set(scoped);
+        }
         try {
             int f = adjustFlags(flags);
             List<ProviderInfo> out = new ArrayList<>();
@@ -2125,20 +3059,47 @@ public final class AndroidPackageResolver {
                 ProviderInfo pi = PackageParser.generateProviderInfo(p, f,
                         FrameworkPackageUserState.DEFAULT, 0);
                 if (pi == null) continue;
-                normalize(pi);
+                if (foreignCore || route.d2() || route.visibility()) {
+                    pi = new ProviderInfo(pi);
+                    if (pi.applicationInfo != null) {
+                        pi.applicationInfo = new ApplicationInfo(pi.applicationInfo);
+                    }
+                }
+                normalize(pi, route);
                 if (processName != null && !processName.equals(pi.processName)) continue;
+                // [PARTIAL] OH7 launches Android user 0 only after OH user 100 unlock (no locked direct-boot state);
+                // flags==0 therefore admits both aware and unaware providers (consistent with adjustFlags above),
+                // while explicit MATCH_DIRECT_BOOT_AWARE / MATCH_DIRECT_BOOT_UNAWARE bits filter per AOSP
+                // PackageUserStateUtils.java:78-82.
+                if (route.d2()) {
+                    int bootMask = PackageManager.MATCH_DIRECT_BOOT_AWARE | PackageManager.MATCH_DIRECT_BOOT_UNAWARE;
+                    int effBoot = (f & bootMask) == 0 ? bootMask : (f & bootMask);
+                    boolean matchesAware = (effBoot & PackageManager.MATCH_DIRECT_BOOT_AWARE) != 0 && pi.directBootAware;
+                    boolean matchesUnaware = (effBoot & PackageManager.MATCH_DIRECT_BOOT_UNAWARE) != 0 && !pi.directBootAware;
+                    if (!matchesAware && !matchesUnaware) continue;
+                }
                 if (!enabledFor(pi, flags)) {
                     AdapterLog.i(TAG, "provider " + pi.name + " left out: disabled (android:enabled / setting)");
                     continue;
                 }
                 out.add(pi);
             }
+            if (foreignCore) {
+                before.requireSame(GmsPackageQueries.admittedForeignRecord(pkgName, route));
+                if (!foreignSplitSnapshotCurrent(fc)) out.clear();
+            } else {
+                if (pkg.splitNames != null && !currentSplitSnapshot(pkg)) out.clear();
+            }
             out.sort((p1, p2) -> Integer.compare(p2.initOrder, p1.initOrder));
-            if (pkg.splitNames != null && !currentSplitSnapshot(pkg)) out.clear();
             return out;
         } catch (Throwable t) {
             AdapterLog.e(TAG, "getProvidersForProcess(" + pkgName + ", " + processName + ") failed: " + t);
             return null;
+        } finally {
+            if (foreignCore && fc != null) {
+                if (prevForeign == null) sForeignBeforeScope.remove();
+                else sForeignBeforeScope.set(prevForeign);
+            }
         }
     }
 
@@ -2155,15 +3116,33 @@ public final class AndroidPackageResolver {
         return filter.match(intent.getAction(), resolvedType, scheme, data, categories, TAG);
     }
 
-    private static List<PackageParser.Package> candidatePackages(Intent intent) {
+    private static List<PackageParser.Package> candidatePackages(Intent intent,
+            PackageManagerAdapter.PackageReadRoute route) {
         List<PackageParser.Package> out = new ArrayList<>();
+        if (PackageManagerAdapter.isCrossUserQuery(route)) return out;
         String pkg = targetPackage(intent);
         if (pkg != null) {
-            PackageParser.Package p = getParsedPackage(pkg);
-            if (p != null) out.add(p);
+            if (route.visibility() && !PackageManagerAdapter.isM403Visible(pkg, route)) return out;
+            if (GmsPackageQueries.foreignCoreCandidate(pkg, route)) {
+                BmsMinimalPackageRecord before = GmsPackageQueries.admittedForeignRecord(pkg, route);
+                if (before.status() != BmsMinimalPackageRecord.Status.PRESENT) return out;
+                ForeignCandidate fc = parseAdmittedForeignCandidate(before, route);
+                if (fc != null) {
+                    Map<PackageParser.Package, ForeignCandidate> scope = sForeignBeforeScope.get();
+                    if (scope != null) scope.put(fc.pkg(), fc);
+                    out.add(fc.pkg());
+                }
+                return out;
+            }
+            try {
+                PackageParser.Package p = getParsedPackage(pkg, route);
+                if (p != null) out.add(p);
+            } catch (SecurityException | IllegalStateException unverified) {
+                if (!route.admitted()) throw unverified;
+            }
             return out;
         }
-        out.addAll(implicitCandidates());
+        out.addAll(implicitCandidates(route));
         return out;
     }
 
@@ -2180,7 +3159,7 @@ public final class AndroidPackageResolver {
         if (pkgName == null || pkgName.isEmpty() || className == null || className.isEmpty()) {
             return 0;
         }
-        PackageParser.Package pkg = getParsedPackage(pkgName);
+        PackageParser.Package pkg = getParsedPackage(pkgName, PackageManagerAdapter.packageReadRoute());
         if (pkg == null || pkg.activities == null) return 0;
         String resolvedCls = className.startsWith(".") ? (pkgName + className) : className;
         int flags = 0;
@@ -2205,51 +3184,171 @@ public final class AndroidPackageResolver {
 
     /** null = no parsable package involved (caller uses the OH route); else the matches. */
     public static List<ResolveInfo> queryActivities(Intent intent, String resolvedType, long flags) {
-        List<PackageParser.Package> pkgs = candidatePackages(intent);
-        if (pkgs.isEmpty()) return null;
-        List<ResolveInfo> out = new ArrayList<>();
-        for (PackageParser.Package pkg : pkgs) {
-            for (PackageParser.Activity a : pkg.activities) {
-                collectComponentMatch(out, a.intents, a, null, null, intent, resolvedType, flags);
+        return queryActivities(intent, resolvedType, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static List<ResolveInfo> queryActivities(Intent intent, String resolvedType, long flags,
+            PackageManagerAdapter.PackageReadRoute route) {
+        Map<PackageParser.Package, ForeignCandidate> prevForeign = sForeignBeforeScope.get();
+        sForeignBeforeScope.set(new java.util.IdentityHashMap<>());
+        try {
+            List<PackageParser.Package> pkgs = candidatePackages(intent, route);
+            if (pkgs.isEmpty()) return null;
+            List<ResolveInfo> out = new ArrayList<>();
+            for (PackageParser.Package pkg : pkgs) {
+                for (PackageParser.Activity a : pkg.activities) {
+                    collectComponentMatch(out, a.intents, a, null, null, intent, resolvedType, flags, route);
+                }
+            }
+            if (route.d2()) {
+                out.sort((a, b) -> {
+                    if (a.priority != b.priority) return Integer.compare(b.priority, a.priority);
+                    if (a.isDefault != b.isDefault) return a.isDefault ? -1 : 1;
+                    if (a.match != b.match) return Integer.compare(b.match, a.match);
+                    boolean sa = a.activityInfo != null && a.activityInfo.applicationInfo != null
+                            && (a.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                    boolean sb = b.activityInfo != null && b.activityInfo.applicationInfo != null
+                            && (b.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                    if (sa != sb) return sa ? -1 : 1;
+                    String pa = a.activityInfo != null && a.activityInfo.packageName != null ? a.activityInfo.packageName : "";
+                    String pb = b.activityInfo != null && b.activityInfo.packageName != null ? b.activityInfo.packageName : "";
+                    return pa.compareTo(pb);
+                });
+            }
+            return out;
+        } finally {
+            if (prevForeign == null) {
+                sForeignBeforeScope.remove();
+            } else {
+                sForeignBeforeScope.set(prevForeign);
             }
         }
-        return out;
     }
 
     public static List<ResolveInfo> queryReceivers(Intent intent, String resolvedType, long flags) {
-        List<PackageParser.Package> pkgs = candidatePackages(intent);
-        if (pkgs.isEmpty()) return null;
-        List<ResolveInfo> out = new ArrayList<>();
-        for (PackageParser.Package pkg : pkgs) {
-            for (PackageParser.Activity r : pkg.receivers) {
-                collectComponentMatch(out, r.intents, r, null, null, intent, resolvedType, flags);
+        return queryReceivers(intent, resolvedType, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static List<ResolveInfo> queryReceivers(Intent intent, String resolvedType, long flags,
+            PackageManagerAdapter.PackageReadRoute route) {
+        Map<PackageParser.Package, ForeignCandidate> prevForeign = sForeignBeforeScope.get();
+        sForeignBeforeScope.set(new java.util.IdentityHashMap<>());
+        try {
+            List<PackageParser.Package> pkgs = candidatePackages(intent, route);
+            if (pkgs.isEmpty()) return null;
+            List<ResolveInfo> out = new ArrayList<>();
+            for (PackageParser.Package pkg : pkgs) {
+                for (PackageParser.Activity r : pkg.receivers) {
+                    collectComponentMatch(out, r.intents, r, null, null, intent, resolvedType, flags, route);
+                }
+            }
+            if (route.d2()) {
+                out.sort((a, b) -> {
+                    if (a.priority != b.priority) return Integer.compare(b.priority, a.priority);
+                    if (a.isDefault != b.isDefault) return a.isDefault ? -1 : 1;
+                    if (a.match != b.match) return Integer.compare(b.match, a.match);
+                    boolean sa = a.activityInfo != null && a.activityInfo.applicationInfo != null
+                            && (a.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                    boolean sb = b.activityInfo != null && b.activityInfo.applicationInfo != null
+                            && (b.activityInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                    if (sa != sb) return sa ? -1 : 1;
+                    String pa = a.activityInfo != null && a.activityInfo.packageName != null ? a.activityInfo.packageName : "";
+                    String pb = b.activityInfo != null && b.activityInfo.packageName != null ? b.activityInfo.packageName : "";
+                    return pa.compareTo(pb);
+                });
+            }
+            return out;
+        } finally {
+            if (prevForeign == null) {
+                sForeignBeforeScope.remove();
+            } else {
+                sForeignBeforeScope.set(prevForeign);
             }
         }
-        return out;
     }
 
     public static List<ResolveInfo> queryServices(Intent intent, String resolvedType, long flags) {
-        List<PackageParser.Package> pkgs = candidatePackages(intent);
-        if (pkgs.isEmpty()) return null;
-        List<ResolveInfo> out = new ArrayList<>();
-        for (PackageParser.Package pkg : pkgs) {
-            for (PackageParser.Service s : pkg.services) {
-                collectComponentMatch(out, s.intents, null, s, null, intent, resolvedType, flags);
+        return queryServices(intent, resolvedType, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static List<ResolveInfo> queryServices(Intent intent, String resolvedType, long flags,
+            PackageManagerAdapter.PackageReadRoute route) {
+        Map<PackageParser.Package, ForeignCandidate> prevForeign = sForeignBeforeScope.get();
+        sForeignBeforeScope.set(new java.util.IdentityHashMap<>());
+        try {
+            List<PackageParser.Package> pkgs = candidatePackages(intent, route);
+            if (pkgs.isEmpty()) return null;
+            List<ResolveInfo> out = new ArrayList<>();
+            for (PackageParser.Package pkg : pkgs) {
+                for (PackageParser.Service s : pkg.services) {
+                    collectComponentMatch(out, s.intents, null, s, null, intent, resolvedType, flags, route);
+                }
+            }
+            if (route.d2()) {
+                out.sort((a, b) -> {
+                    if (a.priority != b.priority) return Integer.compare(b.priority, a.priority);
+                    if (a.isDefault != b.isDefault) return a.isDefault ? -1 : 1;
+                    if (a.match != b.match) return Integer.compare(b.match, a.match);
+                    boolean sa = a.serviceInfo != null && a.serviceInfo.applicationInfo != null
+                            && (a.serviceInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                    boolean sb = b.serviceInfo != null && b.serviceInfo.applicationInfo != null
+                            && (b.serviceInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                    if (sa != sb) return sa ? -1 : 1;
+                    String pa = a.serviceInfo != null && a.serviceInfo.packageName != null ? a.serviceInfo.packageName : "";
+                    String pb = b.serviceInfo != null && b.serviceInfo.packageName != null ? b.serviceInfo.packageName : "";
+                    return pa.compareTo(pb);
+                });
+            }
+            return out;
+        } finally {
+            if (prevForeign == null) {
+                sForeignBeforeScope.remove();
+            } else {
+                sForeignBeforeScope.set(prevForeign);
             }
         }
-        return out;
     }
 
     public static List<ResolveInfo> queryProviders(Intent intent, String resolvedType, long flags) {
-        List<PackageParser.Package> pkgs = candidatePackages(intent);
-        if (pkgs.isEmpty()) return null;
-        List<ResolveInfo> out = new ArrayList<>();
-        for (PackageParser.Package pkg : pkgs) {
-            for (PackageParser.Provider p : pkg.providers) {
-                collectComponentMatch(out, p.intents, null, null, p, intent, resolvedType, flags);
+        return queryProviders(intent, resolvedType, flags, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static List<ResolveInfo> queryProviders(Intent intent, String resolvedType, long flags,
+            PackageManagerAdapter.PackageReadRoute route) {
+        Map<PackageParser.Package, ForeignCandidate> prevForeign = sForeignBeforeScope.get();
+        sForeignBeforeScope.set(new java.util.IdentityHashMap<>());
+        try {
+            List<PackageParser.Package> pkgs = candidatePackages(intent, route);
+            if (pkgs.isEmpty()) return null;
+            List<ResolveInfo> out = new ArrayList<>();
+            for (PackageParser.Package pkg : pkgs) {
+                for (PackageParser.Provider p : pkg.providers) {
+                    collectComponentMatch(out, p.intents, null, null, p, intent, resolvedType, flags, route);
+                }
+            }
+            if (route.d2()) {
+                out.sort((a, b) -> {
+                    if (a.priority != b.priority) return Integer.compare(b.priority, a.priority);
+                    if (a.isDefault != b.isDefault) return a.isDefault ? -1 : 1;
+                    if (a.match != b.match) return Integer.compare(b.match, a.match);
+                    boolean sa = a.providerInfo != null && a.providerInfo.applicationInfo != null
+                            && (a.providerInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                    boolean sb = b.providerInfo != null && b.providerInfo.applicationInfo != null
+                            && (b.providerInfo.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) != 0;
+                    if (sa != sb) return sa ? -1 : 1;
+                    String pa = a.providerInfo != null && a.providerInfo.packageName != null ? a.providerInfo.packageName : "";
+                    String pb = b.providerInfo != null && b.providerInfo.packageName != null ? b.providerInfo.packageName : "";
+                    return pa.compareTo(pb);
+                });
+            }
+            return out;
+        } finally {
+            if (prevForeign == null) {
+                sForeignBeforeScope.remove();
+            } else {
+                sForeignBeforeScope.set(prevForeign);
             }
         }
-        return out;
     }
 
     private static <II extends IntentFilter> void collectComponentMatch(
@@ -2257,7 +3356,8 @@ public final class AndroidPackageResolver {
             PackageParser.Activity act,      // activity OR receiver
             PackageParser.Service svc,
             PackageParser.Provider prov,
-            Intent intent, String resolvedType, long flags) {
+            Intent intent, String resolvedType, long flags,
+            PackageManagerAdapter.PackageReadRoute route) {
         // A disabled component is no result: AOSP's intent resolvers drop it in
         // newResult / allowFilterResult (isEnabledAndMatches), and an explicit
         // component goes through get*Info, which returns null for it.
@@ -2269,7 +3369,7 @@ public final class AndroidPackageResolver {
             String name = act != null ? act.className
                     : (svc != null ? svc.className : prov.className);
             if (name != null && name.equals(cls)) {
-                ResolveInfo ri = buildResolveInfo(act, svc, prov, null, 0, flags);
+                ResolveInfo ri = buildResolveInfo(act, svc, prov, null, 0, flags, route);
                 if (ri != null) out.add(ri);
             }
             return;
@@ -2278,7 +3378,7 @@ public final class AndroidPackageResolver {
         for (II f : filters) {
             int match = matchFilter(f, intent, resolvedType);
             if (match >= 0) {
-                ResolveInfo ri = buildResolveInfo(act, svc, prov, f, match, flags);
+                ResolveInfo ri = buildResolveInfo(act, svc, prov, f, match, flags, route);
                 if (ri != null) out.add(ri);
                 break;  // one ResolveInfo per component (AOSP semantics)
             }
@@ -2305,7 +3405,8 @@ public final class AndroidPackageResolver {
             PackageParser.Activity act,
             PackageParser.Service svc,
             PackageParser.Provider prov,
-            IntentFilter filter, int match, long flags) {
+            IntentFilter filter, int match, long flags,
+            PackageManagerAdapter.PackageReadRoute route) {
         int f = adjustFlags((int) flags);
         ResolveInfo ri = new ResolveInfo();
         android.content.pm.ComponentInfo ci;
@@ -2320,8 +3421,30 @@ public final class AndroidPackageResolver {
                     prov, f, FrameworkPackageUserState.DEFAULT, 0);
         }
         if (ci == null || ci.applicationInfo == null) return null;
+        PackageParser.Package owner = act != null ? act.owner : (svc != null ? svc.owner : prov.owner);
+        boolean foreignCore = GmsPackageQueries.foreignCoreCandidate(ci.packageName, route);
+        Map<PackageParser.Package, ForeignCandidate> scope = sForeignBeforeScope.get();
+        ForeignCandidate fc = (foreignCore && scope != null) ? scope.get(owner) : null;
+        BmsMinimalPackageRecord foreignBefore = fc != null ? fc.record() : null;
+        if (foreignCore && (foreignBefore == null || foreignBefore.status() != BmsMinimalPackageRecord.Status.PRESENT)) {
+            return null;
+        }
+        if (foreignCore || route.d2() || route.visibility()) {
+            if (act != null) ci = ri.activityInfo = new ActivityInfo((ActivityInfo) ci);
+            else if (svc != null) ci = ri.serviceInfo = new ServiceInfo((ServiceInfo) ci);
+            else ci = ri.providerInfo = new ProviderInfo((ProviderInfo) ci);
+            ci.applicationInfo = new ApplicationInfo(ci.applicationInfo);
+        }
         try {
-            normalize(ci);
+            normalize(ci, route);
+            if (route.d2() && (flags & PackageManager.MATCH_SYSTEM_ONLY) != 0
+                    && (ci.applicationInfo == null
+                        || (ci.applicationInfo.flags & ApplicationInfo.FLAG_SYSTEM) == 0)) {
+                return null;
+            }
+            if (foreignCore) {
+                foreignBefore.requireSame(GmsPackageQueries.admittedForeignRecord(ci.packageName, route));
+            }
         } catch (IsolatedSplitsFailure e) {
             // #131 part B: this component's isolatedSplits package cannot be
             // wired; drop it from the query (as get*Info answers null for it)
@@ -2329,13 +3452,22 @@ public final class AndroidPackageResolver {
             AdapterLog.e(TAG, "[RESOLVE] dropped " + ci.packageName + "/" + ci.name
                     + " from an intent query: " + e.getMessage());
             return null;
+        } catch (SecurityException | IllegalStateException unverified) {
+            if (foreignCore) return null;
+            throw unverified;
         }
-        PackageParser.Package owner = act != null ? act.owner : (svc != null ? svc.owner : prov.owner);
-        if (owner.splitNames != null && !currentSplitSnapshot(owner)) return null;
+        if (foreignCore) {
+            if (!foreignSplitSnapshotCurrent(fc)) return null;
+        } else {
+            if (owner.splitNames != null && !currentSplitSnapshot(owner)) return null;
+        }
         ri.filter = filter;
         ri.match = match;
         if (filter != null) {
             ri.priority = filter.getPriority();
+            if (route.d2()) {
+                ri.isDefault = filter.hasCategory(Intent.CATEGORY_DEFAULT);
+            }
         }
         return ri;
     }

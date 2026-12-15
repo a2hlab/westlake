@@ -1,0 +1,59 @@
+--- a/frameworks/base/core/java/android/app/ContextImpl.java
++++ b/frameworks/base/core/java/android/app/ContextImpl.java
+@@ -754,14 +754,10 @@
+-        final File declared = mPackageInfo.getDeviceProtectedDataDirFile();
+-        if (declared == null) return false;
+-        final File de = canonicalStoragePath(declared);
+-        if (!de.equals(declared.getAbsoluteFile()) || !de.isDirectory()) return false;
+-        if (".device_protected".equals(de.getName())) {
+-            final File ce = mPackageInfo.getCredentialProtectedDataDirFile();
+-            if (ce == null || !de.equals(new File(canonicalStoragePath(ce), ".device_protected"))) {
+-                return false;
+-            }
+-        }
+-        final File ownDeclared = d2PreferencesDataDir().getAbsoluteFile();
+-        final File ownRoot = canonicalStoragePath(ownDeclared);
+-        if (!ownRoot.equals(ownDeclared) || !ownRoot.isDirectory()
+-                || (isDeviceProtectedStorage() && !ownRoot.equals(de))) {
++        final File ceDeclared = mPackageInfo.getCredentialProtectedDataDirFile();
++        if (ceDeclared == null) return false;
++        final File ce = canonicalStoragePath(ceDeclared);
++        if (!ce.equals(ceDeclared.getAbsoluteFile())) return false;
++        final File nestedDe = new File(ce, ".device_protected");
++        final File declaredDe = mPackageInfo.getDeviceProtectedDataDirFile();
++        final File de = declaredDe == null ? nestedDe : declaredDe.getAbsoluteFile();
++        if (!de.equals(canonicalStoragePath(de)) || !nestedDe.equals(canonicalStoragePath(nestedDe))
++                || java.nio.file.Files.isSymbolicLink(de.toPath())
++                || java.nio.file.Files.isSymbolicLink(nestedDe.toPath())) {
+@@ -770,8 +766,12 @@
+-        if (!isDeviceProtectedStorage()) {
+-            final File ceDeclared = mPackageInfo.getCredentialProtectedDataDirFile();
+-            if (ceDeclared == null || !ownDeclared.equals(ceDeclared.getAbsoluteFile())) return false;
+-            // A distinct DE root is never a CE recovery context, including a
+-            // DE child nested under the ordinary app data directory.
+-            if (!ownRoot.equals(de) && (canonicalStoragePath(file).toPath().startsWith(de.toPath())
+-                    || canonicalStoragePath(SharedPreferencesImpl.makeBackupFile(file))
+-                            .toPath().startsWith(de.toPath()))) return false;
++        final File ownRoot = d2PreferencesDataDir().getAbsoluteFile();
++        if (!ownRoot.equals(canonicalStoragePath(ownRoot)) || !ownRoot.isDirectory()) return false;
++        if (isDeviceProtectedStorage()) {
++            if (!ownRoot.equals(de)) return false;
++        } else {
++            if (!ownRoot.equals(ce)) return false;
++            final File primary = canonicalStoragePath(file);
++            final File backup = canonicalStoragePath(SharedPreferencesImpl.makeBackupFile(file));
++            if (primary.toPath().startsWith(nestedDe.toPath())
++                    || backup.toPath().startsWith(nestedDe.toPath())
++                    || (!de.equals(ce) && (primary.toPath().startsWith(de.toPath())
++                            || backup.toPath().startsWith(de.toPath())))) return false;
+@@ -956,0 +957,10 @@
++        if (isDeviceProtectedStorage() && mPackageInfo != null) {
++            final File root = mPackageInfo.getDeviceProtectedDataDirFile();
++            final File ce = mPackageInfo.getCredentialProtectedDataDirFile();
++            if (root == null || ce == null || !root.isDirectory()
++                    || !root.getAbsoluteFile().equals(new File(canonicalStoragePath(ce), ".device_protected"))
++                    || !root.getAbsoluteFile().equals(canonicalStoragePath(root))) {
++                throw new IllegalStateException("Unverified device-protected preferences directory");
++            }
++            return root;
++        }

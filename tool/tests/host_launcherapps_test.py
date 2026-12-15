@@ -80,7 +80,9 @@ PERMISSION_MAPPER = BRIDGE / 'package-manager/java/PermissionMapper.java'
 PM_ADAPTER = BRIDGE / 'package-manager/java/PackageManagerAdapter.java'
 # PackageManagerAdapter's methods compiled as they are inside the PM fixture.
 PM_PARTS = ['    public java.util.List<String> queryActivityPackagesFromBms(String ohAction, long flags, int userId) {\n',
-            '    public Boolean isAndroidBundle(String packageName) {\n', '    private static boolean hasSa(int said) {\n']
+            '    public Boolean isAndroidBundle(String packageName) {\n',
+            '    private Boolean isAndroidBundle(String packageName, PackageReadRoute route) {\n',
+            '    private static boolean hasSa(int said) {\n']
 ORG_JSON = 'libcore/json/src/main/java/org/json'
 
 # The number of checks a passing run makes (a run with any other count is not a pass).
@@ -507,7 +509,7 @@ REPO_PINS = [
     (ROOT / 'src/ohos_patches/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/'
             'application_info.h.patch', '+    APP_ANDROID = 10,'),
     # PackageInfoBuilder: an OH-native ability from BMS has no ApplicationInfo.
-    (BRIDGE / 'package-manager/java/PackageInfoBuilder.java', '                ri.activityInfo = activityInfoFromAbility(abilityJson, bundleName, null);'),
+    (BRIDGE / 'package-manager/java/PackageInfoBuilder.java', '                ri.activityInfo = activityInfoFromAbility(abilityJson, bundleName, null, route);'),
     # The APK installer: filter actions verbatim, plus the OH launcher action for MAIN/LAUNCHER; no Android permission.
     (BMS_PATCH, '+                                for (const auto &act : ab["actions"]) {\n'
                 '+                                    skill.actions.push_back(act.get<std::string>());'),
@@ -542,7 +544,7 @@ def enabled_pin_kills_constant_true():
     return killed
 
 
-OH_ROOTS = ('~/oh', '~/oh', '~/os_source/oh.7.0.0.39')
+OH_ROOTS = ('~/ohos', '~/ohos', '~/ohos')
 CES = 'base/notification/common_event_service/'
 BMS = 'foundation/bundlemanager/bundle_framework/services/bundlemgr/src/'
 BMS_INNER = 'foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/'
@@ -1142,6 +1144,19 @@ PM_FIXTURE = '''class PackageManagerAdapter {
     public static final java.util.Map<String, Integer> states = new java.util.HashMap<>();
     public static final java.util.List<String> calls = new java.util.ArrayList<>();
     public static Runnable onUidQuery;
+    record PackageReadRoute(boolean admitted, boolean visibility, boolean content, boolean m403, boolean d2) {}
+    static PackageReadRoute packageReadRoute() { return new PackageReadRoute(false, false, false, false, false); }
+    static boolean admittedPackageReadEnabled() { return false; }
+    static BmsMinimalPackageRecord readAdmittedPackageMinimalRecord(String packageName) {
+        throw new AssertionError("LauncherApps OFF fixture reached authenticated BMS");
+    }
+    static BmsMinimalPackageRecord readAdmittedPackageMinimalRecord(String packageName, PackageReadRoute route) {
+        throw new AssertionError("LauncherApps OFF fixture reached authenticated BMS");
+    }
+    static class BmsMinimalPackageRecord {
+        enum Status { PRESENT, ABSENT, DENIED, READ_FAILED, DISABLED }
+        Status status() { throw new AssertionError("LauncherApps OFF fixture received authenticated record"); }
+    }
     private static final PackageManagerAdapter INSTANCE = new PackageManagerAdapter();
     public static PackageManagerAdapter getInstance() { return INSTANCE; }
 
@@ -1278,6 +1293,10 @@ PM_FIXTURE = '''class PackageManagerAdapter {
      * APP_ANDROID (10) for a bundle the APK installer installed, BundleType::APP (0) for an OH app; "" without a record
      * this caller can read.
      */
+    static String ohApplicationInfoJson(String pkg, PackageReadRoute route) {
+        return ohApplicationInfoJson(pkg);
+    }
+
     static String ohApplicationInfoJson(String pkg) {
         call("ohapp " + pkg);
         Pkg p = pkg == null ? null : installed.get(pkg);
@@ -2732,8 +2751,8 @@ MUTATIONS = [
     ('bundle type inverted', P, '            return app.getInt("bundleType") == 10;', '            return app.getInt("bundleType") != 10;'),
     ('a record without bundleType taken as OH-native', P, '            if (app == null || !app.has("bundleType")) {\n                return null;',
      '            if (app == null || !app.has("bundleType")) {\n                return false;'),
-    ('no record taken as OH-native', P, '        String json = ohApplicationInfoJson(packageName);\n        if (json == null || json.isEmpty()) {\n            return null;',
-     '        String json = ohApplicationInfoJson(packageName);\n        if (json == null || json.isEmpty()) {\n            return false;'),
+    ('no record taken as OH-native', P, '        String json = ohApplicationInfoJson(packageName, route);\n        if (json == null || json.isEmpty()) {\n            return null;',
+     '        String json = ohApplicationInfoJson(packageName, route);\n        if (json == null || json.isEmpty()) {\n            return false;'),
     ('bridge keeps a prefix past a non-object', P, '                if (!(ability instanceof org.json.JSONObject)) {\n                    AdapterLog.w(TAG, "queryActivityPackagesFromBms(" + ohAction + "): entry " + i + " is not an ability");\n                    return null;',
      '                if (!(ability instanceof org.json.JSONObject)) {\n                    AdapterLog.w(TAG, "queryActivityPackagesFromBms(" + ohAction + "): entry " + i + " is not an ability");\n                    break;'),
     ('bridge skips an entry without a bundle', P, '                    AdapterLog.w(TAG, "queryActivityPackagesFromBms(" + ohAction + "): entry " + i + " names no bundle");\n                    return null;',
@@ -3019,6 +3038,13 @@ def run(jdk, generated, sources, java=None):
                  # This binary exercises its own service with the unrelated GMS route closed.
                  'adapter/core/GmsM403Flags.java': 'package adapter.core; '
                                                   'final class GmsM403Flags { static boolean content() { return false; } }',
+                 'adapter/core/GmsM403Runtime.java': 'package adapter.core; '
+                                                     'public final class GmsM403Runtime { public static String preparedPackageName() { return null; } }',
+                 'adapter/packagemanager/GmsPackageQueries.java': 'package adapter.packagemanager; '
+                                                                  'final class GmsPackageQueries { '
+                                                                  'static boolean foreignCoreCandidate(String n, PackageManagerAdapter.PackageReadRoute r) { return false; } '
+                                                                  'static PackageManagerAdapter.BmsMinimalPackageRecord admittedForeignRecord(String n, PackageManagerAdapter.PackageReadRoute r) { throw new AssertionError("OFF fixture"); } '
+                                                                  'static boolean isBoundOwnPackage(String n) { return false; } }',
                       'adapter/packagemanager/PermissionMapper.java': sources[PERMISSION_MAPPER],
                       'Main.java': HARNESS})
         for name, text in files.items():

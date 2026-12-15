@@ -113,30 +113,30 @@
 +    private boolean hasD2PreferencesRecoveryRoot(File file) {
 +        if (mPackageInfo == null) return false;
 +        checkD2StorageOwner();
-+        final File declared = mPackageInfo.getDeviceProtectedDataDirFile();
-+        if (declared == null) return false;
-+        final File de = canonicalStoragePath(declared);
-+        if (!de.equals(declared.getAbsoluteFile()) || !de.isDirectory()) return false;
-+        if (".device_protected".equals(de.getName())) {
-+            final File ce = mPackageInfo.getCredentialProtectedDataDirFile();
-+            if (ce == null || !de.equals(new File(canonicalStoragePath(ce), ".device_protected"))) {
-+                return false;
-+            }
-+        }
-+        final File ownDeclared = d2PreferencesDataDir().getAbsoluteFile();
-+        final File ownRoot = canonicalStoragePath(ownDeclared);
-+        if (!ownRoot.equals(ownDeclared) || !ownRoot.isDirectory()
-+                || (isDeviceProtectedStorage() && !ownRoot.equals(de))) {
++        final File ceDeclared = mPackageInfo.getCredentialProtectedDataDirFile();
++        if (ceDeclared == null) return false;
++        final File ce = canonicalStoragePath(ceDeclared);
++        if (!ce.equals(ceDeclared.getAbsoluteFile())) return false;
++        final File nestedDe = new File(ce, ".device_protected");
++        final File declaredDe = mPackageInfo.getDeviceProtectedDataDirFile();
++        final File de = declaredDe == null ? nestedDe : declaredDe.getAbsoluteFile();
++        if (!de.equals(canonicalStoragePath(de)) || !nestedDe.equals(canonicalStoragePath(nestedDe))
++                || java.nio.file.Files.isSymbolicLink(de.toPath())
++                || java.nio.file.Files.isSymbolicLink(nestedDe.toPath())) {
 +            return false;
 +        }
-+        if (!isDeviceProtectedStorage()) {
-+            final File ceDeclared = mPackageInfo.getCredentialProtectedDataDirFile();
-+            if (ceDeclared == null || !ownDeclared.equals(ceDeclared.getAbsoluteFile())) return false;
-+            // A distinct DE root is never a CE recovery context, including a
-+            // DE child nested under the ordinary app data directory.
-+            if (!ownRoot.equals(de) && (canonicalStoragePath(file).toPath().startsWith(de.toPath())
-+                    || canonicalStoragePath(SharedPreferencesImpl.makeBackupFile(file))
-+                            .toPath().startsWith(de.toPath()))) return false;
++        final File ownRoot = d2PreferencesDataDir().getAbsoluteFile();
++        if (!ownRoot.equals(canonicalStoragePath(ownRoot)) || !ownRoot.isDirectory()) return false;
++        if (isDeviceProtectedStorage()) {
++            if (!ownRoot.equals(de)) return false;
++        } else {
++            if (!ownRoot.equals(ce)) return false;
++            final File primary = canonicalStoragePath(file);
++            final File backup = canonicalStoragePath(SharedPreferencesImpl.makeBackupFile(file));
++            if (primary.toPath().startsWith(nestedDe.toPath())
++                    || backup.toPath().startsWith(nestedDe.toPath())
++                    || (!de.equals(ce) && (primary.toPath().startsWith(de.toPath())
++                            || backup.toPath().startsWith(de.toPath())))) return false;
 +        }
 +        checkD2PreferencesFile(ownRoot, file);
 +        checkD2PreferencesFile(ownRoot, SharedPreferencesImpl.makeBackupFile(file));
@@ -315,11 +315,21 @@
          if ((mode & Context.MODE_MULTI_PROCESS) != 0 ||
              getApplicationInfo().targetSdkVersion < android.os.Build.VERSION_CODES.HONEYCOMB) {
              // If somebody else (some other process) changed the prefs
-@@ -679,6 +953,36 @@
+@@ -679,6 +953,46 @@
          return sp;
      }
 
 +    private File d2PreferencesDataDir() {
++        if (isDeviceProtectedStorage() && mPackageInfo != null) {
++            final File root = mPackageInfo.getDeviceProtectedDataDirFile();
++            final File ce = mPackageInfo.getCredentialProtectedDataDirFile();
++            if (root == null || ce == null || !root.isDirectory()
++                    || !root.getAbsoluteFile().equals(new File(canonicalStoragePath(ce), ".device_protected"))
++                    || !root.getAbsoluteFile().equals(canonicalStoragePath(root))) {
++                throw new IllegalStateException("Unverified device-protected preferences directory");
++            }
++            return root;
++        }
 +        try {
 +            return getDataDir();
 +        } catch (IllegalStateException | SecurityException denied) {
@@ -352,7 +362,7 @@
      @RavenwoodIgnore(blockedBy = UserManager.class)
      private void credentialProtectedStorageCheck() {
          if (getApplicationInfo().targetSdkVersion >= android.os.Build.VERSION_CODES.O) {
-@@ -772,19 +1076,25 @@
+@@ -772,19 +1086,25 @@
 
      @Override
      public boolean moveSharedPreferencesFrom(Context sourceContext, String name) {
@@ -385,7 +395,7 @@
              }
              return res != -1;
          }
-@@ -792,19 +1102,22 @@
+@@ -792,19 +1112,22 @@
 
      @Override
      public boolean deleteSharedPreferences(String name) {
@@ -413,13 +423,17 @@
          }
      }
 
-@@ -3550,7 +3863,8 @@
+@@ -3550,11 +3873,12 @@
          return mResources.getDisplayAdjustments();
      }
 
 -    private static boolean d2StorageEnabled() {
 +    @RavenwoodKeep
 +    static boolean d2StorageEnabled() {
-         return false;
+         try {
+             return android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", false);
+         } catch (IllegalArgumentException denied) {
+             return false;
+         }
      }
 

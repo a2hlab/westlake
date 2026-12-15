@@ -1063,7 +1063,7 @@ bool ApkInstaller::CopyApk(const std::string& src, const std::string& dst) {
 bool ApkInstaller::ExtractNativeLibs(const std::string& apkPath,
                                       const std::string& libDir,
                                       const std::string& primaryAbiArg) {
-    // GMS part A review r2: "strict:<abi>" (libbms passes it only with persist.nanhaiplus.bms.isolated_splits on)
+    // GMS part A review r2: "strict:<abi>" (libbms passes it only with D2 on and the split-facts entry available)
     // makes any library that cannot be read, written or verified fail the extraction.  A plain <abi> extracts and
     // answers exactly as before (a failed entry is skipped, success reported); T81 decides whether strict becomes
     // the default.

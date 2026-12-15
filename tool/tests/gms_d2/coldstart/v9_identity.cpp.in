@@ -1,0 +1,52 @@
+#include <cstdint>
+#include <iostream>
+#include <string>
+
+struct Bundle {
+    std::string name = "com.google.android.gms";
+    int32_t uid = 20000102, appIndex = 0, installTime = 1, updateTime = 9;
+    struct Application {
+        int32_t uid = 20000102, bundleType = 10, appIndex = 0, accessTokenId = 42;
+        bool enabled = true;
+        std::string codePath = "/apk";
+    } applicationInfo;
+};
+
+bool valid(Bundle info, int reply)
+{
+    const std::string bundle = "com.google.android.gms";
+    constexpr int32_t user = 100, userRange = 200000, peerUid = 20000102;
+    [[maybe_unused]] constexpr int32_t androidBundleType = 10;
+    return !(PRODUCTION_V9);
+}
+
+int main()
+{
+    struct Test {
+        const char* name;
+        int reply;
+        void (*change)(Bundle&);
+    };
+    const Test table[] = {
+        {"v9-failed", 1, [](Bundle&) {}},
+        {"other-bundle", 0, [](Bundle& b) { b.name = "other"; }},
+        {"other-user", 0, [](Bundle& b) { b.uid += 200000; b.applicationInfo.uid += 200000; }},
+        {"nonprimary-bundle", 0, [](Bundle& b) { b.appIndex = 1; }},
+        {"nonprimary-application", 0, [](Bundle& b) { b.applicationInfo.appIndex = 1; }},
+        {"nonandroid", 0, [](Bundle& b) { b.applicationInfo.bundleType = 0; }},
+        {"disabled", 0, [](Bundle& b) { b.applicationInfo.enabled = false; }},
+    };
+    if (!valid(Bundle{}, 0)) {
+        std::cerr << "V9_ASSERT rejected valid record\n";
+        return 1;
+    }
+    for (const auto& test : table) {
+        Bundle record;
+        test.change(record);
+        if (valid(record, test.reply)) {
+            std::cerr << "V9_ASSERT accepted " << test.name << '\n';
+            return 1;
+        }
+    }
+    std::cout << "UR1-636-A PASS v9-native identity table\n";
+}

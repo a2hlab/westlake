@@ -67,9 +67,12 @@ public final class GmsM403Runtime {
     }
 
     public static BmsInstallationIdentity principal() {
+        return principal(GmsM403Flags.anyEnabled());
+    }
+    public static BmsInstallationIdentity principal(boolean m403Enabled) {
         Session s=session;BmsInstallationIdentity identity=s==null?pending:s.identity;
         if(identity==null||identity.uid!=Process.myUid())throw new IllegalStateException("No proven process owner");
-        if(!GmsM403Flags.anyEnabled())throw new IllegalStateException("M4-03 disabled");
+        if(!m403Enabled)throw new IllegalStateException("M4-03 disabled");
         identity.requireSame(PackageManagerAdapter.d2InstalledIdentity(identity.packageName));
         return identity;
     }

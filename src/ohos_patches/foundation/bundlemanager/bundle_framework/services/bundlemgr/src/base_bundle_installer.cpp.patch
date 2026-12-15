@@ -1178,27 +1178,21 @@
 +
 +// ---------------------------------------------------------------------------------------------------------------
 +// GMS part A (apk_installation_design_v3 5.10): APK sets whose base declares android:isolatedSplits.
-+// Off by default: while persist.nanhaiplus.bms.isolated_splits is not "true", AdapterCheckApkSet refuses such a set
-+// exactly as #131 does.  The switch is set only by the deploy that also ships part B (the app-process
++// Off by default: when D2 is disabled, AdapterCheckApkSet refuses such a set
++// exactly as #131 does. D2 is enabled only with part B (the app-process
 +// splitDependencies), so an accepted isolated app can always load.  When on, the facts an isolated set needs come
 +// from libapk_installer's oh_adapter_apk_isolated_facts (a bounded, namespace-aware reader of each member's
 +// manifest; the ordinary member JSON and every non-isolated set are unchanged).
 +// ---------------------------------------------------------------------------------------------------------------
 +using AdapterFactsFn = int (*)(const char *, char *, int);
-+constexpr const char *ADAPTER_ISOLATED_SPLITS_PARAM = "persist.nanhaiplus.bms.isolated_splits";
-+
-+static bool AdapterIsolatedSplitsEnabled()
-+{
-+    return OHOS::system::GetBoolParameter(ADAPTER_ISOLATED_SPLITS_PARAM, false);
-+}
 +
 +// Review r2 of #242: whether a member's native libraries must extract completely or fail the install -- only with
 +// the switch on, and only with a libapk_installer that has the facts entry (it is the one that understands the
 +// "strict:" ABI form; an older one would read it as an ABI directory and extract nothing).  Off: as on main.
 +// T81 decides whether strict becomes the default.
-+static bool AdapterStrictLibs(AdapterFactsFn factsFn)
++static bool AdapterStrictLibs(AdapterFactsFn factsFn, bool isolatedOn)
 +{
-+    return AdapterIsolatedSplitsEnabled() && factsFn != nullptr;
++    return isolatedOn && factsFn != nullptr;
 +}
 +
 +// the ABI argument of an APK_NATIVE_LIBS extraction: "strict:<abi>" when strict, else the ABI as on main
@@ -1529,13 +1523,14 @@
 +// does over all code paths: the first device ABI (device preference order) that any member
 +// carries.  A set with native code but none for a supported ABI is refused
 +// (INSTALL_FAILED_NO_MATCHING_ABIS); a set without native code gets an empty ABI.
-+// GMS part A: with persist.nanhaiplus.bms.isolated_splits on, a set whose base is isolated (by the member JSON or by
++// GMS part A: with persist.oh.adapter.gms_d2 on, a set whose base is isolated (by the member JSON or by
 +// its facts) is checked by AdapterCheckIsolatedSet instead of refused (factsFn: libapk_installer's
 +// oh_adapter_apk_isolated_facts, nullptr when that library has none).
 +// Signatures are not examined here, exactly as for a single APK; this function neither adds nor
 +// removes any signature check.
 +static bool AdapterCheckApkSet(const std::vector<AdapterApkMember> &members,
-+    std::vector<const AdapterApkMember *> &splits, std::string &packageAbi, AdapterFactsFn factsFn)
++    std::vector<const AdapterApkMember *> &splits, std::string &packageAbi, AdapterFactsFn factsFn,
++    bool isolatedOn)
 +{
 +    using T = AdapterJsonType;
 +    const nlohmann::json *base = nullptr;
@@ -1595,7 +1590,6 @@
 +        LOG_E(BMS_TAG_INSTALLER, "apk set: required split missing for %{public}s", pkg.c_str());
 +        return false;
 +    }
-+    const bool isolatedOn = AdapterIsolatedSplitsEnabled();
 +    if (!isolatedOn && !splits.empty() && base->value("isolatedSplits", false)) {
 +        LOG_E(BMS_TAG_INSTALLER, "apk set: %{public}s declares isolatedSplits; isolated split loading "
 +            "(splitDependencies) is not supported, set of base + %{public}zu split(s) refused", pkg.c_str(), splits.size());
@@ -3794,10 +3788,17 @@
 +            if (!AdapterParseMembers(bundlePaths, installParam.userId, fn, adapterMembers)) {
 +                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
 +            }
++            bool d2Readable = false;
++            // Keep split validation, strict extraction and UID admission on the same policy snapshot.
++            const bool gmsSwitch = BundleDataMgr::GmsSharedUidEnabled(&d2Readable);
++            if (!d2Readable) {
++                LOG_E(BMS_TAG_INSTALLER, "Android install: D2 rollout state UNKNOWN");
++                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++            }
 +            AdapterFactsFn adapterFactsFn = reinterpret_cast<AdapterFactsFn>(dlsym(handle, "oh_adapter_apk_isolated_facts"));
 +            std::vector<const AdapterApkMember *> adapterSplits;
 +            std::string adapterPackageAbi;
-+            if (!AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn)) {
++            if (!AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, gmsSwitch)) {
 +                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
 +            }
 +            const auto base = std::find_if(adapterMembers.begin(), adapterMembers.end(), [](const auto &member) {
@@ -3854,7 +3855,6 @@
 +                }
 +                pageCandidate = admission == 0;
 +            }
-+            const bool gmsSwitch = BundleDataMgr::GmsSharedUidEnabled();
 +            const bool gmsPackage = BundleDataMgr::IsGmsPackage(candidate);
 +            const bool vendingPackage = candidate == ADAPTER_VENDING_PACKAGE;
 +            bool protectedRequest = false;
@@ -3941,7 +3941,7 @@
 +                adapterSplits.clear();
 +                adapterMembers.clear();
 +                if (!AdapterParseMembers(bundlePaths, installParam.userId, fn, adapterMembers) ||
-+                    !AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn)) {
++                    !AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, gmsSwitch)) {
 +                    return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
 +                }
 +                if (!std::all_of(adapterMembers.begin(), adapterMembers.end(), [&candidate](const auto &member) {
@@ -4017,7 +4017,7 @@
 +                adapterSplits.clear();
 +                adapterMembers.clear();
 +                if (!AdapterParseMembers(deploymentPaths, installParam.userId, fn, adapterMembers) ||
-+                    !AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn)) {
++                    !AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, gmsSwitch)) {
 +                    return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
 +                }
 +                if (std::any_of(adapterSplits.begin(), adapterSplits.end(), isFeature)) {
@@ -4025,7 +4025,7 @@
 +                }
 +            }
 +            bool adapterBaseInstalled = false;
-+            const bool adapterStrictLibs = AdapterStrictLibs(adapterFactsFn);
++            const bool adapterStrictLibs = AdapterStrictLibs(adapterFactsFn, gmsSwitch);
 +            for (auto &adapterMember : adapterMembers) {
 +                const std::string &p = adapterMember.first;
 +                if (!adapterMember.second.value("splitName", std::string()).empty()) {

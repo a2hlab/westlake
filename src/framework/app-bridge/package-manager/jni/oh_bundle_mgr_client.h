@@ -49,6 +49,7 @@ public:
     std::string getBundleInfo(const std::string& bundleName, int32_t flags);
 
     /** Fresh committed BMS identity; never served by the ordinary query cache. */
+    std::string getAdmittedPackageMinimalRecord(const std::string& bundleName);
     std::string getCommittedInstallation(const std::string& bundleName = {});
     /** Token-free authoritative Android catalogue, or empty UNKNOWN (never cached). */
     std::string getAndroidCatalogue(const std::string& selfPackage);

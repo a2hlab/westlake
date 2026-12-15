@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdarg>
 #include <memory>
 #include <mutex>
@@ -221,6 +222,8 @@ struct FakeNetsys {
     std::vector<std::pair<Reply, std::vector<std::string>>> script;  // per connection; the last entry repeats
     bool unterminated = false;       // fill slot 0 with all 51 bytes, no NUL
     std::atomic<int> connections{0};
+    std::mutex connMutex;
+    std::condition_variable connCv;
     oh_adapter::NetsysRequestInfo request{};
     int listener = -1;
     std::thread thread;
@@ -243,7 +246,12 @@ struct FakeNetsys {
             if (fd < 0) {
                 return;  // Stop() closed the listener
             }
-            const int i = connections++;
+            int i = 0;
+            {
+                std::lock_guard<std::mutex> lock(connMutex);
+                i = connections++;
+            }
+            connCv.notify_all();
             if (!script.empty()) {
                 const auto& step = script[std::min<size_t>(i, script.size() - 1)];
                 reply = step.first;
@@ -292,6 +300,11 @@ struct FakeNetsys {
             send(fd, out, length, kNoSignal);
         }
         close(fd);
+    }
+    bool WaitConnections(int target, std::chrono::milliseconds timeout)
+    {
+        std::unique_lock<std::mutex> lock(connMutex);
+        return connCv.wait_for(lock, timeout, [&] { return connections.load() >= target; });
     }
     void Stop()
     {
@@ -516,9 +529,26 @@ static int RefreshScenario(const std::string& mode)
         netsys.script = {{Reply::Servers, a}, {Reply::Servers, {"*"}}};
         netsys.Start();
         OH_SyncBionicDnsFromOH();
-        usleep(1000 * 1000);
-        Check(Events() == Strings({"W0:192.0.2.53"}) && netsys.connections.load() >= 4,
-              "refresh: an unusable reply neither flushes nor writes");
+        const bool reached = netsys.WaitConnections(4, std::chrono::milliseconds(10000));
+        const int conns = netsys.connections.load();
+        const Strings events = Events();
+        auto failWithState = [&](const char* reason) {
+            std::string joined;
+            for (const auto& e : events) {
+                joined += (joined.empty() ? "" : ",") + e;
+            }
+            std::fprintf(stderr, "FAIL %s (connections=%d events=[%s])\n", reason, conns, joined.c_str());
+            std::exit(1);
+        };
+        if (!reached || conns < 4) {
+            failWithState("refresh: an unusable reply kept refreshing (connections < 4)");
+        }
+        if (std::count(events.begin(), events.end(), "F0") != 0) {
+            failWithState("refresh: an unusable reply neither flushes nor writes (unexpected flush)");
+        }
+        if (events != Strings({"W0:192.0.2.53"})) {
+            failWithState("refresh: an unusable reply neither flushes nor writes (unexpected write)");
+        }
     } else if (mode == "refresh-retry-initial") {  // the first Bionic write fails: the refresher writes again
         Reset(201, 0);
         netsys.script = {{Reply::Servers, a}};

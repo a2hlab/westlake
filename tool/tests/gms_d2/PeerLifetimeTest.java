@@ -24,12 +24,21 @@ final class PeerLifetimeTest {
                 if (accepted.peer().pid != child.pid() || !accepted.peerProcessAlive()) {
                     throw new AssertionError("socket peer was not the live child");
                 }
-                child.getOutputStream().close();
-                if (!child.waitFor(5, TimeUnit.SECONDS) || child.exitValue() != 0) {
-                    throw new IOException("peer child did not exit normally");
-                }
-                if (accepted.peerProcessAlive()) {
-                    throw new AssertionError("socket still authenticated the exited peer");
+                int pidFd = accepted.openPeerPidFd();
+                try {
+                    if (!D2UnixSocket.pidFdMatchesLiveProcess(pidFd, (int) child.pid())) {
+                        throw new AssertionError("delegated pidfd did not match its live peer");
+                    }
+                    child.getOutputStream().close();
+                    if (!child.waitFor(5, TimeUnit.SECONDS) || child.exitValue() != 0) {
+                        throw new IOException("peer child did not exit normally");
+                    }
+                    if (accepted.peerProcessAlive()
+                            || D2UnixSocket.pidFdMatchesLiveProcess(pidFd, (int) child.pid())) {
+                        throw new AssertionError("socket or delegated pidfd authenticated its exited peer");
+                    }
+                } finally {
+                    D2UnixSocket.closeDescriptor(pidFd);
                 }
             } finally {
                 if (child.isAlive()) child.destroyForcibly().waitFor();

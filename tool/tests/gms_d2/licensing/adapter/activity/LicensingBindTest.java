@@ -268,6 +268,9 @@ public final class LicensingBindTest {
         ActivityThread.application.applicationInfo().sourceDir = apk + ".stale";
         D2RemoteServiceBindings.start(ActivityThread.application, VENDING);
         check(D2UnixSocket.listens.get() == 0, "wrong-path-listener");
+        ActivityThread.application.applicationInfo().sourceDir = null;
+        D2RemoteServiceBindings.start(ActivityThread.application, VENDING);
+        check(D2UnixSocket.listens.get() == 0, "missing-path-listener");
         asApp(owner, OWNER_PID);
         String boundProcess = SchedulerBindProjection.bindProcess(VENDING, VENDING, appInfo(owner));
         check(VENDING.equals(boundProcess), "main-bind-process");
@@ -442,6 +445,174 @@ public final class LicensingBindTest {
                 && !D2UnixSocket.accepting(address), "listener-generation-drift");
     }
 
+    private static String hostProcess(String pkg, String process) throws Exception {
+        return hostProcess(pkg, process, null);
+    }
+
+    private static String hostProcess(String pkg, String process, String appProcess) throws Exception {
+        var info = new ServiceInfo();
+        info.packageName = pkg;
+        info.name = pkg + ".Svc";
+        info.processName = process;
+        info.applicationInfo = new ApplicationInfo();
+        info.applicationInfo.processName = appProcess;
+        var method = D2RemoteServiceBindings.class.getDeclaredMethod("processName", ServiceInfo.class);
+        method.setAccessible(true);
+        return (String) method.invoke(null, info);
+    }
+
+    /** Both D2 ends name a GMS Chimera service's host the same way: GMS's one D2 process (PR-M1-a). */
+    private void gmsHost() throws Exception {
+        String gms = "com.google.android.gms";
+        GmsD2Feature.on = true;
+        for (String chimera : List.of(gms + ".persistent", gms + ".unstable", gms + ".ui", gms,
+                gms + ":any-declared-label")) {
+            check(gms.equals(hostProcess(gms, chimera)), "gms-chimera-host:" + chimera);
+        }
+        check(gms.equals(hostProcess(gms, gms + ".persistent", gms + ".host")),
+                "gms-host-registered-process");
+        check(BACKGROUND.equals(hostProcess(VENDING, BACKGROUND)), "gms-host-keeps-vending-background");
+        check("com.google.android.gsf.x".equals(hostProcess("com.google.android.gsf", "com.google.android.gsf.x")),
+                "gms-host-only-gms");
+        GmsD2Feature.on = false;
+        check((gms + ".persistent").equals(hostProcess(gms, gms + ".persistent")), "gms-host-feature-off");
+        GmsD2Feature.on = true;
+    }
+
+    private void gmsSocketOwner(boolean wrongUid) throws Exception {
+        String gms = "com.google.android.gms";
+        // BMS and the verified APK agree on a signer, but it is Vending's signer.
+        var impostor = installation(gms, OWNER_UID, 101, VENDING_PIN, 1);
+        PackageManagerAdapter.INSTALLED.put(gms, impostor);
+        PackageManagerAdapter.PROCESSES.put(OWNER_PID, impostor);
+        AndroidPackageResolver.MANIFESTS.put(gms, manifest(official));
+        if (wrongUid) {
+            impostor = installation(gms, CALLER_UID + 1, 101, VENDING_PIN, 1);
+        }
+        asApp(impostor, OWNER_PID);
+        String address = D2SocketTransport.address(OWNER_UID, gms);
+        try (var listener = D2UnixSocket.listen(address)) {
+            asApp(caller, CALLER_PID);
+            var target = new Target(new App(gms, OWNER_UID), gms + "/Service", gms, true, null);
+            try (var pending = D2AndroidHandleTransport.runtime().begin(
+                    new App(CALLER, CALLER_UID), Kind.SERVICE, target, "")) {
+                throw new AssertionError("unverified GMS socket accepted");
+            } catch (IOException refused) {
+                if (wrongUid) {
+                    check("D2 service socket owner unverified".equals(refused.getMessage())
+                                    && refused.getCause() instanceof SecurityException, "wrong-uid-reason");
+                }
+            }
+            try (var accepted = listener.accept()) {
+                check(accepted.receive(false) == null,
+                        wrongUid ? "wrong-uid-received-hello" : "wrong-signer-received-hello");
+            }
+        }
+    }
+
+    private void reusedSocketPeer() throws Exception {
+        String address = D2SocketTransport.address(OWNER_UID, VENDING);
+        var lookups = new AtomicInteger();
+        PackageManagerAdapter.afterProcessLookup = pid -> {
+            if (lookups.incrementAndGet() == 2) {
+                // The replacement still satisfies a fresh UID/PID/token lookup. The original
+                // socket peer's lifetime evidence must nevertheless report that it exited.
+                D2UnixSocket.retiredPeerPid = pid;
+            }
+        };
+        asApp(owner, OWNER_PID);
+        try (var listener = D2UnixSocket.listen(address)) {
+            asApp(caller, CALLER_PID);
+            var target = new Target(new App(VENDING, OWNER_UID), VENDING + "/Service", VENDING, true, null);
+            try (var pending = D2AndroidHandleTransport.runtime().begin(
+                    new App(CALLER, CALLER_UID), Kind.SERVICE, target, "")) {
+                throw new AssertionError("recycled socket peer accepted");
+            } catch (IOException refused) {
+                check(lookups.get() == 2, "pid-reuse-window-not-exercised");
+            }
+            try (var accepted = listener.accept()) {
+                check(accepted.receive(false) == null, "recycled-peer-received-hello");
+            }
+        }
+    }
+
+    private static ServiceInfo service(String pkg, String process, String appProcess, int uid, int flags) {
+        var info = new ServiceInfo();
+        info.packageName = pkg;
+        info.name = pkg + ".Svc";
+        info.processName = process;
+        info.flags = flags;
+        info.applicationInfo = new ApplicationInfo();
+        info.applicationInfo.uid = uid;
+        info.applicationInfo.processName = appProcess;
+        return info;
+    }
+
+    // Reflection: the --contrast-return-base replay compiles these fixtures against an older tree.
+    private static boolean local(boolean d2, String own, String self, ServiceInfo si) throws Exception {
+        var decide = ClassifierProjection.class.getDeclaredMethod("resolvedKind", boolean.class, String.class,
+                String.class, ComponentName.class, ServiceInfo.class, int.class,
+                java.util.function.BooleanSupplier.class);
+        decide.setAccessible(true);
+        return decide.invoke(null, d2, own, self, new ComponentName(si.packageName, si.name), si, OWNER_UID,
+                (java.util.function.BooleanSupplier) () -> false).toString().equals("LOCAL_ANDROID");
+    }
+
+    private static boolean rejectsExternalFlag(long flags, ServiceInfo si) throws Exception {
+        var method = D2RemoteServiceBindings.class.getDeclaredMethod("rejectsExternalFlag", long.class,
+                ServiceInfo.class);
+        method.setAccessible(true);
+        return (Boolean) method.invoke(null, flags, si);
+    }
+
+    private static int localBindRefusal(long flags, ServiceInfo si, String instance, int user) throws Exception {
+        var method = D2RemoteServiceBindings.class.getDeclaredMethod("localBindRefusal", long.class,
+                ServiceInfo.class, String.class, int.class);
+        method.setAccessible(true);
+        return (Integer) method.invoke(null, flags, si, instance, user);
+    }
+
+    /** PR-M1-a: the production classifier decision (ServiceTargetClassifier.resolvedKind). */
+    private void gmsClassifier() throws Exception {
+        String gms = "com.google.android.gms";
+        check(local(true, gms, gms, service(gms, gms + ".persistent", null, OWNER_UID, 0)),
+                "gms-classifier-chimera-local");
+        check(local(true, gms, gms, service(gms, gms + ".ui", gms + ".host", OWNER_UID, 0)),
+                "gms-classifier-registered-process");
+        check(!local(false, gms, gms, service(gms, gms + ".persistent", null, OWNER_UID, 0)),
+                "gms-classifier-feature-off");
+        check(!local(true, gms, gms, service(gms, gms + ".persistent", null, OWNER_UID,
+                ServiceInfo.FLAG_ISOLATED_PROCESS)), "gms-classifier-isolated");
+        check(!local(true, gms, gms, service(gms, gms + ".persistent", null, OWNER_UID + 7, 0)),
+                "gms-classifier-other-uid");
+        check(!local(true, VENDING, VENDING, service(VENDING, BACKGROUND, null, OWNER_UID, 0)),
+                "gms-classifier-keeps-vending-background");
+        var plain = service(gms, gms + ".persistent", null, OWNER_UID, 0);
+        var external = service(gms, gms + ".persistent", null, OWNER_UID, ServiceInfo.FLAG_EXTERNAL_SERVICE);
+        check(rejectsExternalFlag(Context.BIND_EXTERNAL_SERVICE_LONG, plain)
+                && rejectsExternalFlag(Integer.toUnsignedLong(Context.BIND_EXTERNAL_SERVICE), plain),
+                "external-flag-refused");
+        check(!rejectsExternalFlag(Context.BIND_EXTERNAL_SERVICE_LONG, external)
+                && !rejectsExternalFlag(Context.BIND_AUTO_CREATE, plain), "external-flag-allowed");
+        // The in-process route refuses what the D2 route refused for a Chimera service it now hosts.
+        asApp(owner, OWNER_PID);
+        int ownUser = owner.user();
+        check(localBindRefusal(Context.BIND_EXTERNAL_SERVICE_LONG, plain, null, ownUser) == -1,
+                "local-external-refused");
+        check(localBindRefusal(Context.BIND_AUTO_CREATE, plain, "named", ownUser) == 0, "local-instance-refused");
+        check(localBindRefusal(Context.BIND_AUTO_CREATE, plain, null, ownUser + 1) == 0, "local-user-refused");
+        check(localBindRefusal(Context.BIND_AUTO_CREATE, plain, null, ownUser) == 1, "local-plain-admitted");
+        check(localBindRefusal(0, plain, null, ownUser) == 0, "local-no-auto-create-refused");
+        check(localBindRefusal(0, service(gms, gms, null, OWNER_UID, 0), null, ownUser) == 1,
+                "local-main-process-no-auto-create-unchanged");
+        var main = service(gms, gms, null, OWNER_UID, 0);
+        check(localBindRefusal(Context.BIND_AUTO_CREATE, main, "named", ownUser + 1) == 1,
+                "local-main-process-unchanged");
+        GmsD2Feature.on = false;
+        check(localBindRefusal(Context.BIND_AUTO_CREATE, plain, "named", ownUser) == 1, "local-d2-off-unchanged");
+        GmsD2Feature.on = true;
+    }
+
     public static void main(String[] args) throws Exception {
         var test = new LicensingBindTest(Path.of(args[0]), Path.of(args[1]));
         switch (args[2]) {
@@ -451,6 +622,11 @@ public final class LicensingBindTest {
             case "main-rejects-background" -> test.mainRejectsBackground();
             case "commit-catalogue" -> test.commitCatalogue();
             case "listener-generation" -> test.listenerGeneration();
+            case "gms-host" -> test.gmsHost();
+            case "gms-classifier" -> test.gmsClassifier();
+            case "gms-socket-uid" -> test.gmsSocketOwner(true);
+            case "gms-socket-signer" -> test.gmsSocketOwner(false);
+            case "socket-peer-reused" -> test.reusedSocketPeer();
             default -> throw new IllegalArgumentException(args[2]);
         }
         System.out.println("PASS " + args[2]);

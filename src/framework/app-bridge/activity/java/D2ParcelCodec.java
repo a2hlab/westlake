@@ -198,6 +198,7 @@ final class D2ParcelCodec {
         int length = layout.length();
         int count = layout.count();
         int[] fds = frame.descriptors();
+        int parcelFdCount = frame.parcelDescriptorCount();
         int next = 0;
         int used = 0;
         wire.position(20 + length);
@@ -215,7 +216,7 @@ final class D2ParcelCodec {
             if ((offset & 3) != 0 || offset < next || offset > length - size) {
                 throw new IOException("Invalid D2 Parcel object");
             }
-            if (kind == FD && (value != used || used++ >= fds.length)) {
+            if (kind == FD && (value != used || used++ >= parcelFdCount)) {
                 throw new IOException("Unexpected D2 Parcel FD index");
             }
             for (int j = 20 + offset; j < 20 + offset + size; j++) {
@@ -223,7 +224,7 @@ final class D2ParcelCodec {
             }
             next = offset + size;
         }
-        if (used != fds.length) throw new IOException("Unreferenced D2 Parcel file descriptor");
+        if (used != parcelFdCount) throw new IOException("Unreferenced D2 Parcel file descriptor");
         parcel.setDataSize(0);
         parcel.unmarshall(bytes, 20, length);
         wire.position(20 + length);

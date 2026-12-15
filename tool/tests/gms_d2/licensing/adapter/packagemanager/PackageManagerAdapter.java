@@ -23,8 +23,11 @@ public final class PackageManagerAdapter {
         return installed != null && uid == installed.uid() ? installed : null;
     }
     public static List<D2PermissionPackage> d2PermissionPackages() { return catalogue.get(); }
+    public static java.util.function.IntConsumer afterProcessLookup = pid -> {};
+
     public static boolean matchesProcess(int pid, int uid, int token, String name, String process) {
         D2Installation installed = PROCESSES.get(pid);
+        afterProcessLookup.accept(pid);
         return installed != null && uid == installed.uid() && token == installed.token()
                 && name.equals(installed.bundle()) && (process == null || process.equals(PROCESS_NAMES.getOrDefault(pid, name)));
     }

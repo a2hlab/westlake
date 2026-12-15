@@ -38,19 +38,17 @@ D2FEAT = 'src/framework/app-bridge/core/java/GmsD2Feature.java'
 
 MUTANTS = [
     ('M01_g2_drop_d2_gate', PMA,
-     '        if (adapter.core.GmsD2Feature.enabled()\n'
-     '                && "com.google.android.gms".equals(info.packageName)) {',
+     '        if (d2 && "com.google.android.gms".equals(info.packageName)) {',
      '        if ("com.google.android.gms".equals(info.packageName)) {'),
     ('M02_g2_drop_pkg_check', PMA,
-     '        if (adapter.core.GmsD2Feature.enabled()\n'
-     '                && "com.google.android.gms".equals(info.packageName)) {\n'
+     '        if (d2 && "com.google.android.gms".equals(info.packageName)) {\n'
      '            try {\n'
-     '                verifiedGmsCore = GmsPackageTrust.signedCore("com.google.android.gms", info.uid);',
-     '        if (adapter.core.GmsD2Feature.enabled()) {\n'
+     '                verifiedGmsCore = GmsPackageTrust.signedCore("com.google.android.gms", info.uid, m403);',
+     '        if (d2) {\n'
      '            try {\n'
-     '                verifiedGmsCore = GmsPackageTrust.signedCore(info.packageName, info.uid);'),
+     '                verifiedGmsCore = GmsPackageTrust.signedCore(info.packageName, info.uid, m403);'),
     ('M03_g2_drop_signed_core', PMA,
-     '                verifiedGmsCore = GmsPackageTrust.signedCore("com.google.android.gms", info.uid);',
+     '                verifiedGmsCore = GmsPackageTrust.signedCore("com.google.android.gms", info.uid, m403);',
      '                verifiedGmsCore = true;'),
     ('M04_g2_leak_real_datadir', PMA,
      '            view.dataDir = placeholder;',
@@ -71,6 +69,9 @@ MUTANTS = [
     ('M08_g2_drop_linkage_catch', PMA,
      '            } catch (RuntimeException | LinkageError unavailable) {',
      '            } catch (RuntimeException unavailable) {'),
+    ('M09_g2_signedcore_resamples_m403', PMA,
+     '                verifiedGmsCore = GmsPackageTrust.signedCore("com.google.android.gms", info.uid, m403);',
+     '                verifiedGmsCore = GmsPackageTrust.signedCore("com.google.android.gms", info.uid);'),
 ]
 
 
@@ -96,8 +97,8 @@ def find_jdk():
         candidates.append(Path(os.environ['JAVA_HOME']) / 'bin')
     for aosp in [
         os.environ.get('AOSP_ROOT', ''),
-        '/Volumes/os_source/aosp.17.0.0.r1',
-        str(Path.home() / 'team_workspace/aosp.17.0.0.r1'),
+        '~/aosp',
+        str(Path.home() / 'aosp'),
         str(Path.home() / 'aosp'),
     ]:
         if not aosp:
@@ -135,7 +136,7 @@ public class ApplicationInfo {
     }
 }
 ''',
-    'adapter/core/GmsM403Flags.java': 'package adapter.core; public class GmsM403Flags { public static boolean visibility() { return false; } }',
+    'adapter/core/GmsM403Flags.java': 'package adapter.core; public class GmsM403Flags { public static boolean anyOn = true; public static boolean visibility() { return false; } public static boolean anyEnabled() { return anyOn; } }',
     'adapter/core/GmsM403Runtime.java': 'package adapter.core; public class GmsM403Runtime { public static adapter.packagemanager.BmsInstallationIdentity principal() { return null; } }',
     'adapter/activity/D2OperationPermission.java': 'package adapter.activity; public class D2OperationPermission { public static boolean hasOperationScope() { return false; } public static String authenticatedPackage() { return null; } }',
     'adapter/packagemanager/GmsBmsCatalogue.java': '''package adapter.packagemanager;
@@ -154,8 +155,12 @@ final class GmsBmsCatalogue {
     static volatile boolean throwOnCurrent = false;
     static volatile boolean throwLinkageOnCurrent = false;
     static GmsBmsCatalogue current() {
+        return current(adapter.core.GmsM403Flags.anyEnabled());
+    }
+    static GmsBmsCatalogue current(boolean m403Enabled) {
         if (throwOnCurrent) throw new IllegalStateException("catalogue offline");
         if (throwLinkageOnCurrent) throw new UnsatisfiedLinkError("jni offline");
+        if (!m403Enabled) throw new IllegalStateException("M4-03 disabled");
         return new GmsBmsCatalogue();
     }
     Entry get(String name) { return rows.get(name); }
@@ -179,7 +184,7 @@ public final class G2DormantDriver {
         try {
             GmsBmsCatalogue.rows.clear();
             GmsBmsCatalogue.throwOnCurrent = false;
-            BmsInstallationIdentity gmsId = new BmsInstallationIdentity("com.google.android.gms", 10200, 1000L, 2000L, "/data/app/gms.apk");
+            BmsInstallationIdentity gmsId = new BmsInstallationIdentity("com.google.android.gms", 10200, 1000L, 2000L, "/data/app/gms.apk", "test-signer");
             GmsBmsCatalogue.rows.put("com.google.android.gms", new GmsBmsCatalogue.Entry(gmsId, true, GMS_PIN));
 
             ApplicationInfo gms = new ApplicationInfo();
@@ -233,9 +238,9 @@ public final class G2EnabledDriver {
         try {
             GmsBmsCatalogue.rows.clear();
             GmsBmsCatalogue.throwOnCurrent = false;
-            BmsInstallationIdentity gmsId = new BmsInstallationIdentity("com.google.android.gms", 10200, 1000L, 2000L, "/data/app/gms.apk");
-            BmsInstallationIdentity vendId = new BmsInstallationIdentity("com.android.vending", 10201, 1000L, 2000L, "/data/app/vending.apk");
-            BmsInstallationIdentity otherId = new BmsInstallationIdentity("com.example.other", 10202, 1000L, 2000L, "/data/app/other.apk");
+            BmsInstallationIdentity gmsId = new BmsInstallationIdentity("com.google.android.gms", 10200, 1000L, 2000L, "/data/app/gms.apk", "test-signer");
+            BmsInstallationIdentity vendId = new BmsInstallationIdentity("com.android.vending", 10201, 1000L, 2000L, "/data/app/vending.apk", "test-signer");
+            BmsInstallationIdentity otherId = new BmsInstallationIdentity("com.example.other", 10202, 1000L, 2000L, "/data/app/other.apk", "test-signer");
             GmsBmsCatalogue.rows.put("com.google.android.gms", new GmsBmsCatalogue.Entry(gmsId, true, GMS_PIN));
             GmsBmsCatalogue.rows.put("com.android.vending", new GmsBmsCatalogue.Entry(vendId, true, VENDING_PIN));
             GmsBmsCatalogue.rows.put("com.example.other", new GmsBmsCatalogue.Entry(otherId, true, "deadbeef"));
@@ -291,6 +296,14 @@ public final class G2EnabledDriver {
             check(linkGms.dataDir == null && linkGms.credentialProtectedDataDir == null && linkGms.deviceProtectedDataDir == null,
                     "catalogue LinkageError fails closed to null");
             GmsBmsCatalogue.throwLinkageOnCurrent = false;
+            // 8. Mid-call M4-03 flag flip after entry snapshot must not downgrade verified GMS placeholder to null
+            adapter.core.GmsM403Flags.anyOn = false;
+            try {
+                ApplicationInfo midGms = PmRedactSlice.redactForeignWithM403(mk("com.google.android.gms", 10200), 10100, true, true);
+                check(PLACEHOLDER.equals(midGms.dataDir), "R3 mid-call M4-03 revoke preserves snapshot placeholder");
+            } finally {
+                adapter.core.GmsM403Flags.anyOn = true;
+            }
         } catch (RuntimeException | LinkageError unexpected) {
             failed++;
             System.out.println("FAIL (unexpected Throwable): " + unexpected);
@@ -303,12 +316,16 @@ public final class G2EnabledDriver {
 
 
 def run_mode(sources, javac, java, mode):
-    redact = extract_block(sources[PMA], '    private static ApplicationInfo redactForeignApplicationDataDirs(ApplicationInfo info, int callerUid)')
+    redact = extract_block(sources[PMA], '    private static ApplicationInfo redactForeignApplicationDataDirs(ApplicationInfo info, int callerUid, boolean d2, boolean m403)')
     slice_src = f'''package adapter.packagemanager;
 import android.content.pm.ApplicationInfo;
 public final class PmRedactSlice {{
     public static ApplicationInfo redactForeign(ApplicationInfo info, int callerUid) {{
-        return redactForeignApplicationDataDirs(info, callerUid);
+        boolean d2 = adapter.core.GmsD2Feature.enabled();
+        return redactForeignApplicationDataDirs(info, callerUid, d2, true);
+    }}
+    public static ApplicationInfo redactForeignWithM403(ApplicationInfo info, int callerUid, boolean d2, boolean m403) {{
+        return redactForeignApplicationDataDirs(info, callerUid, d2, m403);
     }}
 {redact}
 }}
@@ -325,6 +342,9 @@ public final class PmRedactSlice {{
         cls_dir.mkdir()
         all_files = dict(STUBS)
         all_files['adapter/core/GmsD2Feature.java'] = d2_src
+        all_files['android/os/SystemProperties.java'] = (
+            'package android.os; public final class SystemProperties {'
+            ' public static boolean getBoolean(String k, boolean d) { String v = System.getProperty(k); return v == null ? d : Boolean.parseBoolean(v); } }\n')
         all_files['adapter/packagemanager/BmsInstallationIdentity.java'] = sources[IDENT]
         all_files['adapter/packagemanager/GmsPackageTrust.java'] = sources[TRUST]
         all_files['adapter/packagemanager/PmRedactSlice.java'] = slice_src

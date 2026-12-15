@@ -1,6 +1,13 @@
 package android.os;
 public class Binder implements IBinder {
     private static final ThreadLocal<Long> identity = ThreadLocal.withInitial(() -> 0L);
+    private record LocalCall(Binder binder, LocalCall parent) {}
+    private static final ThreadLocal<LocalCall> localCall = new ThreadLocal<>();
+    public static Object getD2LocalCall() { return localCall.get(); }
+    public static boolean matchesD2LocalCall(Object binder, Object parent) {
+        LocalCall call = localCall.get();
+        return call != null && call.binder() == binder && call.parent() == parent;
+    }
     public static long clearCallingIdentity() {
         long previous = identity.get();
         identity.set(0L);
@@ -16,9 +23,16 @@ public class Binder implements IBinder {
     public static void flushPendingCommands() {}
     public final boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
         data.setDataPosition(0);
-        boolean result = onTransact(code, data, reply, flags);
-        if (reply != null) reply.setDataPosition(0);
-        return result;
+        LocalCall parent = localCall.get();
+        localCall.set(new LocalCall(this, parent));
+        try {
+            boolean result = onTransact(code, data, reply, flags);
+            if (reply != null) reply.setDataPosition(0);
+            return result;
+        } finally {
+            if (parent == null) localCall.remove();
+            else localCall.set(parent);
+        }
     }
     protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
         return false;

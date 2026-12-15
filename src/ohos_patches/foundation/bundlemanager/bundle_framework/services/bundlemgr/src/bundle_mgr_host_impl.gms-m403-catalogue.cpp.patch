@@ -1,13 +1,12 @@
 --- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
 +++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
-@@ -737,6 +737,225 @@
+@@ -737,6 +737,224 @@
  
  ErrCode BundleMgrHostImpl::GetBundleInfosV9(int32_t flags, std::vector<BundleInfo> &bundleInfos, int32_t userId)
  {
 +#ifdef OH_ADAPTER_ANDROID
-+    // Narrow opt-in Android catalogue. The stock path below is unchanged when both gates are off.
-+    if (OHOS::system::GetBoolParameter("persist.oh.adapter.gms_m403", false) ||
-+        IsGmsD2Enabled()) {
++    // Narrow opt-in Android catalogue. The stock path below is unchanged when the D2 gate is off.
++    if (IsGmsD2Enabled()) {
 +        auto androidDataMgr = GetDataMgrFromService();
 +        if (androidDataMgr == nullptr) {
 +            return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;

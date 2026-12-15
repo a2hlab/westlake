@@ -1,4 +1,6 @@
 #!/usr/bin/env python3
+# host-suite: covers tool/tests/host_cacerts_policy_test.py out/oh-service/**
+# host-suite: covers src/ohos_patches/base/security/selinux_adapter/** build/inner/oh-service/**
 """Host test (Linux, checkpolicy) of T178 (R-ADP-124): the shipped policy lets an app read certificates through the
 new labels, and no domain loses certificate reads by them.
 
@@ -13,7 +15,7 @@ the type (or an attribute holding it) and the class with that permission.  Check
   - control: the expansion is not vacuous -- some domain lacks system_etc_file file read (the check can fail).
   - the shipped file_contexts resolves every referenced type in the shipped binary policy.
   - the rebuilt policy preserves the pinned DAYU600 factory policy and adds
-    only PAGE lease access to the previously shipped adapter policy.
+    only PAGE lease access and the pinned S3 delta to the previous adapter policy.
 checkpolicy: $CHECKPOLICY, else checkpolicy on PATH; off Linux or with none, skipped (rc 77); a CHECKPOLICY that is
 set but not executable FAILS.
 Run: CHECKPOLICY=/path/to/checkpolicy python3 tool/tests/host_cacerts_policy_test.py
@@ -49,6 +51,11 @@ FACTORY_SHA256 = "da472de06670ad27201ad446c9a6872b1db55f2d865ee6ae6c7e3c63bd7e70
 PREVIOUS_POLICY = "9f20893e4b6725582f9065852614225b039944bc:out/oh-service/policy.31"
 FACTORY_RULE = "(allow hiview processdump (dir (search)))"
 LEASE_TRANSITION = '(typetransition installs data_app_el1_file file ".nh_page_lease" nh_page_apk_lease)'
+S3_TYPES = {"oh_android_mount", "oh_android_mount_exec", "nh_android_mountpoint", "nh_android_selector"}
+# The D600 debug policy expands the new S3 types through the platform's
+# attributes. Pin the complete sorted AV and transition additions for those
+# types so new grants between existing types cannot pass as an S3 change.
+S3_DELTA_SHA256 = "135a1ef14a6c00a85958f1f5eeb78959ab696fe5afed1fdf6583fe2d4779c569"
 
 ATTRSET = re.compile(r"^\(typeattributeset (\S+) \((.*)\)\)\s*$", re.M)
 ALLOW = re.compile(r"^\(allow (\S+) (\S+) \((\S+) \(([^)]*)\)\)\)\s*$", re.M)
@@ -212,23 +219,31 @@ def check_policy_delta(cp, cil, work):
     new = expanded_access(cil)
     removed = old - new
     added = new - old
-    unrelated = {rule for rule in added if LEASE_TYPE not in rule[1:3]}
+    s3_access = {rule for rule in added if S3_TYPES.intersection(rule[1:3])}
+    lease_access = {rule for rule in added if LEASE_TYPE in rule[1:3]} - s3_access
+    unrelated = added - s3_access - lease_access
     before_types = policy_types(previous)
     after_types = policy_types(cil)
     previous_transitions = {line for line in previous.splitlines() if line.startswith("(typetransition ")}
     transitions = {line for line in cil.splitlines() if line.startswith("(typetransition ")}
-    lease_only = (
-        bool(added) and not removed and not unrelated
-        and after_types - before_types == {LEASE_TYPE} and before_types <= after_types
-        and transitions - previous_transitions == {LEASE_TRANSITION} and previous_transitions <= transitions
+    added_transitions = transitions - previous_transitions
+    s3_transitions = added_transitions - {LEASE_TRANSITION}
+    s3_lines = [" ".join(rule) for rule in s3_access] + list(s3_transitions)
+    s3_digest = hashlib.sha256("".join(line + "\n" for line in sorted(s3_lines)).encode("ascii")).hexdigest()
+    print(f"S3 expanded access: {len(s3_access)} additions, {len(s3_transitions)} transitions, sha256 {s3_digest}")
+    delta_ok = (
+        bool(lease_access) and not removed and not unrelated
+        and after_types - before_types == S3_TYPES | {LEASE_TYPE} and before_types <= after_types
+        and LEASE_TRANSITION in added_transitions and previous_transitions <= transitions
+        and s3_digest == S3_DELTA_SHA256
     )
     print(f"expanded adapter access: {len(removed)} removed, {len(unrelated)} unrelated additions, "
-          f"{len(added - unrelated)} lease additions")
+          f"{len(lease_access)} lease additions")
     for rule in sorted(removed | unrelated):
-        print("FAIL non-lease change:", *rule)
-    if not lease_only:
-        print("FAIL policy delta differs from the PAGE lease contract")
-    return not losses and lease_only, policy, factory_path
+        print("FAIL unexpected access delta:", *rule)
+    if not delta_ok:
+        print("FAIL policy delta differs from the PAGE lease and S3 contracts")
+    return not losses and delta_ok, policy, factory_path
 
 
 def reject_missing_factory_rule(cp, cil, policy, baseline, work):

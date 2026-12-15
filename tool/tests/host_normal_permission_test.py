@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of R-ADP-060: requested normal permissions granted as AOSP grants them at install
 (adapter.packagemanager.NormalPermissionPolicy and the framework-res facts AndroidPackageResolver gives it).
 
@@ -132,7 +133,9 @@ public class NormalPermissionHostTest {
 RESOLVER_SLICES = [
     'public static PackageParser.Package parseApk(String apkPath)',
     'static void markSystemPartition(ApplicationInfo ai, String apk)',
+    'static boolean isSystemPartition(String apk)',
     'private static PackageParser.Package getParsedPackage(String pkgName)',
+    'private static PackageParser.Package getParsedPackage(String pkgName,',
     'public static java.util.Map<String, Integer> frameworkPermissionLevels()',
     'public static java.util.List<String> requestedPermissions(String pkgName)',
 ]

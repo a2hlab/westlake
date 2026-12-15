@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Exercise the online Vending bind and Binder object exchange with host platform seams."""
 
 import argparse
@@ -26,11 +27,14 @@ SCHEDULER = "AppSchedulerBridge"
 RETURN_BASE = "6bcccfeaa7d3ed7b3d9636811387331e917f5b5f"
 PRODUCTION = (
     PEER, REMOTE, ROUTER, SCHEDULER, "D2AndroidHandleTransport", "D2BinderProxy", "D2BinderSession",
-    "D2Channel", "D2Frame", "D2HandleTransport", "D2OperationPermission", "D2ParcelCodec",
-    "D2ReconnectingBinding", "D2SocketTransport",
+    "D2Channel", "D2Frame", "D2HandleTransport", "D2ListenerOwner", "D2ListenerRetry",
+    "D2OperationPermission", "D2ParcelCodec", "D2ReconnectingBinding", "D2SocketTransport", "ServiceTargetClassifier",
+    "D2GmsColdstart", "GmsHeadlessLauncher",
 )
+CLASSIFIER = "ServiceTargetClassifier"
 MAIN_REJECTS_BACKGROUND = "main-rejects-background"
-MODES = ("admission", "online", "background", "commit-catalogue", "listener-generation",
+MODES = ("admission", "online", "background", "commit-catalogue", "listener-generation", "gms-host",
+         "gms-classifier", "gms-socket-uid", "gms-socket-signer", "socket-peer-reused",
          MAIN_REJECTS_BACKGROUND)
 UNDER_SERVICE_LOCK = (
     "            synchronized (manager) {\n"
@@ -39,6 +43,14 @@ UNDER_SERVICE_LOCK = (
     "                caller.validateBindPermission(authorized);"
 )
 MUTANTS = (
+    ("636B-gms-socket-uid", ROUTER, "peer == null || peer.uid != target.owner.uid",
+     "peer == null", "gms-socket-uid", "wrong-uid-reason"),
+    ("636B-gms-socket-signer", PEER,
+     "!GMS_SIGNER.equals(signer(installed.fingerprint(), apk))",
+     "signer(installed.fingerprint(), apk) == null",
+     "gms-socket-signer", "wrong-signer-received-hello"),
+    ("636B-socket-peer-reused", PEER, "&& matchesProcess(peer, expected, process) && socket.peerProcessAlive();",
+     "&& matchesProcess(peer, expected, process);", "socket-peer-reused", "recycled-peer-received-hello"),
     ("M1-request", PEER, "!requestingApk.requestedPermissions.contains(permission)", "false",
      "admission", "missing-request"),
     ("M2-bms-pin", PEER, "VENDING_SIGNER.equals(fingerprint(installed.fingerprint()))", "true",
@@ -88,6 +100,26 @@ MUTANTS = (
      '        }\n'
      '        if (info.processName != null && !info.processName.isEmpty()) return info.processName;',
      MAIN_REJECTS_BACKGROUND, "main-cannot-dispatch-background"),
+    ("M1A-host-process-wiring", REMOTE,
+     "return D2ServiceRouter.hostProcess(GmsD2Feature.enabled(), info.packageName, declaredProcess(info));",
+     "return declaredProcess(info);", "gms-host", "gms-chimera-host:com.google.android.gms.persistent"),
+    ("M1A-classifier-host", CLASSIFIER, "D2ServiceRouter.hostProcess(d2, cn.getPackageName(), declared)",
+     "declared", "gms-classifier", "gms-classifier-chimera-local"),
+    ("M1A-local-instance", REMOTE, "|| instance != null\n", "|| false\n", "gms-classifier", "local-instance-refused"),
+    ("M1A-local-auto-create", REMOTE, "&& ((flags & Context.BIND_AUTO_CREATE) == 0\n", "&& (false\n",
+     "gms-classifier", "local-no-auto-create-refused"),
+    ("M1A-local-user", REMOTE, "|| (user != UserHandle.USER_SYSTEM && user != UserHandle.getUserId(Process.myUid())))) {",
+     "|| false)) {", "gms-classifier", "local-user-refused"),
+    ("M1A-local-mapped-only", REMOTE, "!declaredProcess(info).equals(processName(info))\n", "true\n",
+     "gms-classifier", "local-main-process-no-auto-create-unchanged"),
+    ("M1A-local-external", REMOTE, "        if (rejectsExternalFlag(flags, info)) return -1;\n", "",
+     "gms-classifier", "local-external-refused"),
+    ("M1A-classifier-uid", CLASSIFIER, "si.applicationInfo.uid == myUid", "true",
+     "gms-classifier", "gms-classifier-other-uid"),
+    ("M1A-external-flag", REMOTE, "&& info != null && (info.flags & ServiceInfo.FLAG_EXTERNAL_SERVICE) == 0;",
+     "&& false;", "gms-classifier", "external-flag-refused"),
+    ("M1A-host-process-gate", REMOTE, "D2ServiceRouter.hostProcess(GmsD2Feature.enabled(), info.packageName",
+     "D2ServiceRouter.hostProcess(true, info.packageName", "gms-host", "gms-host-feature-off"),
     ("A2-omit-readback", REMOTE, "caller.validateBindPermission(authorized);", "",
      "commit-catalogue", "commit-no-dispatch"),
     ("A2-read-before-lock", REMOTE, UNDER_SERVICE_LOCK,
@@ -95,6 +127,10 @@ MUTANTS = (
      + UNDER_SERVICE_LOCK.rsplit("\n", 1)[0], "commit-catalogue", "commit-no-dispatch"),
     ("action-forward", REMOTE, "if (!action.isEmpty()) targetIntent.setAction(action);",
      "", "online", "action-forward:LicensingService"),
+    ("A1-vending-missing-source-dir", REMOTE,
+     "if ((runningApk == null || runningApk.isEmpty()) && !D2PeerIdentity.VENDING.equals(pkg)) {",
+     "if (runningApk == null || runningApk.isEmpty()) {",
+     "online", "missing-path-listener"),
 )
 
 
@@ -138,6 +174,25 @@ final class SchedulerBindProjection {{
 """
 
 
+def block(source, signature):
+    start = source.index(signature)
+    depth = 0
+    for end in range(source.index("{", start), len(source)):
+        depth += {"{": 1, "}": -1}.get(source[end], 0)
+        if depth == 0:
+            return source[start:end + 1]
+    raise ValueError("unterminated " + signature)
+
+
+def classifier_projection(source):
+    # PR-M1-a: compile the production Kind enum and resolvedKind decision; the classifier's Android
+    # resolution plumbing stays outside this fixture.
+    members = [block(source, signature) for signature in ("    public enum Kind {", "    static Kind resolvedKind(")
+               if signature in source]
+    return ("package adapter.activity;\nimport android.content.ComponentName;\nimport android.content.pm.ServiceInfo;\n"
+            "final class ClassifierProjection {\n" + "\n".join(members) + "\n}\n")
+
+
 def replay(jdk, sources, modes, working, expected=None):
     with tempfile.TemporaryDirectory(prefix="t148-", dir=working) as tmp:
         root = Path(tmp)
@@ -146,11 +201,16 @@ def replay(jdk, sources, modes, working, expected=None):
             if name == SCHEDULER:
                 path = root / "SchedulerBindProjection.java"
                 path.write_text(scheduler_bind_projection(source))
+            elif name == CLASSIFIER:
+                path = root / "ClassifierProjection.java"
+                path.write_text(classifier_projection(source))
             else:
                 path = root / (name + ".java")
                 path.write_text(with_native_fixtures(name, source))
             inputs.append(path)
         fixtures = sorted(path for path in FIXTURE.rglob("*.java") if not path.name.startswith("._"))
+        if "D2GmsColdstart" in sources:
+            fixtures.append(FIXTURE.parent / "platform_stubs/D2GmsInstallation.java")
         subprocess.run([jdk / "javac", "--release", "17", "-d", root, *inputs, *fixtures],
                        check=True, timeout=60)
         for index, mode in enumerate(modes):
@@ -178,12 +238,12 @@ def main():
     sources = {name: (JAVA / (name + ".java")).read_text() for name in PRODUCTION}
     if options.contrast_return_base:
         root = TESTS.parents[1]
-        old = {
-            name: subprocess.check_output(
-                ["git", "show", RETURN_BASE + ":" + str((JAVA / (name + ".java")).relative_to(root))],
-                cwd=root, text=True)
-            for name in PRODUCTION
-        }
+        old = {}
+        for name in PRODUCTION:
+            rel = str((JAVA / (name + ".java")).relative_to(root))
+            if subprocess.run(["git", "cat-file", "-e", RETURN_BASE + ":" + rel], cwd=root).returncode == 0:
+                old[name] = subprocess.check_output(
+                    ["git", "show", RETURN_BASE + ":" + rel], cwd=root, text=True)
         jdk = hostreq.jdk_bin(__file__)
         print(f"BASE {RETURN_BASE}", flush=True)
         for mode, marker in (("background", "background-bind-process"),
@@ -197,6 +257,19 @@ def main():
                  "ensureBindApplicationLocked(activityThread, bundleName, processName, ohConfigKv);"):
         if call not in scheduler:
             raise AssertionError("OH scheduler process name stopped before bind: " + call)
+    adapter_src = (JAVA / "ActivityManagerAdapter.java").read_text()
+    if ("            case LOCAL_ANDROID:\n"
+            "                // Under D2 a local bind may serve a GMS Chimera service (PR-M1-a); refuse what the\n"
+            "                // D2 route refuses for the same request.\n"
+            "                if (adapter.core.GmsD2Feature.enabled()) {\n"
+            "                    int admitted = D2RemoteServiceBindings.localBindRefusal(flags, target.serviceInfo, instance, user);\n"
+            "                    if (admitted != 1) {\n") not in adapter_src or "                        return admitted;\n" not in adapter_src:
+        raise AssertionError("the local bind no longer applies the D2 route's refusals (PR-M1-a)")
+    classifier = sources[CLASSIFIER]
+    if ("Kind kind = resolvedKind(d2, d2 ? ActivityThread.currentPackageName() : null, selfProcessName(),\n"
+            "                    cn, si, Process.myUid(), () -> sharesInstalledProcess(servicePackage));\n"
+            "            return new Target(kind, cn, si);") not in classifier:
+        raise AssertionError("ServiceTargetClassifier.classify no longer decides through resolvedKind (PR-M1-a)")
     bind_hook = (TESTS.parents[1] / "src/aosp_patches/frameworks/base/core/java/android/app"
                  / "ActivityThread.gms-d2.java.patch")
     if ".invoke(null, app, data.processName);" not in bind_hook.read_text():

@@ -4,19 +4,28 @@ package adapter.packagemanager;
 public final class GmsPackageTrust {
     private GmsPackageTrust() {}
     public static BmsInstallationIdentity currentIdentity(String name) {
-        GmsBmsCatalogue.Entry entry=GmsBmsCatalogue.current().get(name);
+        return currentIdentity(name, adapter.core.GmsM403Flags.anyEnabled());
+    }
+    public static BmsInstallationIdentity currentIdentity(String name, boolean m403Enabled) {
+        GmsBmsCatalogue.Entry entry=GmsBmsCatalogue.current(m403Enabled).get(name);
         if(entry==null)throw new IllegalStateException("Installation absent from complete catalogue");
         return entry.identity;
     }
-    public static boolean signedCore(String name,int uid) {
-        String pin="com.google.android.gms".equals(name)?"5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402":
+    static String corePin(String name) {
+        return "com.google.android.gms".equals(name)?"5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402":
                 ("com.google.android.gsf".equals(name)||"com.android.vending".equals(name))?"7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053":null;
+    }
+    public static boolean signedCore(String name,int uid,boolean m403Enabled) {
+        String pin=corePin(name);
         if(pin==null)return false;
-        GmsBmsCatalogue.Entry first=GmsBmsCatalogue.current().get(name);
+        GmsBmsCatalogue.Entry first=GmsBmsCatalogue.current(m403Enabled).get(name);
         if(first==null||!first.enabled||first.identity.uid!=uid||!pin.equals(first.fingerprint))return false;
-        first.identity.requireSame(currentIdentity(name));
-        GmsBmsCatalogue.Entry last=GmsBmsCatalogue.current().get(name);
+        first.identity.requireSame(currentIdentity(name,m403Enabled));
+        GmsBmsCatalogue.Entry last=GmsBmsCatalogue.current(m403Enabled).get(name);
         return last!=null&&last.enabled&&first.identity.equals(last.identity)&&pin.equals(last.fingerprint);
+    }
+    public static boolean signedCore(String name,int uid) {
+        return signedCore(name, uid, adapter.core.GmsM403Flags.anyEnabled());
     }
     public static boolean provider(BmsInstallationIdentity caller,BmsInstallationIdentity owner,boolean exported) {
         caller.requireSame(currentIdentity(caller.packageName));

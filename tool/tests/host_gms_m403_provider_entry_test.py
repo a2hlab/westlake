@@ -45,7 +45,7 @@ STUBS={
 'android/app/ContentProviderHolder.java':'package android.app;public class ContentProviderHolder {public android.content.pm.ProviderInfo info;public android.content.IContentProvider provider;public boolean mLocal,noReleaseNeeded;public ContentProviderHolder(android.content.pm.ProviderInfo i){info=i;}}',
 'adapter/core/AdapterLog.java':'package adapter.core;public final class AdapterLog {public static void d(String a,String b){}public static void w(String a,String b){}}',
 'adapter/core/GmsM403Flags.java':'package adapter.core;public final class GmsM403Flags {public static boolean on;public static boolean content(){return on;}}',
-'adapter/core/GmsM403Runtime.java':'package adapter.core;public final class GmsM403Runtime {public static boolean providersWereUsed(){return false;}public static Session session(){return new Session();}public static class Session {public final String process="own";}}',
+'adapter/core/GmsM403Runtime.java':'package adapter.core;public final class GmsM403Runtime {public static boolean providersWereUsed(){return false;}public static void markProvidersUsed(){}public static Session session(){return new Session();}public static class Session {public final String process="own";}}',
 'adapter/packagemanager/AndroidPackageResolver.java': '''
 package adapter.packagemanager;
 public final class AndroidPackageResolver {
@@ -69,9 +69,12 @@ public final class AndroidPackageResolver {
     }
 }
 ''',
-'adapter/packagemanager/PackageManagerAdapter.java':'package adapter.packagemanager;public final class PackageManagerAdapter {public static boolean gmsInstallationEnabled(String p){return true;}public static BmsInstallationIdentity d2InstalledIdentity(String p){return GmsProviderDirectory.fixtureIdentity;}}',
-'adapter/packagemanager/GmsBmsCatalogue.java':'package adapter.packagemanager;final class GmsBmsCatalogue {static final class Entry {boolean enabled=true;BmsInstallationIdentity identity;}static GmsBmsCatalogue current(){return new GmsBmsCatalogue();}Entry get(String p){Entry e=new Entry();e.identity=GmsProviderDirectory.fixtureIdentity;return e;}}',
-'adapter/packagemanager/GmsPackageQueries.java':'package adapter.packagemanager;final class GmsPackageQueries {static boolean visible=true,current=true,complete=true;static final class View {final int user=200;final boolean complete=GmsPackageQueries.complete;boolean visible(String p){return GmsPackageQueries.visible;}void requireSnapshotCurrent(){if(!current)throw new SecurityException("stale snapshot");}}}',
+'adapter/packagemanager/PackageManagerAdapter.java':'package adapter.packagemanager;public final class PackageManagerAdapter {record PackageReadRoute(boolean admitted,boolean visibility,boolean content,boolean m403,boolean d2,int targetUser){static final int CALLER_USER=-10000;PackageReadRoute(boolean a,boolean v,boolean c,boolean m,boolean d){this(a,v,c,m,d,CALLER_USER);}PackageReadRoute forUser(int u){return new PackageReadRoute(admitted,visibility,content,m403,d2,u);}boolean hasTargetUser(){return targetUser!=CALLER_USER;}}static PackageReadRoute packageReadRoute(){boolean on=adapter.core.GmsM403Flags.content();return new PackageReadRoute(on,on,on,on,on);}public static boolean gmsInstallationEnabled(String p){return true;}public static BmsInstallationIdentity d2InstalledIdentity(String p){return GmsProviderDirectory.fixtureIdentity;}}',
+'adapter/packagemanager/GmsBmsCatalogue.java':'package adapter.packagemanager;final class GmsBmsCatalogue {static final class Entry {boolean enabled=true;BmsInstallationIdentity identity;}static GmsBmsCatalogue current(){return new GmsBmsCatalogue();}static GmsBmsCatalogue current(boolean m403Enabled){return new GmsBmsCatalogue();}Entry get(String p){Entry e=new Entry();e.identity=GmsProviderDirectory.fixtureIdentity;return e;}}',
+'adapter/packagemanager/GmsModernMetadata.java':'package adapter.packagemanager;final class GmsModernMetadata {static com.android.server.pm.pkg.AndroidPackage readPinnedForeign(BmsInstallationIdentity i,long v,Runnable r){if(r!=null)r.run();return null;}}',
+'com/android/server/pm/pkg/AndroidPackage.java':'package com.android.server.pm.pkg;public interface AndroidPackage {java.util.List<com.android.internal.pm.pkg.component.ParsedProvider> getProviders();}',
+'com/android/internal/pm/pkg/component/ParsedProvider.java':'package com.android.internal.pm.pkg.component;public interface ParsedProvider {String getName();String getAuthority();boolean isEnabled();}',
+'adapter/packagemanager/GmsPackageQueries.java':'package adapter.packagemanager;final class GmsPackageQueries {static boolean visible=true,current=true,complete=true;static void populateAdmittedCoreEntries(View v,PackageManagerAdapter.PackageReadRoute r){}static void requireAdmittedForeignCurrent(BmsInstallationIdentity i,PackageManagerAdapter.PackageReadRoute r){}static final class View {final int user=200;final int targetUser;final boolean complete=GmsPackageQueries.complete;final boolean m403Enabled;final boolean d2Enabled;boolean foreignCoreUnreadable;View(){this(null,true,false,PackageManagerAdapter.PackageReadRoute.CALLER_USER);}View(BmsInstallationIdentity self,boolean m403Enabled){this(self,m403Enabled,false,PackageManagerAdapter.PackageReadRoute.CALLER_USER);}View(BmsInstallationIdentity self,boolean m403Enabled,boolean d2Enabled){this(self,m403Enabled,d2Enabled,PackageManagerAdapter.PackageReadRoute.CALLER_USER);}View(BmsInstallationIdentity self,boolean m403Enabled,boolean d2Enabled,int targetUser){this.m403Enabled=m403Enabled;this.d2Enabled=d2Enabled;this.targetUser=targetUser==PackageManagerAdapter.PackageReadRoute.CALLER_USER?user:targetUser;}boolean visible(String p){return GmsPackageQueries.visible;}void requireSnapshotCurrent(){if(!current)throw new SecurityException("stale snapshot");}}}',
 'adapter/contentprovider/ContentProviderUriConverter.java':'package adapter.contentprovider;public final class ContentProviderUriConverter {}',
 'adapter/contentprovider/ContentProviderBridge.java':'package adapter.contentprovider;public final class ContentProviderBridge implements android.content.IContentProvider {public static int created;public ContentProviderBridge(String a){created++;}public void release(){}}',
 }
@@ -80,15 +83,16 @@ import adapter.contentprovider.GservicesProviderPolicy;
 import android.app.ActivityThread;
 import android.content.Context;
 import android.content.pm.ProviderInfo;
+import com.android.internal.pm.pkg.component.ParsedProvider;
 import java.util.*;
 public final class GmsProviderDirectory {
  // RESOLVED
  static List<Resolved> fixture=new ArrayList<>();static BmsInstallationIdentity fixtureIdentity;
- private static List<Resolved> records(GmsPackageQueries.View v,String a){return new ArrayList<>(fixture);}
+ private static List<Resolved> records(GmsPackageQueries.View v,String a,PackageManagerAdapter.PackageReadRoute route){return new ArrayList<>(fixture);}
  public static void configure(boolean exists,boolean visible,boolean current,boolean complete,int uid){
   GmsPackageQueries.visible=visible;GmsPackageQueries.current=current;GmsPackageQueries.complete=complete;fixture.clear();
-  fixtureIdentity=new BmsInstallationIdentity("owner",uid,10,11,"/data/owner");
-  if(exists){ProviderInfo i=new ProviderInfo();i.authority="android.authority";i.name="owner.P";i.packageName="owner";i.processName="owner";i.applicationInfo=new android.content.pm.ApplicationInfo();i.applicationInfo.packageName="owner";i.applicationInfo.uid=uid;fixture.add(new Resolved(i,fixtureIdentity,true));}
+  fixtureIdentity=new BmsInstallationIdentity("owner",uid,10,11,"/data/owner","test-signer");
+  if(exists){ProviderInfo i=new ProviderInfo();i.authority="android.authority";i.name="owner.P";i.packageName="owner";i.processName="owner";i.applicationInfo=new android.content.pm.ApplicationInfo();i.applicationInfo.packageName="owner";i.applicationInfo.uid=uid;fixture.add(new Resolved(i,fixtureIdentity,true,adapter.core.GmsM403Flags.content()));}
  }
  public static boolean ordinaryAcquisition(){return !GmsPackageQueries.complete;}
  // RESOLVE
@@ -97,6 +101,9 @@ public final class GmsProviderDirectory {
 RUNTIME='''package adapter.contentprovider;
 import adapter.activity.*;import adapter.packagemanager.*;import android.app.ContentProviderHolder;import android.content.IContentProvider;import java.io.IOException;
 public final class GmsProviderRuntime {
+ record ExternalLease(int uid){}
+ static ExternalLease externalLease(String a, android.os.IBinder token){throw new AssertionError("Part2 external route belongs to its dedicated fixture");}
+ static ContentProviderHolder acquireExternal(String a,GmsProviderDirectory.Resolved r,ExternalLease e){throw new AssertionError("Part2 external route");}
  public static int opens,publishCalls;public static boolean rejectPublish,offline;
  public static void requireLocalEnabled(android.content.pm.ProviderInfo i){}
  public static void unpublish(String authority){}
@@ -161,7 +168,12 @@ def main():
   for n in FILES:
    if n==DIRECTORY:continue
    package=re.search(r'^package ([\w.]+);',texts[n],re.M).group(1);files[package.replace('.','/')+'/'+Path(n).name]=texts[n]
-  files['adapter/packagemanager/GmsProviderDirectory.java']=DIR_TEMPLATE.replace('// RESOLVED',method(texts[DIRECTORY],r'public static final class Resolved')).replace('// RESOLVE',method(texts[DIRECTORY],r'public static final class IncompleteProviderCatalogue')+method(texts[DIRECTORY],r'public static Resolved resolve\('))
+  resolve_body=method(texts[DIRECTORY],r'public static Resolved resolve\(')
+  if re.search(r'^    static Resolved resolve\(',texts[DIRECTORY],re.M):resolve_body+='\n'+method(texts[DIRECTORY],r'static Resolved resolve\(')
+  if re.search(r'^    private static Resolved resolveInternal\(',texts[DIRECTORY],re.M):resolve_body+='\n'+method(texts[DIRECTORY],r'private static Resolved resolveInternal\(')
+  files['adapter/packagemanager/GmsProviderDirectory.java']=DIR_TEMPLATE.replace('// RESOLVED',method(texts[DIRECTORY],r'public static final class Resolved')).replace('// RESOLVE',method(texts[DIRECTORY],r'public static final class IncompleteProviderCatalogue')+resolve_body)
+  files['android/os/IBinder.java']='package android.os;public interface IBinder {}'
+  files['android/os/Binder.java']='package android.os;public class Binder implements IBinder {public static int getCallingUid(){return Process.myUid();}public static int getCallingPid(){return 1;}}'
   files['adapter/contentprovider/GmsProviderRuntime.java']=RUNTIME;files['Main.java']=MAIN;sources=[]
   for n,body in files.items():
    dest=d/n;dest.parent.mkdir(parents=True,exist_ok=True);dest.write_text(body);sources.append(dest)

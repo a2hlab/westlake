@@ -302,8 +302,28 @@ void AppSchedulerAdapter::ScheduleBackgroundApplication()
     OHAppMgrClient::getInstance().notifyAppState(static_cast<int>(AppState::STATE_BACKGROUND));
 }
 
+void AppSchedulerAdapter::stopD2Listener()
+{
+    JNIEnv* env = nullptr;
+    bool detach = getJNIEnv(&env);
+    if (env != nullptr) {
+        jclass type = adapter_bridge_load_class(env, "adapter/activity/D2RemoteServiceBindings");
+        if (type != nullptr) {
+            jmethodID stop = env->GetStaticMethodID(type, "stop", "()V");
+            if (stop != nullptr) env->CallStaticVoidMethod(type, stop);
+            env->DeleteLocalRef(type);
+        }
+        if (env->ExceptionCheck()) {
+            ALOGW("D2 listener shutdown failed; process exit continues");
+            env->ExceptionClear();
+        }
+    }
+    if (detach) jvm_->DetachCurrentThread();
+}
+
 void AppSchedulerAdapter::ScheduleTerminateApplication(bool isLastProcess)
 {
+    stopD2Listener();
     ALOGI("[BRIDGED] ScheduleTerminateApplication(isLastProcess=%{public}d) -> scheduleExit/scheduleSuicide",
           isLastProcess);
     if (isLastProcess) {
@@ -315,6 +335,7 @@ void AppSchedulerAdapter::ScheduleTerminateApplication(bool isLastProcess)
 
 void AppSchedulerAdapter::ScheduleProcessSecurityExit()
 {
+    stopD2Listener();
     ALOGI("[BRIDGED] ScheduleProcessSecurityExit -> scheduleSuicide");
     callJavaMethod("scheduleSuicide", "()V");
 }

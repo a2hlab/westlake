@@ -12,13 +12,14 @@
  class BundleDataMgr {
  public:
      using Want = OHOS::AAFwk::Want;
-@@ -158,6 +163,25 @@
+@@ -158,6 +163,26 @@
       * @return Returns true if this function is successfully called; returns false otherwise.
       */
      ErrCode GenerateUidAndGid(InnerBundleUserInfo &innerBundleUserInfo);
 +#ifdef OH_ADAPTER_ANDROID
 +    static bool IsGmsPackage(const std::string &name);
 +    static bool GmsSharedUidEnabled();
++    static bool GmsSharedUidEnabled(bool *readable);
 +    InstallIdentityStatus ReadInstallIdentity(const std::string &name, InnerBundleInfo &info);
 +    bool IsGmsUidMember(const std::string &name) const;
 +    bool HasGmsUidMembers() const;
@@ -38,7 +39,7 @@
      /**
       * @brief Recycle uid and gid .
       * @param info Indicates the InnerBundleInfo object.
-@@ -309,6 +333,10 @@
+@@ -309,6 +334,10 @@
       * @param userId Indicates the user ID.
       * @return Returns true if the BundleInfos is successfully obtained; returns false otherwise.
       */
@@ -49,7 +50,7 @@
      bool GetBundleInfos(int32_t flags,
          std::vector<BundleInfo> &bundleInfos, int32_t userId = Constants::UNSPECIFIED_USERID) const;
      /**
-@@ -1411,7 +1439,7 @@
+@@ -1411,7 +1440,7 @@
       * @param state Indicates the InstallState object.
       * @return Returns true if install state is UPDATING_START or UNINSTALL_START; returns false otherwise.
       */
@@ -58,7 +59,7 @@
      /**
       * @brief Implicit query abilityInfos by the given Want.
       * @param want Indicates the information of the ability.
-@@ -1438,6 +1466,23 @@
+@@ -1438,6 +1467,23 @@
      ErrCode ExplicitQueryAbilityInfoV9(const Want &want, int32_t flags, int32_t userId, AbilityInfo &abilityInfo,
          int32_t appIndex = 0) const;
      ErrCode GenerateBundleId(const std::string &bundleName, int32_t &bundleId);

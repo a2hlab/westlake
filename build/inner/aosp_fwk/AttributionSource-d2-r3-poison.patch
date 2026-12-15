@@ -1,0 +1,28 @@
+--- a/frameworks/base/core/java/android/content/AttributionSource.java
++++ b/frameworks/base/core/java/android/content/AttributionSource.java
+@@ -187,6 +187,9 @@
+ 
+     AttributionSource(@NonNull Parcel in) {
+         this(AttributionSourceState.CREATOR.createFromParcel(in));
++        if (android.permission.PermissionManager.isD2IdentityPoisoned()) {
++            throw new SecurityException("D2 Binder thread identity could not be restored");
++        }
+ 
+         // A D2 dispatch can run while a native Binder call is still on this
+         // thread. In that case the synthetic identity needs its own proof.
+@@ -362,6 +365,7 @@
+      * @return if the attribution source cannot be trusted to be from the caller.
+      */
+     public boolean checkCallingUid() {
++        if (android.permission.PermissionManager.isD2IdentityPoisoned()) return false;
+         final int callingUid = Binder.getCallingUid();
+         if (callingUid != Process.ROOT_UID
+                 && UserHandle.getAppId(callingUid) != Process.SYSTEM_UID
+@@ -399,6 +403,7 @@
+      * @return if the attribution source cannot be trusted to be from the caller.
+      */
+     private boolean checkCallingPid() {
++        if (android.permission.PermissionManager.isD2IdentityPoisoned()) return false;
+         final int callingPid = Binder.getCallingPid();
+         if (mAttributionSourceState.pid != Process.INVALID_PID
+                 && callingPid != mAttributionSourceState.pid) {

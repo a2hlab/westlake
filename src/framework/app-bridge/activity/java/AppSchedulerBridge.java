@@ -534,6 +534,10 @@ public class AppSchedulerBridge {
             if(adapter.core.GmsM403Flags.manifestReceivers()) {
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(()->adapter.broadcast.T149AndroidRuntime.publishOwnReceivers());
             }
+            if (adapter.core.GmsD2Feature.enabled()) {
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(
+                        () -> adapter.account.AccountManagerAdapter.getInstance().publishD2AccountEndpointIfOwner());
+            }
 
             // W9 (2026-05-18, DISABLED 2026-05-18):
             //

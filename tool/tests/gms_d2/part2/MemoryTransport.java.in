@@ -1,0 +1,29 @@
+package adapter.activity;
+
+import java.io.IOException;
+import java.util.HashSet;
+import java.util.Set;
+import java.util.function.Consumer;
+import adapter.activity.D2HandleTransport.Endpoint;
+import adapter.activity.D2HandleTransport.EndpointFactory;
+import adapter.activity.D2HandleTransport.Kind;
+import adapter.activity.D2ServiceRouter.App;
+import adapter.activity.D2ServiceRouter.Peer;
+import adapter.activity.D2ServiceRouter.Target;
+import android.os.IBinder;
+
+final class MemoryTransportProbe {
+    private final Object endpoints = new Object();
+    private final Set<D2Channel> accepting = new HashSet<>();
+    private final Kind kind = Kind.PROVIDER;
+    private final Target target;
+    private final EndpointFactory<IBinder> factory;
+    private boolean closed;
+
+    MemoryTransportProbe(Target target, EndpointFactory<IBinder> factory) {
+        this.target = target;
+        this.factory = factory;
+    }
+
+    // PRODUCTION_BINDING
+}

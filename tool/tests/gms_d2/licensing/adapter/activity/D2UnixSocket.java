@@ -9,10 +9,15 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 final class D2UnixSocket implements AutoCloseable {
+    static final class EndpointUnavailable extends IOException {
+        EndpointUnavailable(String message) { super(message); }
+    }
+
     private static final byte[] EOF = new byte[0];
     private static final Map<String, D2UnixSocket> LISTENERS = new ConcurrentHashMap<>();
     static final AtomicInteger listens = new AtomicInteger(), connects = new AtomicInteger();
     static Runnable onListen = () -> {};
+    static int retiredPeerPid;
     private final LinkedBlockingQueue<D2UnixSocket> connections = new LinkedBlockingQueue<>();
     private final LinkedBlockingQueue<byte[]> frames = new LinkedBlockingQueue<>();
     private final D2ServiceRouter.Peer identity = new D2ServiceRouter.Peer(Process.myUid(), Process.myPid());
@@ -50,8 +55,12 @@ final class D2UnixSocket implements AutoCloseable {
         return client;
     }
 
+    static D2UnixSocket connect(String address, long deadline, boolean reportUnavailable) throws IOException {
+        return connect(address, deadline);
+    }
+
     private D2ServiceRouter.Peer remoteIdentity;
-    D2ServiceRouter.Peer peer() { return remoteIdentity; }
+    D2ServiceRouter.Peer peer() throws IOException { return remoteIdentity; }
 
     D2UnixSocket accept() throws IOException {
         accepting = true;
@@ -72,8 +81,12 @@ final class D2UnixSocket implements AutoCloseable {
 
     boolean peerProcessAlive() {
         return remoteIdentity != null
+                && remoteIdentity.pid != retiredPeerPid
                 && adapter.packagemanager.PackageManagerAdapter.PROCESSES.containsKey(remoteIdentity.pid);
     }
+
+    int openPeerPidFd() { throw new AssertionError("No relay in the licensing fixture"); }
+    static boolean pidFdMatchesLiveProcess(int fd, int expected) { return false; }
 
     void requireIdlePeer() throws IOException {
         if (closed || other.closed || frames.peek() != null) throw new IOException("fixture peer is not idle");
@@ -109,6 +122,17 @@ final class D2UnixSocket implements AutoCloseable {
             Thread.currentThread().interrupt();
             throw new IOException(e);
         }
+    }
+
+    synchronized void requireOpen() throws IOException {
+        if (closed) throw new IOException("D2 socket closed");
+    }
+
+    synchronized boolean descriptorClosed() { return closed; }
+
+    synchronized boolean closeListenerAndAwait() {
+        close();
+        return true;
     }
 
     public void close() {

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of the signature answers (R-ADP-071): adapter.packagemanager.SigningLogic (checkSignatures /
 checkUidSignatures / hasSigningCertificate / hasUidSigningCertificate, AOSP 17 ComputerEngine + SigningDetails), the
 resolver's signing() / ensureCertificates(), and the PackageManagerAdapter wiring.
@@ -259,6 +260,7 @@ SLICES = [
     'static boolean certsRejected(PackageParser.Package pkg)',
     'static boolean ioCause(Throwable t)',
     'public static SigningLogic.Signing signing(String pkgName)',
+    'static SigningLogic.Signing signing(String pkgName,',
     'static byte[][] certBytes(android.content.pm.Signature[] sigs)',
 ]
 FIELD = r'    private static final Set<PackageParser\.Package> sCertsFailed =\n[^\n]*\n'
@@ -274,6 +276,9 @@ final class PlatformPackage {
 INVALIDATE_FIELDS = (
     '    static final java.util.concurrent.ConcurrentHashMap<String, String> sApkPathByPkg =\n'
     '            new java.util.concurrent.ConcurrentHashMap<>();\n'
+    '    private static final java.util.HashMap<String, Long> sParsePackageEpochs =\n'
+    '            new java.util.HashMap<>();\n'
+    '    private static int sAdmittedReadsInFlight;\n'
 )
 SIGNATURE_STUB = '''package android.content.pm;
 public class Signature {
@@ -435,6 +440,9 @@ def resolver_part(root, td):
         pp = pp.replace(old, new)
     stubs['android/content/pm/PackageParser.java'] = pp
     stubs['android/content/pm/Signature.java'] = SIGNATURE_STUB
+    stubs['android/content/pm/PackageManager.java'] = stubs['android/content/pm/PackageManager.java'].replace(
+        'public abstract class PackageManager {',
+        'public abstract class PackageManager { public static final int GET_SIGNING_CERTIFICATES = 0x08000000;')
     src = (root / APR).read_text()
     m = re.search(FIELD, src)
     if not m:
@@ -458,7 +466,21 @@ def resolver_part(root, td):
     pk = td / 'adapter/packagemanager'
     pk.mkdir(parents=True, exist_ok=True)
     fields = fw.group(0) + ''.join(x.group(0) for x in plat) + INVALIDATE_FIELDS
-    (pk / 'AndroidPackageResolver.java').write_text(rqf.HARNESS_HEAD + '\n' + fields + '\n' + body + '\n}\n')
+    off = '''
+    static PackageInfo getAdmittedPackageInfo(String name, int flags, Object record,
+            PackageManagerAdapter.PackageReadRoute route) {
+        throw new AssertionError("authenticated signing reached in the OFF fixture");
+    }
+'''
+    extra = '''
+class PackageInfo { SigningInfo signingInfo; }
+class SigningInfo {
+    android.content.pm.Signature[] getApkContentsSigners() { throw new AssertionError("OFF fixture"); }
+    android.content.pm.Signature[] getSigningCertificateHistory() { throw new AssertionError("OFF fixture"); }
+    boolean hasPastSigningCertificates() { throw new AssertionError("OFF fixture"); }
+}
+'''
+    (pk / 'AndroidPackageResolver.java').write_text(rqf.HARNESS_HEAD + '\n' + fields + '\n' + body + off + '\n}\n' + extra)
     for f in (LOGIC, PLAT, CEP):
         shutil.copy(root / f, pk / Path(f).name)
     (pk / 'PlatformPackage.java').write_text(PLATFORM_STUB)
@@ -496,7 +518,7 @@ AUDITS = [
     ('self: packageNameForUid answers myUid with this package before the resolver cache', PMA, r'private static String packageNameForUid\(int uid\) \{\s*if \(uid < 0\) return null;\s*if \(uid == android\.os\.Process\.myUid\(\)\) \{\s*String self = selfPackageName\(\);\s*if \(self != null\) return self;\s*\}\s*return AndroidPackageResolver\.packageNameForUid\(uid\);'),
     ('getPackageInfo collects through ensureCertificates', APR, r'GET_SIGNING_CERTIFICATES\)\) != 0\) \{\s*ensureCertificates\(pkg, pkgName\);\s*\}'),
     ('no other direct collectCertificates in getPackageInfo', APR, None),
-    ('signing("android") is PlatformPackage\'s', APR, r'public static SigningLogic\.Signing signing\(String pkgName\) \{\s*if \(PLATFORM_PACKAGE\.equals\(pkgName\)\) return PlatformPackage\.signing\(\);'),
+    ('signing("android") is PlatformPackage\'s', APR, r'static SigningLogic\.Signing signing\(String pkgName, PackageManagerAdapter\.PackageReadRoute route\) \{\s*if \(PLATFORM_PACKAGE\.equals\(pkgName\)\) return PlatformPackage\.signing\(\);'),
 ]
 
 
@@ -539,10 +561,10 @@ MUTATIONS = [
      '        String name = packageNameForUid(uid);\n'
      '        return name == null ? null : new String[] {name};',
      '        return null;'),
-    ('unknown package not UNKNOWN_PACKAGE', LOGIC, '        if (s1 == null || s2 == null) return SIGNATURE_UNKNOWN_PACKAGE;\n        return checkSignaturesInternal(s1, s2);\n    }\n\n    /** IPackageManager.checkUidSignatures',
+    ('unknown package not UNKNOWN_PACKAGE', LOGIC, '        if (s1 == null || s2 == null || !s1.stillCurrent.getAsBoolean()) return SIGNATURE_UNKNOWN_PACKAGE;\n        return checkSignaturesInternal(s1, s2);\n    }\n\n    /** IPackageManager.checkUidSignatures',
      '        if (s1 == null) s1 = Signing.UNSIGNED;\n        if (s2 == null) s2 = Signing.UNSIGNED;\n        return checkSignaturesInternal(s1, s2);\n    }\n\n    /** IPackageManager.checkUidSignatures'),
-    ('uid: unknown not UNKNOWN_PACKAGE', LOGIC, '        Signing s2 = uidSigning(uid2);\n        if (s1 == null || s2 == null) return SIGNATURE_UNKNOWN_PACKAGE;',
-     '        Signing s2 = uidSigning(uid2);\n        if (s1 == null || s2 == null) return SIGNATURE_NO_MATCH;'),
+    ('uid: unknown not UNKNOWN_PACKAGE', LOGIC, '        Signing s2 = uidSigning(uid2, signing);\n        if (s1 == null || s2 == null) return SIGNATURE_UNKNOWN_PACKAGE;',
+     '        Signing s2 = uidSigning(uid2, signing);\n        if (s1 == null || s2 == null) return SIGNATURE_NO_MATCH;'),
     ('platform rule dropped (packages)', LOGIC, '        Integer platform = PlatformSignatures.checkPackages(pkg1, pkg2);\n        if (platform != null) return platform;\n', ''),
     ('platform rule dropped (uids)', LOGIC, '        Integer platform = PlatformSignatures.checkUids(uid1, uid2);\n        if (platform != null) return platform;\n', ''),
     ('lineage fallback dropped', LOGIC, '        if (s1.past != null || s2.past != null) {', '        if (false) {'),
@@ -557,16 +579,17 @@ MUTATIONS = [
     ('input type ignored', LOGIC, '        return Arrays.equals(type == CERT_INPUT_SHA256 ? sha256(cert) : cert, input);', '        return Arrays.equals(cert, input) || Arrays.equals(sha256(cert), input);'),
     ('unknown input type accepted', LOGIC, '        if (certificate == null || (type != CERT_INPUT_RAW_X509 && type != CERT_INPUT_SHA256)) return false;', '        if (certificate == null) return false;'),
     ('unsigned has a certificate', LOGIC, '        if (s.signers == null) return false;   // SigningDetails.UNKNOWN\n', '        if (s.signers == null) return true;\n'),
-    ('uid: no package taken as unsigned', LOGIC, '            return null;\n        }\n        return host.signing(pkgs[0]);', '            return Signing.UNSIGNED;\n        }\n        return host.signing(pkgs[0]);'),
+    ('uid: no package taken as unsigned', LOGIC, '            return null;\n        }\n        return signing.apply(pkgs[0]);', '            return Signing.UNSIGNED;\n        }\n        return signing.apply(pkgs[0]);'),
     ('resolver: collected on every call', APR, '            if (pkg.mSigningDetails != PackageParser.SigningDetails.UNKNOWN) return;\n', ''),
     ('resolver: rejections retried', APR, '            if (certsRejected(pkg)) return;\n', ''),
     ('resolver: I/O failure sticky', APR, '                if (ioCause(e)) {', '                if (false) {'),
     ('resolver: rejection not remembered', APR, '                synchronized (sCertsFailed) {\n                    sCertsFailed.add(pkg);\n                }\n', ''),
     ('resolver: OOM / runtime failure sticky', APR, '            } catch (Throwable t) {\n                AdapterLog.w(TAG, "collectCertificates(" + pkgName + ") failed, retried', '            } catch (Throwable t) {\n                synchronized (sCertsFailed) { sCertsFailed.add(pkg); }\n                AdapterLog.w(TAG, "collectCertificates(" + pkgName + ") failed, retried'),
     ('resolver: only the first causes looked at', APR, '        for (int i = 0; t != null && i < 16; i++, t = t.getCause()) {', '        for (int i = 0; t != null && i < 2; i++, t = t.getCause()) {'),
-    ('resolver: invalidate(pkg) keeps the rejection', APR, '            if (old != null) {\n                synchronized (sCertsFailed) {\n                    sCertsFailed.remove(old);\n                }\n            }\n', ''),
-    ('resolver: invalidate(all) keeps rejections', APR, '            synchronized (sCertsFailed) {\n                sCertsFailed.clear();\n            }\n', ''),
-    ('resolver: signing("android") from the legacy parse', APR, '        if (PLATFORM_PACKAGE.equals(pkgName)) return PlatformPackage.signing();\n        PackageParser.Package pkg = getParsedPackage(pkgName);\n        if (pkg == null) return null;\n        ensureCertificates', '        PackageParser.Package pkg = getParsedPackage(pkgName);\n        if (pkg == null) return null;\n        ensureCertificates'),
+    ('resolver: invalidate(pkg) keeps the rejection', APR, '                if (old != null) {\n                    synchronized (sCertsFailed) {\n                        sCertsFailed.remove(old);\n                    }\n                }\n', ''),
+    ('resolver: invalidate(all) keeps rejections', APR, '                synchronized (sCertsFailed) {\n                    sCertsFailed.clear();\n                }\n', ''),
+    ('resolver: signing("android") from the legacy parse', APR,
+     '        if (PLATFORM_PACKAGE.equals(pkgName)) return PlatformPackage.signing();\n', ''),
     ('logic: unresolved uid [PARTIAL] every time', LOGIC, 'if (uidPartialLogged.compareAndSet(false, true)) {', 'if (true) {'),
     ('logic: unresolved uid [PARTIAL] never', LOGIC, 'if (uidPartialLogged.compareAndSet(false, true)) {', 'if (false) {'),
     ('logic: a uid matches itself unresolved', LOGIC, '        Integer platform = PlatformSignatures.checkUids(uid1, uid2);\n        if (platform != null) return platform;\n', '        Integer platform = PlatformSignatures.checkUids(uid1, uid2);\n        if (platform != null) return platform;\n        if (uid1 == uid2) return SIGNATURE_MATCH;\n'),
@@ -577,6 +600,7 @@ MUTATIONS = [
     ('pma: checkSignatures stub back', PMA, '        return sSigning.checkSignatures(pkg1, pkg2);', '        return 0;'),
     ('pma: hasSigningCertificate stub back', PMA, '        return sSigning.hasSigningCertificate(packageName, signingCertificate, flags);', '        return false;'),
     ('pma: getPackageInfo collects every time', APR, '                ensureCertificates(pkg, pkgName);\n            }\n            // Generate', '                PackageParser.collectCertificates(pkg, false);\n            }\n            // Generate'),
+
 ]
 
 

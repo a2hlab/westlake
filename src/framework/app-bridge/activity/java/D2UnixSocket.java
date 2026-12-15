@@ -5,6 +5,10 @@ import java.util.concurrent.TimeUnit;
 
 /** Unix connection with bounded I/O, kernel peer identity and optional SCM_RIGHTS attachment. */
 final class D2UnixSocket implements AutoCloseable {
+    static final class EndpointUnavailable extends IOException {
+        EndpointUnavailable(String message) { super(message); }
+    }
+
     private static final long HANDSHAKE_NANOS = TimeUnit.SECONDS.toNanos(5);
     private final int fd;
     private final Object writeLock = new Object();
@@ -25,7 +29,21 @@ final class D2UnixSocket implements AutoCloseable {
     }
 
     static D2UnixSocket connect(String address, long deadline) throws IOException {
-        return new D2UnixSocket(open(address, false, remainingMillis(deadline)));
+        return connect(address, deadline, false);
+    }
+
+    static D2UnixSocket connect(String address, long deadline, boolean reportUnavailable) throws IOException {
+        int timeout = remainingMillis(deadline);
+        if (reportUnavailable) {
+            try {
+                return new D2UnixSocket(openReportingUnavailable(address, timeout));
+            } catch (UnsatisfiedLinkError unavailable) {
+                // Mixed Java/native releases can only use the standard path.
+                // Its ConnectException does not authorize a cold start.
+                timeout = remainingMillis(deadline);
+            }
+        }
+        return new D2UnixSocket(open(address, false, timeout));
     }
 
     static long handshakeDeadline() {
@@ -42,7 +60,19 @@ final class D2UnixSocket implements AutoCloseable {
     D2UnixSocket accept() throws IOException {
         begin();
         try {
-            return new D2UnixSocket(accept(fd));
+            int accepted = accept(fd);
+            synchronized (this) {
+                if (closed) {
+                    closeDescriptor(accepted);
+                    throw new IOException("D2 listener retired during accept");
+                }
+                try {
+                    return new D2UnixSocket(accepted);
+                } catch (RuntimeException | Error allocationFailed) {
+                    closeDescriptor(accepted);
+                    throw allocationFailed;
+                }
+            }
         } finally {
             end();
         }
@@ -62,6 +92,15 @@ final class D2UnixSocket implements AutoCloseable {
         begin();
         try {
             return peerProcessAlive(fd);
+        } finally {
+            end();
+        }
+    }
+
+    int openPeerPidFd() throws IOException {
+        begin();
+        try {
+            return openPeerPidFd(fd);
         } finally {
             end();
         }
@@ -125,7 +164,10 @@ final class D2UnixSocket implements AutoCloseable {
     }
 
     private synchronized void end() {
-        if (--users == 0 && closed) closeDescriptor(fd);
+        if (--users == 0 && closed) {
+            closeDescriptor(fd);
+            notifyAll();
+        }
     }
 
     @Override
@@ -136,10 +178,36 @@ final class D2UnixSocket implements AutoCloseable {
         if (users == 0) closeDescriptor(fd);
     }
 
+    synchronized void requireOpen() throws IOException {
+        if (closed) throw new IOException("D2 socket closed");
+    }
+
+    synchronized boolean descriptorClosed() { return closed && users == 0; }
+
+    /** Shutdown wakes accept; retain descriptor identity until its final user leaves. */
+    synchronized boolean closeListenerAndAwait() {
+        close();
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100);
+        while (users != 0) {
+            long left = deadline - System.nanoTime();
+            if (left <= 0) return false;
+            try {
+                TimeUnit.NANOSECONDS.timedWait(this, left);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+        return true;
+    }
+
     private static native int open(String address, boolean listener, int timeoutMillis) throws IOException;
+    private static native int openReportingUnavailable(String address, int timeoutMillis) throws IOException;
     private static native int accept(int listener) throws IOException;
     private static native int[] peer(int socket) throws IOException;
     private static native boolean peerProcessAlive(int socket) throws IOException;
+    private static native int openPeerPidFd(int socket) throws IOException;
+    static native boolean pidFdMatchesLiveProcess(int descriptor, int expectedPid);
     private static native void requireIdlePeer(int socket) throws IOException;
     private static native D2Frame receive(int socket, boolean allowIdle, int timeoutMillis) throws IOException;
     private static native void send(int socket, byte[] frame, int[] fds, int timeoutMillis) throws IOException;

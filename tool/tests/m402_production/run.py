@@ -17,7 +17,9 @@ GSF, GMS, VENDING = PACKAGES = (
 )
 ISOLATED = "persist.nanhaiplus.bms.isolated_splits"
 SHARED = "persist.nanhaiplus.bms.gms_shared_uid"
+D2_MASTER = "persist.oh.adapter.gms_d2"
 PROFILES = ("all-off", "uid-off", "uid-on", "enable-after")
+MASTER_SWITCH_PROFILES = ("all-off", "uid-on")
 
 
 def digest(path):
@@ -114,7 +116,7 @@ def verify_build(guest, artifacts):
             raise ValueError(f"production artifact differs for {path}")
 
 
-def order_case(guest, rows, root, account, other):
+def order_case(guest, rows, root, account, other, master_switch):
     is_all_off = guest.profile == "all-off"
     on = guest.profile == "uid-on"
     paths = {package: [] for package in PACKAGES}
@@ -124,9 +126,16 @@ def order_case(guest, rows, root, account, other):
         if actual != [row["sha256"], path]:
             raise ValueError(f"frozen APK differs for {path}")
         paths[row["package"]].append(path)
-    guest.switch(ISOLATED, not is_all_off)
-    guest.switch(SHARED, on)
+    if master_switch:
+        actual = guest.must("get-d2-master", "/system/bin/param", "get", D2_MASTER)
+        if actual != str(on).lower() + " \n":
+            raise ValueError("candidate guest must boot with the profile's D2 setting")
+    else:
+        guest.switch(ISOLATED, not is_all_off)
+        guest.switch(SHARED, on)
     before = guest.probe("before", account)
+    if master_switch and ("d2Property" not in before or before["d2Property"] != ("true" if on else None)):
+        raise ValueError("candidate ART did not receive the profile's D2 setting at boot")
     if before["sharedUid"] >= 0 or any(before["packageUids"][p] >= 0 for p in PACKAGES):
         raise ValueError("profile requires a fresh guest snapshot")
     install_ok = {
@@ -208,6 +217,8 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new private receipt directory")
     parser.add_argument("--extension", type=Path, help="Python module with run(guest) returning named bools")
     parser.add_argument("--frozen", type=Path, help="frozen APK TSV required for the built-in cases")
+    parser.add_argument("--candidate-legacy-switches", action="store_true",
+                        help="use the historical independent switches on an archived candidate")
     parser.add_argument("--apk-root", default="/data/local/tmp/m402-frozen")
     parser.add_argument("--account", type=int, default=100)
     parser.add_argument("--other-account", type=int, default=101)
@@ -227,19 +238,21 @@ def main():
         spec = importlib.util.spec_from_file_location("m402_extension", args.extension)
         extension = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(extension)
-        profiles = ("extension",)
     else:
         rows = frozen_rows(args.frozen)
-        profiles = PROFILES
     args.out.mkdir(mode=0o700)
     good = True
     for side, head in (("baseline", BASE), ("candidate", args.candidate)):
+        master_switch = side == "candidate" and not args.candidate_legacy_switches
+        profiles = ("extension",) if args.extension else (
+            MASTER_SWITCH_PROFILES if master_switch else PROFILES
+        )
         for profile in profiles:
             guest = Guest(args.launcher.resolve(), head, profile, args.out / f"{side}-{profile}", args.timeout)
             try:
                 verify_build(guest, manifest[head])
                 receipt = {"checks": extension.run(guest)} if args.extension else (
-                    order_case(guest, rows, args.apk_root, args.account, args.other_account)
+                    order_case(guest, rows, args.apk_root, args.account, args.other_account, master_switch)
                 )
                 if not receipt["checks"] or any(type(value) is not bool for value in receipt["checks"].values()):
                     raise ValueError("expected a nonempty map of named boolean checks")

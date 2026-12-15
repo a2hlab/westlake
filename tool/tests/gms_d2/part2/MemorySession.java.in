@@ -1,0 +1,66 @@
+package adapter.activity;
+
+import adapter.activity.D2ServiceRouter.Peer;
+import android.os.Binder;
+import android.os.IBinder;
+import android.os.Parcel;
+import android.os.RemoteException;
+import android.os.StrictMode;
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.IdentityHashMap;
+import java.util.Map;
+
+final class D2BinderSession implements D2Channel.Dispatcher {
+    private record DispatchIdentity(Peer peer, D2OperationPermission.Caller caller, D2Channel.Receipt receipt) {}
+    private DispatchIdentity identify(D2Channel channel, Peer peer, D2Frame frame, IBinder target) {
+        return new DispatchIdentity(peer, permissionCaller, null);
+    }
+    private boolean dispatchTarget(IBinder target, DispatchIdentity identity, D2Frame frame,
+            boolean oneway, int code, Parcel data, Parcel reply) throws RemoteException {
+        return target.transact(code, data, reply, oneway ? IBinder.FLAG_ONEWAY : 0);
+    }
+    private static final long ROOT = 1;
+    private final Map<Long, Exported> exports = new HashMap<>();
+    private final Map<IBinder, Exported> ids = new IdentityHashMap<>();
+    private final Runnable unbind;
+    private final D2OperationPermission.Caller permissionCaller;
+    private final String providerAuthority;
+    private final String targetPackage;
+    private final D2SocketTransport.Verification peerCheck;
+    private D2Channel channel;
+    private long lastId;
+    static void install(int uid, int pid, String pkg) {
+        var caller = new D2OperationPermission.Caller() {
+            public int uid() { return uid; }
+            public int pid() { return pid; }
+            public String packageName() { return pkg; }
+            public D2OperationPermission.Decision check(int u, int p, String permission) {
+                return "normal".equals(permission) ? D2OperationPermission.Decision.GRANTED
+                        : D2OperationPermission.Decision.DENIED;
+            }
+        };
+        D2OperationPermission.install(new D2OperationPermission.Scope(caller, "com.google.android.gms",
+                null, uid, pid, false, new D2Channel()));
+    }
+    static void clear() { D2OperationPermission.install(null); }
+
+    private static final class Exported {
+        final IBinder binder;
+        int references;
+        Exported(IBinder binder, long id) { this.binder = binder; }
+    }
+
+    // PRODUCTION_SESSION
+
+    public void attached(D2Channel connection) throws IOException {
+        if (channel != null && channel != connection) throw new IOException("fixture channel changed");
+        channel = connection;
+    }
+
+    IBinder pinnedLocal(D2Frame request, long id) { return exports.get(id).binder; }
+    void sendReply(D2Channel c, D2Frame r, Parcel p, boolean handled, DispatchIdentity identity) {}
+    public void receiving(D2Frame f) {}
+    public void release(byte[] message) {}
+    public void close() { if (unbind != null) unbind.run(); }
+}

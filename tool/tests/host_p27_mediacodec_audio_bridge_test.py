@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# host-suite: covers tool/tests/host_p27_mediacodec_audio_bridge_test.py
+# host-suite: covers tool/tests/fixtures/mediacodec_audio/** src/framework/app-bridge/media/**
+# host-suite: covers build/inner/apply_aosp_native_patches.sh
 """Compile the production decoder and codec channel on Linux with real AAC/Opus libraries."""
 import argparse
 import concurrent.futures
@@ -102,6 +105,9 @@ def run(label, command, out, expected=0):
         result = subprocess.run(command, cwd=out, stdout=stdout, stderr=stderr)
     (out / f"{label}.rc").write_text(f"{result.returncode}\n")
     if result.returncode != expected:
+        stderr_text = (out / f"{label}.stderr").read_text(errors="replace")
+        print(f"--- {label}.stderr (rc={result.returncode}) ---")
+        print(stderr_text, end="" if stderr_text.endswith("\n") else "\n")
         raise RuntimeError(f"{label} rc={result.returncode}; see {out / (label + '.stderr')}")
 
 

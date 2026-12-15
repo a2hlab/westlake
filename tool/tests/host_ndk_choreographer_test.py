@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# host-suite: covers tool/tests/host_ndk_choreographer_test.py src/framework/app-bridge/gui-vsync/**
+# host-suite: covers src/framework/app-bridge/surface/** src/aosp_patches/frameworks/native/libs/gui/**
+# host-suite: covers build/inner/apply_aosp_native_patches.sh
 """Host test of the C2 fix (native-crash CLUSTERS.md C2, 2026-11-17): the NDK AChoreographer gets an OH vsync source.
 
 AChoreographer_getInstance -> libnativedisplay -> libgui Choreographer::getForThread() -> DisplayEventDispatcher ->
@@ -314,7 +317,15 @@ typedef int64_t nsecs_t;
 enum { SYSTEM_TIME_MONOTONIC = 1 };
 #include <atomic>
 inline std::atomic<long>& systemTimeCalls() { static std::atomic<long> n{0}; return n; }
-inline nsecs_t systemTime(int) { ++systemTimeCalls(); timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (nsecs_t)t.tv_sec * 1000000000LL + t.tv_nsec; }
+// Only the R18/R19 calling thread overrides time for the open/reopen decisions.
+inline thread_local nsecs_t testReopenClockNs = -1;
+inline nsecs_t systemTime(int) {
+    ++systemTimeCalls();
+    if (testReopenClockNs >= 0) return testReopenClockNs;
+    timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (nsecs_t)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
 ''',
     'log/log.h': r'''#pragma once
 void oh_test_alog(char lvl, const char* fmt);
@@ -401,6 +412,8 @@ B_DRIVER = r'''
 #include <dlfcn.h>
 #include <atomic>
 #include <chrono>
+#include <cerrno>
+#include <poll.h>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -461,6 +474,18 @@ static int readEvents(gui::BitTube* t, std::vector<DisplayEventReceiver::Event>&
     DisplayEventReceiver::Event ev; int n = 0;
     while (::recv(t->getFd(), &ev, sizeof(ev), 0) == (ssize_t)sizeof(ev)) { out.push_back(ev); ++n; }
     return n;
+}
+// Wait for readiness, with one watchdog for the whole set of requests.
+static bool waitForFrame(gui::BitTube& tube, std::chrono::steady_clock::time_point deadline) {
+    pollfd fd{tube.getFd(), POLLIN, 0};
+    for (;;) {
+        const auto left = deadline - std::chrono::steady_clock::now();
+        if (left <= std::chrono::steady_clock::duration::zero()) return false;
+        const auto ms = std::chrono::ceil<std::chrono::milliseconds>(left).count();
+        const int rc = poll(&fd, 1, static_cast<int>(ms));
+        if (rc < 0 && errno == EINTR) continue;
+        return rc == 1 && (fd.revents & POLLIN) != 0;
+    }
 }
 static int fakeReceivers[16];
 static const DisplayEventReceiver* R(int i) { return reinterpret_cast<const DisplayEventReceiver*>(&fakeReceivers[i]); }
@@ -608,17 +633,46 @@ int main(int argc, char** argv) {
     src::detach(R(9));
     { std::lock_guard<std::mutex> l(F.m); F.period = 11111111; }
 
-    // R18 open retry rate limit: many timer frames within 1 s -> no extra open
+    // R18: issue the next request only after the real fallback event arrived.
+    constexpr int64_t reopenNs = 1'000'000'000;
+    constexpr int64_t attachNs = 10 * reopenNs;
+    testReopenClockNs = attachNs;
     { std::lock_guard<std::mutex> l(F.m); F.openNull = true; }
-    std::unique_ptr<gui::BitTube> t10; src::attach(R(10), &t10);
-    int o18; { std::lock_guard<std::mutex> l(F.m); o18 = F.opens; }
-    for (int i = 0; i < 6; ++i) { src::requestNextVsync(R(10)); sleepMs(25); }
-    evs.clear(); readEvents(t10.get(), evs);
-    { std::lock_guard<std::mutex> l(F.m); CHECK(F.opens == o18 && evs.size() == 6, "R18 no reopen within the interval, every frame from the timer"); }
-    // R19 after recovery: next frame reuses handle (no reopen), timer quiet while OH armed
-    { std::lock_guard<std::mutex> l(F.m); F.openNull = false; }
-    sleepMs(1100);
-    src::requestNextVsync(R(10)); pulse(11000000);
+    std::unique_ptr<gui::BitTube> t10;
+    if (!src::attach(R(10), &t10) || !t10) {
+        CHECK(false, "R18 fallback receiver attaches");
+        return 1;
+    }
+    int o18, q18;
+    { std::lock_guard<std::mutex> l(F.m); o18 = F.opens; q18 = F.requests; }
+    testReopenClockNs = attachNs + reopenNs - 1;
+    const auto frameDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
+    evs.clear();
+    bool onePerRequest = true;
+    for (int i = 0; i < 6; ++i) {
+        if (src::requestNextVsync(R(10)) != NO_ERROR || !waitForFrame(*t10, frameDeadline)
+                || readEvents(t10.get(), evs) != 1) {
+            onePerRequest = false;
+            break;
+        }
+    }
+    CHECK(onePerRequest && evs.size() == 6, "R18 six requests deliver six timer frames");
+    {
+        std::lock_guard<std::mutex> l(F.m);
+        CHECK(F.opens == o18, "R18 no extra open before the retry boundary");
+        CHECK(F.requests == q18, "R18 no OH request while using the timer");
+        F.openNull = false;
+    }
+
+    // R19: an open is eligible at the exact boundary and its handle is reused.
+    testReopenClockNs = attachNs + reopenNs;
+    src::requestNextVsync(R(10));
+    testReopenClockNs = -1;
+    {
+        std::lock_guard<std::mutex> l(F.m);
+        CHECK(F.opens == o18 + 1 && F.requests == q18 + 1, "R19 OH reopens at the retry boundary");
+    }
+    pulse(11000000);
     int o19, q19; { std::lock_guard<std::mutex> l(F.m); o19 = F.opens; q19 = F.requests; }
     src::requestNextVsync(R(10)); sleepMs(80);
     evs.clear(); readEvents(t10.get(), evs);

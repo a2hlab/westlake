@@ -149,12 +149,16 @@
              return ensurePrivateDirExists(mDatabasesDir);
          }
      }
-@@ -3527,10 +3550,42 @@
+@@ -3527,10 +3550,46 @@
          return mResources.getDisplayAdjustments();
      }
 
 +    private static boolean d2StorageEnabled() {
-+        return false;
++        try {
++            return android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", false);
++        } catch (IllegalArgumentException denied) {
++            return false;
++        }
 +    }
 +
 +    private void checkD2StorageOwner() {

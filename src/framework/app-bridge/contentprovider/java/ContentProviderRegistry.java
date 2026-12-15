@@ -22,6 +22,7 @@ import android.app.ContentProviderHolder;
 import android.content.IContentProvider;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ProviderInfo;
+import android.os.IBinder;
 import android.os.Process;
 import adapter.core.AdapterLog;
 
@@ -143,6 +144,20 @@ public class ContentProviderRegistry {
         return acquireProvider(authority,stable,0);
     }
     public ContentProviderHolder acquireProvider(String authority,boolean stable,int userId) {
+        return acquireProvider(authority, stable, userId, null, false);
+    }
+
+    public ContentProviderHolder acquireExternalProvider(String authority, int userId, IBinder token,
+            boolean authorized) {
+        GmsProviderRuntime.ExternalLease external = GmsProviderRuntime.externalLease(authority, token);
+        if (external.uid() != android.os.Process.myUid() && !authorized) {
+            throw new SecurityException("External provider permission denied");
+        }
+        return acquireProvider(authority, true, userId, external, authorized);
+    }
+
+    private ContentProviderHolder acquireProvider(String authority, boolean stable, int userId,
+            GmsProviderRuntime.ExternalLease external, boolean authorized) {
         boolean routeAndroid = adapter.core.GmsM403Flags.content();
         if (authority == null) {
             if (routeAndroid) GmsProviderRuntime.requireUser(userId);
@@ -201,11 +216,18 @@ public class ContentProviderRegistry {
         if (routeAndroid && local == null && own == null && declared == null) {
             adapter.packagemanager.GmsProviderDirectory.Resolved owner;
             // The strict directory returns null for proven absence and throws for unavailable evidence.
+            adapter.core.GmsM403Runtime.markProvidersUsed();
             try {
                 owner = adapter.packagemanager.GmsProviderDirectory.resolve(authority);
             } catch (IllegalStateException unverified) {
                 if (!adapter.packagemanager.GmsProviderDirectory.ordinaryAcquisition()) throw unverified;
                 return null;
+            }
+            if (owner != null && external != null) {
+                if (owner.identity.uid != external.uid() && !authorized) {
+                    throw new SecurityException("External provider permission denied");
+                }
+                return GmsProviderRuntime.acquireExternal(authority, owner, external);
             }
             if (owner != null) return GmsProviderRuntime.acquire(authority, stable, owner);
             if (knownAndroidOwner) return null;

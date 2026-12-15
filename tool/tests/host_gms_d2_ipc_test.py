@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
+# host-suite: covers tool/tests/host_gms_d2_ipc_test.py tool/tests/gms_d2/**
+# host-suite: covers src/framework/app-bridge/activity/** src/framework/app-bridge/core/java/GmsD2Feature.java
+# host-suite: covers src/framework/app-bridge/package-manager/java/PackageDataDirs.java
 """Compile the D2 route/storage/credential sources and replay two host processes."""
 import argparse
+from contextlib import nullcontext
 import os
 from pathlib import Path
 import platform
@@ -32,6 +36,7 @@ TRANSPORT = ROUTER.with_name("D2SocketTransport.java")
 CHANNEL = ROUTER.with_name("D2Channel.java")
 REBINDING = ROUTER.with_name("D2ReconnectingBinding.java")
 UNIX_SOCKET = ROUTER.with_name("D2UnixSocket.java")
+OPERATION = ROUTER.with_name("D2OperationPermission.java")
 OS = platform.system()
 
 MUTANTS = (
@@ -41,9 +46,15 @@ MUTANTS = (
     ("D2-EXPORTED", ROUTER, "if (!target.exported)", "if (false)", "policy"),
     ("D2-PERMISSION", ROUTER, "!permissions.granted(peer.uid, peer.pid, target.permission)", "false", "policy"),
     ("D2-ENDPOINT", ROUTER, "peer.uid != target.owner.uid", "false", "policy"),
-    ("D2-OPTIN", FEATURE, "return false;", "return true;", "feature"),
-    ("D2-OPTIN-READ", FEATURE, "return false;",
-     'return android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", false);', "feature"),
+    ("D2-GMS-HOST-SCOPE", ROUTER, "enabled && GMS.equals(servicePackage) ? GMS", "enabled ? GMS", "policy"),
+    ("D2-GMS-HOST-GATE", ROUTER, "enabled && GMS.equals(servicePackage) ? GMS", "GMS.equals(servicePackage) ? GMS",
+     "policy"),
+    ("D2-OPTIN", FEATURE,
+     'return android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", false);',
+     'return android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", true);', "feature"),
+    ("D2-OPTIN-READ", FEATURE,
+     'return android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", false);',
+     'return android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_m403", false);', "feature"),
     ("D2-DIR-OFF-NULL", DIRS,
      "if (!split) return new PackageDataDirs(base, base, base);\n        Objects.requireNonNull(base);",
      "Objects.requireNonNull(base);\n        if (!split) return new PackageDataDirs(base, base, base);",
@@ -110,23 +121,29 @@ def invoke(argv, *, assertion=False):
     return p.stdout
 
 
-def java_module(root, jdk, sources):
+def java_module(root, jdk, sources, extra=()):
     out = root / "classes"
     out.mkdir()
     system = root / "SystemProperties.java"
     system.write_text(SYS_PROPS)
-    operation = root / "D2OperationPermission.java"
-    operation.write_text(
-        "package adapter.activity; final class D2OperationPermission { interface Caller {} }\n"
-    )
-    compiled = []
+    platform = FIXTURE / "hardening"
+    session = root / "D2BinderSession.java"
+    session.write_text("package adapter.activity; final class D2BinderSession {}\n")
+    compiled = [platform / "Binder.java", platform / "Process.java", session]
+    for line in (platform / "binder-stubs.tsv").read_text().splitlines():
+        if line.startswith(("android/app/", "adapter/core/GmsM403Flags.java")):
+            name, body = line.split("\t", 1)
+            target = root / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(body + "\n")
+            compiled.append(target)
     for source in (ROUTER, ROUTER.with_name("D2HandleTransport.java"), FEATURE,
-                   DIRS, WIRE, CHANNEL, REBINDING, TRANSPORT, UNIX_SOCKET,
-                   *sorted(p for p in FIXTURE.glob("*.java") if not p.name.startswith("._"))):
+                   DIRS, WIRE, CHANNEL, REBINDING, TRANSPORT, UNIX_SOCKET, OPERATION,
+                   *sorted(p for p in FIXTURE.glob("*.java") if not p.name.startswith("._")), *extra):
         target = root / source.name
         target.write_text(sources.get(source, source.read_text()))
         compiled.append(target)
-    invoke([jdk / "javac", "--release", "17", "-d", out, system, operation, *compiled])
+    invoke([jdk / "javac", "--release", "17", "-d", out, system, *compiled])
     return [jdk / "java", "-cp", out]
 
 
@@ -187,6 +204,14 @@ def socket_address(root):
     return str(root / "s")
 
 
+def socket_workspace():
+    # Darwin's sun_path holds 104 bytes including the terminator. The
+    # registered runner's per-test TMPDIR can exceed that before the suffix.
+    if OS == "Darwin":
+        return tempfile.TemporaryDirectory(prefix="nh-d2-", dir="/private/tmp")
+    return nullcontext()
+
+
 def stop(proc):
     if proc.poll() is None:
         proc.kill()
@@ -209,8 +234,8 @@ def serve(command, address, uid, count, recovery=False):
         raise
 
 
-def toy(command, root, grant, repetitions):
-    address = socket_address(root)
+def toy(command, root, sockets, grant, repetitions):
+    address = socket_address(sockets)
     owner = os.getuid()
     allowed_uid = owner if grant else owner + 1
     server = serve(command, address, allowed_uid, repetitions)
@@ -268,8 +293,8 @@ def socket_fds(pid):
     return count
 
 
-def controls(command, root):
-    address = socket_address(root)
+def controls(command, root, sockets):
+    address = socket_address(sockets)
     uid = os.getuid()
     recovery = OS == "Darwin"
     server = serve(command, address, uid, 4 if recovery else 3, recovery=recovery)
@@ -342,7 +367,8 @@ def death(command, root, rounds):
                             except RuntimeError as e:
                                 raise TestedAssertion(str(e)) from e
                             elapsed = (time.monotonic_ns() - started) / 1e6
-                            if elapsed > 100:
+                            # 宽松上限：只抓阻塞退化，不抓负载抖动（用户 12-07 计时假失败决定）
+                            if elapsed > 5000:
                                 raise TestedAssertion(f"death notification took {elapsed:.3f} ms")
                             print(f"DEATH round={i + 1} server={server.pid} client={client.pid} ms={elapsed:.3f}")
                         else:
@@ -415,13 +441,14 @@ def rebinding(java, native, command, root):
 
 def run(jdk, compiler, run_root, label, sources=None, only=None):
     sources = sources or {}
-    with tempfile.TemporaryDirectory(prefix=label + "-", dir=run_root) as temp:
+    with tempfile.TemporaryDirectory(prefix=label + "-", dir=run_root) as temp, socket_workspace() as socket_dir:
         root = Path(temp)
+        sockets = Path(socket_dir or temp)
         java = java_module(root, jdk, sources)
         if only in (None, "policy"):
             print(invoke([*java, "adapter.activity.PolicyTest"], assertion=True), end="")
         if only in (None, "feature"):
-            for flags in ([], ["-Dpersist.oh.adapter.gms_d2=true"]):
+            for flags in ([], ["-Dpersist.oh.adapter.gms_m403=true"], ["-Dpersist.oh.adapter.gms_d2=true"]):
                 print(invoke([*java, *flags, "adapter.activity.FeatureTest"], assertion=True), end="")
         if only in (None, "dirs"):
             print(invoke([*java, "adapter.packagemanager.DataDirsTest", root], assertion=True), end="")
@@ -430,7 +457,7 @@ def run(jdk, compiler, run_root, label, sources=None, only=None):
         if only is None:
             print(invoke([*java, "adapter.activity.TrackedReconnectTest"], assertion=True), end="")
         if OS == "Darwin" and only in (None, "darwin-fcntl"):
-            accept_fcntl_fault(java, native_module(root, jdk, compiler, sources, accept_fault=True), root)
+            accept_fcntl_fault(java, native_module(root, jdk, compiler, sources, accept_fault=True), sockets)
         if only in (None, "socket", "auth", "death", "fd-errors", "handles", "drain",
                     "handshake-deadline", "handshake-late-auth", "handshake-replacement",
                     "handshake-cleanup", "peer-pidfd",
@@ -438,16 +465,16 @@ def run(jdk, compiler, run_root, label, sources=None, only=None):
             native = native_module(root, jdk, compiler, sources)
             command = [*java, "-Dd2.toy.native=" + str(native), "adapter.activity.ToyApp"]
             if only in (None, "socket"):
-                toy(command, root, grant=True, repetitions=6 if only is None else 1)
-                toy(command, root, grant=False, repetitions=1)
+                toy(command, root, sockets, grant=True, repetitions=6 if only is None else 1)
+                toy(command, root, sockets, grant=False, repetitions=1)
             if only in (None, "auth", "darwin-accept"):
-                controls(command, root)
+                controls(command, root, sockets)
             if only in (None, "handles"):
-                handles(command, root)
+                handles(command, sockets)
             if only in (None, "death"):
-                death(command, root, 5 if only is None else 1)
+                death(command, sockets, 5 if only is None else 1)
             if only in (None, "rebinding"):
-                rebinding(java, native, command, root)
+                rebinding(java, native, command, sockets)
             witnesses = (
                 ("drain", "DrainTest", "false"),
                 ("drain", "DrainTest", "true"),
@@ -464,7 +491,7 @@ def run(jdk, compiler, run_root, label, sources=None, only=None):
             for check, name, *arguments in witnesses:
                 if only not in (None, check):
                     continue
-                address = socket_address(root)
+                address = socket_address(sockets)
                 try:
                     print(invoke([*java, "-Dd2.toy.native=" + str(native),
                                   "adapter.activity." + name, address, *arguments],

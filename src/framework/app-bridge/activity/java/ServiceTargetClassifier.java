@@ -96,25 +96,13 @@ public final class ServiceTargetClassifier {
 
         ServiceInfo si = serviceInfoOf(cn);
         if (si != null) {
-            String targetProc = (si.processName != null && !si.processName.isEmpty())
-                    ? si.processName : cn.getPackageName();
             boolean d2 = GmsD2Feature.enabled();
             if (d2 && !adapter.packagemanager.AndroidPackageResolver.canResolve(cn.getPackageName())) {
                 return new Target(Kind.OH_ABILITY, cn, null);
             }
-            String self = selfProcessName();
-            D2ServiceRouter.Route route = D2ServiceRouter.route(d2,
-                    d2 ? ActivityThread.currentPackageName() : null, self,
-                    cn.getPackageName(), targetProc);
-            boolean local = route == D2ServiceRouter.Route.LOCAL;
-            if (d2) {
-                local = si.applicationInfo != null && si.applicationInfo.uid == Process.myUid()
-                        && (si.flags & (ServiceInfo.FLAG_ISOLATED_PROCESS
-                                | ServiceInfo.FLAG_EXTERNAL_SERVICE)) == 0
-                        && (local || (targetProc.equals(self)
-                                && sharesInstalledProcess(cn.getPackageName())));
-            }
-            Kind kind = local ? Kind.LOCAL_ANDROID : Kind.REMOTE_ANDROID;
+            final String servicePackage = cn.getPackageName();
+            Kind kind = resolvedKind(d2, d2 ? ActivityThread.currentPackageName() : null, selfProcessName(),
+                    cn, si, Process.myUid(), () -> sharesInstalledProcess(servicePackage));
             return new Target(kind, cn, si);
         }
 
@@ -133,6 +121,22 @@ public final class ServiceTargetClassifier {
     }
 
     // ------------------------------------------------------------------
+
+    /** LOCAL or REMOTE for a resolved Android service (D2: GMS Chimera labels map to GMS's process). */
+    static Kind resolvedKind(boolean d2, String ownPackage, String self, ComponentName cn, ServiceInfo si,
+            int myUid, java.util.function.BooleanSupplier sharesInstalledProcess) {
+        String declared = (si.processName != null && !si.processName.isEmpty()) ? si.processName : cn.getPackageName();
+        String targetProc = D2ServiceRouter.hostProcess(d2, cn.getPackageName(), declared);
+        D2ServiceRouter.Route route = D2ServiceRouter.route(d2, ownPackage, self, cn.getPackageName(), targetProc);
+        boolean local = route == D2ServiceRouter.Route.LOCAL;
+        if (d2) {
+            local = si.applicationInfo != null && si.applicationInfo.uid == myUid
+                    && (si.flags & (ServiceInfo.FLAG_ISOLATED_PROCESS
+                            | ServiceInfo.FLAG_EXTERNAL_SERVICE)) == 0
+                    && (local || (targetProc.equals(self) && sharesInstalledProcess.getAsBoolean()));
+        }
+        return local ? Kind.LOCAL_ANDROID : Kind.REMOTE_ANDROID;
+    }
 
     private static boolean sharesInstalledProcess(String packageName) {
         if (PackageManagerAdapter.d2InstalledUid(packageName) != Process.myUid()) return false;

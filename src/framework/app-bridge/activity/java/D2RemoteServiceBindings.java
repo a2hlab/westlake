@@ -37,7 +37,6 @@ import java.util.Objects;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.Semaphore;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -52,12 +51,54 @@ public final class D2RemoteServiceBindings {
     private static final Map<IBinder, Map<ComponentName, ClientBind>> CLIENTS =
             new HashMap<>();
     private static final int MAX_CLIENT_BINDS = 64;
-    private static final int MAX_SERVER_SESSIONS = 16;
+    static final int MAX_SERVER_SESSIONS = 64;
+    static final int MAX_SESSIONS_PER_UID = 16;
+    static final int MAX_HANDSHAKES_PER_UID = 4;
+    static final int HANDSHAKE_QUEUE_CAPACITY = 16;
+    static final int PUBLICATION_WORKERS = 16;
+    static final long IDLE_RECLAIM_NANOS = TimeUnit.SECONDS.toNanos(30);
     private static int clientBinds;
     private static boolean started;
+    private static D2UnixSocket activeListener;
+    private static Object activeListenerIdentity;
+    private static boolean stopping;
+    private static final java.util.concurrent.locks.ReentrantLock START_LOCK =
+            new java.util.concurrent.locks.ReentrantLock();
+    private static final java.util.Set<D2UnixSocket> PENDING_HANDSHAKES = new java.util.HashSet<>();
     private static boolean reportedUnavailable;
 
     private D2RemoteServiceBindings() {}
+
+    /** Retire this process's listener admission before its last process-exit callback. */
+    public static void stop() {
+        D2UnixSocket listener;
+        D2UnixSocket[] pending;
+        synchronized (D2RemoteServiceBindings.class) {
+            stopping = true;
+            started = false;
+            listener = activeListener;
+            pending = PENDING_HANDSHAKES.toArray(new D2UnixSocket[0]);
+        }
+        for (D2UnixSocket socket : pending) socket.close();
+        if (listener != null && !listener.closeListenerAndAwait()) {
+            throw new IllegalStateException("D2 listener descriptor shutdown unverified");
+        }
+        synchronized (D2RemoteServiceBindings.class) {
+            if (activeListener == listener) { activeListener = null; activeListenerIdentity = null; }
+        }
+    }
+
+    private static synchronized void requireActiveListener(D2UnixSocket listener) throws IOException {
+        if (stopping || !started || activeListener != listener) {
+            throw new IOException("D2 listener retired");
+        }
+    }
+
+    private static synchronized void trackAccepted(D2UnixSocket listener, D2UnixSocket accepted)
+            throws IOException {
+        requireActiveListener(listener);
+        PENDING_HANDSHAKES.add(accepted);
+    }
 
     private static final class ClientWorker {
         // Only initialized on an accepted, enabled remote bind.
@@ -85,9 +126,13 @@ public final class D2RemoteServiceBindings {
             ComponentName component, App app, Target service, String action) {
         return new D2ReconnectingBinding<>(ClientWorker.EXECUTOR, ClientWorker.PUBLICATIONS,
                 new D2ReconnectingBinding.Lifecycle<IBinder>() {
+                    private final D2GmsColdstart.Rebind rebind = new D2GmsColdstart.Rebind();
+
                     @Override
                     public Binding<IBinder> open() throws IOException {
-                        return D2AndroidHandleTransport.get().open(app, Kind.SERVICE, service, action);
+                        try (D2ReconnectingBinding.Pending<IBinder> pending = begin()) {
+                            return pending.finish();
+                        }
                     }
 
                     @Override
@@ -98,7 +143,7 @@ public final class D2RemoteServiceBindings {
                     @Override
                     public D2ReconnectingBinding.Pending<IBinder> begin(long deadline) throws IOException {
                         return D2AndroidHandleTransport.runtime().begin(
-                                app, Kind.SERVICE, service, action, deadline);
+                                app, Kind.SERVICE, service, action, deadline, rebind);
                     }
 
                     @Override
@@ -167,6 +212,34 @@ public final class D2RemoteServiceBindings {
     }
 
     private static String processName(ServiceInfo info) {
+        return D2ServiceRouter.hostProcess(GmsD2Feature.enabled(), info.packageName, declaredProcess(info));
+    }
+
+    /**
+     * Under D2, an in-process bind refuses what the D2 route would have refused for the same request:
+     * -1 for an external-service flag on a service that is not external; 0, for a service whose declared
+     * process D2 hosts here (a GMS Chimera label, which took the D2 route before PR-M1-a), for a bind
+     * without BIND_AUTO_CREATE, a named instance or a bind for another user (D2 serves none); 1 to proceed.
+     */
+    static int localBindRefusal(long flags, ServiceInfo info, String instance, int user) {
+        if (rejectsExternalFlag(flags, info)) return -1;
+        if (info != null && info.applicationInfo != null && !declaredProcess(info).equals(processName(info))
+                && ((flags & Context.BIND_AUTO_CREATE) == 0
+                        || instance != null
+                        || (user != UserHandle.USER_SYSTEM && user != UserHandle.getUserId(Process.myUid())))) {
+            return 0;
+        }
+        return 1;
+    }
+
+    /** A bind that asks for an external service of a service that is not one (AOSP refuses it). */
+    static boolean rejectsExternalFlag(long flags, ServiceInfo info) {
+        return (flags & (Context.BIND_EXTERNAL_SERVICE_LONG
+                | Integer.toUnsignedLong(Context.BIND_EXTERNAL_SERVICE))) != 0
+                && info != null && (info.flags & ServiceInfo.FLAG_EXTERNAL_SERVICE) == 0;
+    }
+
+    private static String declaredProcess(ServiceInfo info) {
         if (info.processName != null && !info.processName.isEmpty()) return info.processName;
         if (info.applicationInfo.processName != null && !info.applicationInfo.processName.isEmpty()) {
             return info.applicationInfo.processName;
@@ -208,10 +281,7 @@ public final class D2RemoteServiceBindings {
 
     static int bind(Intent intent, ServiceTargetClassifier.Target resolved, IServiceConnection caller,
             long flags, String instance, int user) {
-        if ((flags & (Context.BIND_EXTERNAL_SERVICE_LONG
-                | Integer.toUnsignedLong(Context.BIND_EXTERNAL_SERVICE))) != 0
-                && resolved.serviceInfo != null
-                && (resolved.serviceInfo.flags & ServiceInfo.FLAG_EXTERNAL_SERVICE) == 0) {
+        if (rejectsExternalFlag(flags, resolved.serviceInfo)) {
             return GmsD2Feature.enabled() ? -1 : 0;
         }
         if (!available() || instance != null || (flags & Context.BIND_AUTO_CREATE) == 0
@@ -303,85 +373,423 @@ public final class D2RemoteServiceBindings {
         return defaultProcess;
     }
 
-    /** Called after ActivityThread has installed the application; no app is cold-started here. */
-    public static synchronized void start(Application application, String process) {
-        if (!available() || started || application == null || process == null || process.isEmpty()) return;
-        App owner = new App(application.getPackageName(), Process.myUid());
+    /** Called after ActivityThread has installed the application (or early during attachBaseContext). */
+    public static void start(Application application, String process) {
+        startAndGetListenerIdentity(application, process);
+    }
+
+    /** Return the opaque identity of this startup result, without a later state re-read. */
+    public static Object startAndGetListenerIdentity(Application application, String process) {
+        if (!available() || process == null || process.isEmpty()) return null;
+        synchronized (D2RemoteServiceBindings.class) {
+            if (started || stopping) return stopping ? null : activeListenerIdentity;
+        }
+        String pkg = application != null ? application.getPackageName() : ActivityThread.currentPackageName();
+        if (pkg == null || pkg.isEmpty()) return null;
+        String runningApk = null;
+        if (application != null && application.getApplicationInfo() != null) {
+            runningApk = application.getApplicationInfo().sourceDir;
+        }
+        if ((runningApk == null || runningApk.isEmpty()) && !D2PeerIdentity.VENDING.equals(pkg)) {
+            D2Installation inst = PackageManagerAdapter.d2Installation(Process.myUid(), pkg);
+            if (inst != null && inst.codePath() != null) {
+                File code = new File(inst.codePath());
+                File base = code.isDirectory() ? new File(code, "base.apk") : code;
+                runningApk = base.getAbsolutePath();
+            }
+        }
+        if (runningApk == null || runningApk.isEmpty()) return null;
         try {
-            String runningApk = application.getApplicationInfo().sourceDir;
+            if (!START_LOCK.tryLock(500, TimeUnit.MILLISECONDS)) return null;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return null;
+        }
+        try {
+            return startLocked(pkg, process, runningApk);
+        } finally {
+            START_LOCK.unlock();
+        }
+    }
+
+    private static Object startLocked(String pkg, String process, String runningApk) {
+        synchronized (D2RemoteServiceBindings.class) {
+            if (activeListener != null && activeListener.descriptorClosed()) {
+                activeListener = null;
+                activeListenerIdentity = null;
+                started = false;
+            }
+            if (started || stopping || activeListener != null) return stopping ? null : activeListenerIdentity;
+        }
+        App owner = new App(pkg, Process.myUid());
+        D2UnixSocket[] acquired = new D2UnixSocket[1];
+        Object[] identity = new Object[1];
+        boolean handedOff = false;
+        try {
             D2Installation vending = null;
             if (D2PeerIdentity.VENDING.equals(owner.packageName)) {
                 vending = PackageManagerAdapter.d2Installation(owner.uid, owner.packageName);
                 if (!D2PeerIdentity.isRunningVending(vending, new Peer(owner.uid, Process.myPid()), process)
-                        || !ownsRunningApk(vending, runningApk)) return;
+                        || !ownsRunningApk(vending, runningApk)) return null;
             }
-            D2Installation expected = vending;
-            D2UnixSocket listener = D2UnixSocket.listen(D2SocketTransport.address(owner.uid, process));
-            Thread acceptor = new Thread(() -> listen(listener, owner, process, runningApk, expected), "D2 accept");
-            acceptor.setDaemon(true);
-            acceptor.start();
-            started = true;
+            final D2Installation expected = vending;
+            D2UnixSocket listener = D2ListenerRetry.listen(
+                    D2SocketTransport.address(owner.uid, process),
+                    incumbent -> D2ListenerOwner.require(incumbent, pkg, process,
+                            owner.uid, Process.myPid()), () -> {
+                        synchronized (D2RemoteServiceBindings.class) {
+                            if (stopping) throw new IOException("D2 listener retired before bind");
+                            D2UnixSocket bound = D2UnixSocket.listen(D2SocketTransport.address(owner.uid, process));
+                            activeListener = bound;
+                            activeListenerIdentity = new Object();
+                            identity[0] = activeListenerIdentity;
+                            acquired[0] = bound;
+                            return bound;
+                        }
+                    });
+            final String apkPath = runningApk;
+            try {
+                Thread acceptor = new Thread(() -> listen(listener, owner, process, apkPath, expected), "D2 accept");
+                acceptor.setDaemon(true);
+                synchronized (D2RemoteServiceBindings.class) {
+                    if (stopping) throw new IOException("D2 listener retired before acceptor launch");
+                    started = true;
+                }
+                acceptor.start();
+                handedOff = true;
+                return identity[0];
+            } catch (RuntimeException | Error failed) {
+                listener.close();
+                throw failed;
+            }
         } catch (IOException | LinkageError denied) {
             AdapterLog.w(TAG, "D2 listener unavailable: " + denied);
+            return null;
+        } finally {
+            if (!handedOff && acquired[0] != null) {
+                acquired[0].close();
+                synchronized (D2RemoteServiceBindings.class) {
+                    if (activeListener == acquired[0]) {
+                        activeListener = null;
+                        activeListenerIdentity = null;
+                        started = false;
+                    }
+                }
+            }
         }
     }
 
-    static synchronized boolean isListening() {
+    public static synchronized boolean isListening() {
         return started;
+    }
+
+    public static synchronized boolean isCurrentListener(Object identity) {
+        return identity != null && !stopping && started && activeListenerIdentity == identity
+                && activeListener != null && !activeListener.descriptorClosed();
+    }
+
+    /**
+     * Bounded server session pool keyed strictly by kernel SO_PEERCRED.uid, with per-UID active
+     * session cap, per-UID in-flight handshake cap, atomic idempotent release, and idle/dead
+     * channel reclamation. Prevents any single client UID from exhausting the global pool or
+     * handshake queue while supporting multiple concurrent Google apps.
+     */
+    static final class ServerSessionPool {
+        static final class Slot {
+            final int peerUid;
+            volatile D2Channel channel;
+            final AtomicBoolean released = new AtomicBoolean();
+            final AtomicBoolean handshakeDone = new AtomicBoolean();
+            boolean activeRemoved;
+
+            Slot(int peerUid) {
+                this.peerUid = peerUid;
+            }
+        }
+
+        private final int maxTotal;
+        private final int maxPerUid;
+        private final int maxHandshakesPerUid;
+        private final long idleReclaimNanos;
+        private final java.util.List<Slot> active = new java.util.ArrayList<>();
+        private final Map<Integer, Integer> inFlightHandshakes = new HashMap<>();
+
+        ServerSessionPool() {
+            this(MAX_SERVER_SESSIONS, MAX_SESSIONS_PER_UID, MAX_HANDSHAKES_PER_UID, IDLE_RECLAIM_NANOS);
+        }
+
+        ServerSessionPool(int maxTotal, int maxPerUid, int maxHandshakesPerUid, long idleReclaimNanos) {
+            if (maxTotal <= 0 || maxPerUid <= 0 || maxHandshakesPerUid <= 0 || maxPerUid > maxTotal) {
+                throw new IllegalArgumentException("Invalid ServerSessionPool bounds");
+            }
+            this.maxTotal = maxTotal;
+            this.maxPerUid = maxPerUid;
+            this.maxHandshakesPerUid = maxHandshakesPerUid;
+            this.idleReclaimNanos = idleReclaimNanos;
+        }
+
+        Slot tryAcquire(int peerUid) {
+            return tryAcquire(peerUid, System.nanoTime());
+        }
+
+        Slot tryAcquire(int peerUid, long nowNanos) {
+            java.util.List<D2Channel> toClose = null;
+            Slot admitted;
+            try {
+                synchronized (active) {
+                    // 1. Reap dead/closed channels first.
+                    java.util.Iterator<Slot> it = active.iterator();
+                    while (it.hasNext()) {
+                        Slot s = it.next();
+                        D2Channel ch = s.channel;
+                        if (s.released.get() || (ch != null && !ch.isAlive())) {
+                            s.released.set(true);
+                            s.activeRemoved = true;
+                            it.remove();
+                        }
+                    }
+                    // 2. Enforce per-UID concurrent handshake cap (prevents slow-handshake queue starvation).
+                    int uidHandshakes = inFlightHandshakes.getOrDefault(peerUid, 0);
+                    if (uidHandshakes >= maxHandshakesPerUid) {
+                        return null;
+                    }
+                    int uidCount = 0;
+                    for (Slot s : active) {
+                        if (s.peerUid == peerUid) uidCount++;
+                    }
+                    // 3. Enforce per-UID active session quota; reclaim oldest idle channel of same UID first.
+                    if (uidCount >= maxPerUid) {
+                        Slot victim = claimOldestIdleLocked(peerUid, nowNanos);
+                        if (victim == null) return null;
+                        victim.released.set(true);
+                        victim.activeRemoved = true;
+                        active.remove(victim);
+                        if (toClose == null) toClose = new java.util.ArrayList<>(2);
+                        toClose.add(victim.channel);
+                    }
+                    // 4. Enforce global hard cap; reclaim oldest idle channel from the heaviest UID.
+                    if (active.size() >= maxTotal) {
+                        Slot victim = claimOldestIdleHeaviestUidLocked(nowNanos);
+                        if (victim == null) return null;
+                        victim.released.set(true);
+                        victim.activeRemoved = true;
+                        active.remove(victim);
+                        if (toClose == null) toClose = new java.util.ArrayList<>(2);
+                        toClose.add(victim.channel);
+                    }
+                    admitted = new Slot(peerUid);
+                    active.add(admitted);
+                    inFlightHandshakes.put(peerUid, uidHandshakes + 1);
+                }
+            } finally {
+                if (toClose != null) {
+                    for (D2Channel ch : toClose) {
+                        if (ch != null) {
+                            try {
+                                ch.close();
+                            } catch (RuntimeException closeError) {
+                                AdapterLog.w(TAG, "D2 evicted channel close failed: " + closeError);
+                            }
+                        }
+                    }
+                }
+            }
+            return admitted;
+        }
+
+        private Slot claimOldestIdleLocked(int uid, long nowNanos) {
+            for (;;) {
+                Slot oldest = null;
+                long oldestAge = Long.MIN_VALUE;
+                for (Slot s : active) {
+                    if (s.peerUid != uid) continue;
+                    D2Channel ch = s.channel;
+                    if (ch != null && ch.isIdle(nowNanos, idleReclaimNanos)) {
+                        long age = nowNanos - ch.lastActiveNanos();
+                        if (oldest == null || age > oldestAge) {
+                            oldestAge = age;
+                            oldest = s;
+                        }
+                    }
+                }
+                if (oldest == null) return null;
+                if (oldest.channel.claimIdleEviction(nowNanos, idleReclaimNanos)) return oldest;
+            }
+        }
+
+        private Slot claimOldestIdleHeaviestUidLocked(long nowNanos) {
+            Map<Integer, Integer> counts = new HashMap<>();
+            for (Slot s : active) {
+                counts.put(s.peerUid, counts.getOrDefault(s.peerUid, 0) + 1);
+            }
+            for (;;) {
+                Slot best = null;
+                int bestCount = -1;
+                long bestAge = Long.MIN_VALUE;
+                for (Slot s : active) {
+                    D2Channel ch = s.channel;
+                    if (ch == null || !ch.isIdle(nowNanos, idleReclaimNanos)) continue;
+                    int c = counts.getOrDefault(s.peerUid, 0);
+                    long age = nowNanos - ch.lastActiveNanos();
+                    if (best == null || c > bestCount || (c == bestCount && age > bestAge)) {
+                        bestCount = c;
+                        bestAge = age;
+                        best = s;
+                    }
+                }
+                if (best == null) return null;
+                if (best.channel.claimIdleEviction(nowNanos, idleReclaimNanos)) return best;
+            }
+        }
+
+        void endHandshake(Slot slot) {
+            if (slot == null) return;
+            synchronized (active) {
+                if (!slot.handshakeDone.compareAndSet(false, true)) return;
+                int cur = inFlightHandshakes.getOrDefault(slot.peerUid, 0);
+                if (cur <= 1) {
+                    inFlightHandshakes.remove(slot.peerUid);
+                } else {
+                    inFlightHandshakes.put(slot.peerUid, cur - 1);
+                }
+            }
+        }
+
+        void attach(Slot slot, D2Channel channel) {
+            boolean alreadyReleased;
+            synchronized (active) {
+                slot.channel = channel;
+                alreadyReleased = slot.released.get();
+            }
+            if (alreadyReleased && channel != null) {
+                try {
+                    channel.close();
+                } catch (RuntimeException closeError) {
+                    AdapterLog.w(TAG, "D2 late-attached channel close failed: " + closeError);
+                }
+            }
+        }
+
+        void release(Slot slot) {
+            if (slot == null) return;
+            synchronized (active) {
+                endHandshake(slot);
+                if (!slot.released.compareAndSet(false, true)) return;
+                if (!slot.activeRemoved) {
+                    slot.activeRemoved = true;
+                    active.remove(slot);
+                }
+            }
+        }
+
+        int totalActive() {
+            synchronized (active) {
+                return active.size();
+            }
+        }
+
+        int activeForUid(int peerUid) {
+            synchronized (active) {
+                int n = 0;
+                for (Slot s : active) {
+                    if (s.peerUid == peerUid) n++;
+                }
+                return n;
+            }
+        }
+
+        int attachedForUid(int peerUid) {
+            synchronized (active) {
+                int n = 0;
+                for (Slot s : active) {
+                    if (s.peerUid == peerUid && s.channel != null) n++;
+                }
+                return n;
+            }
+        }
+
+        int inFlightHandshakesForUid(int peerUid) {
+            synchronized (active) {
+                return inFlightHandshakes.getOrDefault(peerUid, 0);
+            }
+        }
+
+        String stats(int peerUid) {
+            synchronized (active) {
+                int uidCount = 0;
+                for (Slot s : active) {
+                    if (s.peerUid == peerUid) uidCount++;
+                }
+                int hs = inFlightHandshakes.getOrDefault(peerUid, 0);
+                return "uid=" + peerUid + " uidSessions=" + uidCount + "/" + maxPerUid
+                        + " uidHandshakes=" + hs + "/" + maxHandshakesPerUid
+                        + " total=" + active.size() + "/" + maxTotal;
+            }
+        }
     }
 
     private static void listen(D2UnixSocket listener, App owner, String process, String runningApk,
             D2Installation expected) {
-        Semaphore sessions = new Semaphore(MAX_SERVER_SESSIONS);
-        ThreadPoolExecutor handshakes = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
-                new ArrayBlockingQueue<>(8), task -> {
+        ServerSessionPool sessions = new ServerSessionPool();
+        ThreadPoolExecutor handshakes = new ThreadPoolExecutor(8, 8, 10, TimeUnit.SECONDS,
+                new ArrayBlockingQueue<>(HANDSHAKE_QUEUE_CAPACITY), task -> {
                     Thread worker = new Thread(task, "D2 authenticate");
                     worker.setDaemon(true);
                     return worker;
                 });
-        // Each admitted session has a publication worker if needed. Waiting
-        // for application callbacks cannot block a ready handshake or its checks.
+        handshakes.allowCoreThreadTimeOut(true);
+        // Dedicated publication worker bound with queue capacity equal to MAX_SERVER_SESSIONS
+        // (PUBLICATION_WORKERS + queueCapacity >= MAX_SERVER_SESSIONS) so publication work
+        // cannot starve handshakes or scale idle/peak worker threads 4x.
         ThreadPoolExecutor publications = new ThreadPoolExecutor(
-                MAX_SERVER_SESSIONS, MAX_SERVER_SESSIONS, 10, TimeUnit.SECONDS,
+                PUBLICATION_WORKERS, PUBLICATION_WORKERS, 10, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(MAX_SERVER_SESSIONS), task -> {
                     Thread worker = new Thread(task, "D2 publish service");
                     worker.setDaemon(true);
                     return worker;
                 });
         publications.allowCoreThreadTimeOut(true);
+        final long quotaLogIntervalNanos = TimeUnit.SECONDS.toNanos(5);
+        long lastQuotaLogNanos = System.nanoTime() - quotaLogIntervalNanos;
         try (D2UnixSocket bound = listener) {
             D2Installation installed = PackageManagerAdapter.d2Installation(owner.uid, owner.packageName);
             if (!ownsRunningApk(installed, runningApk) || (expected != null && !expected.equals(installed))) {
                 throw new IOException("D2 listener cannot prove its installed APK generation");
             }
-            D2SocketTransport.Services services = new RuntimeServices(owner, process, installed);
+            D2SocketTransport.Services services = new RuntimeServices(owner, process, installed, listener);
             for (;;) {
                 D2UnixSocket accepted = bound.accept();
-                if (!sessions.tryAcquire()) {
+                try {
+                    trackAccepted(listener, accepted);
+                } catch (IOException retired) {
                     accepted.close();
+                    break;
+                }
+                int peerUid;
+                try {
+                    peerUid = accepted.peer().uid;
+                } catch (IOException | RuntimeException | LinkageError unreadable) {
+                    accepted.close();
+                    synchronized (D2RemoteServiceBindings.class) { PENDING_HANDSHAKES.remove(accepted); }
+                    continue;
+                }
+                ServerSessionPool.Slot slot = sessions.tryAcquire(peerUid);
+                if (slot == null) {
+                    long now = System.nanoTime();
+                    if (now - lastQuotaLogNanos >= quotaLogIntervalNanos) {
+                        lastQuotaLogNanos = now;
+                        AdapterLog.w(TAG, "D2 server session quota full (" + owner.packageName + "): "
+                                + sessions.stats(peerUid));
+                    }
+                    accepted.close();
+                    synchronized (D2RemoteServiceBindings.class) { PENDING_HANDSHAKES.remove(accepted); }
                     continue;
                 }
                 long deadline = D2UnixSocket.handshakeDeadline();
-                AtomicBoolean released = new AtomicBoolean();
-                Runnable release = () -> {
-                    if (released.compareAndSet(false, true)) sessions.release();
-                };
+                Runnable release = retireAccepted(accepted, () -> sessions.release(slot));
                 try {
-                    handshakes.execute(() -> {
-                        boolean active = false;
-                        try {
-                            D2SocketTransport.accept(accepted, owner, process, services,
-                                    deadline, release, publications);
-                            active = true;
-                        } catch (IOException | RuntimeException failed) {
-                            // The handshake did not transfer the admission slot.
-                        } finally {
-                            if (!active) {
-                                accepted.close();
-                                release.run();
-                            }
-                        }
-                    });
+                    handshakes.execute(() -> dispatchAccepted(listener, accepted, owner, process, services,
+                            deadline, release, publications, sessions, slot));
                 } catch (RejectedExecutionException busy) {
                     accepted.close();
                     release.run();
@@ -393,9 +801,65 @@ public final class D2RemoteServiceBindings {
             handshakes.shutdown();
             publications.shutdown();
             synchronized (D2RemoteServiceBindings.class) {
-                started = false;
+                if (activeListener == listener) {
+                    if (listener.descriptorClosed()) { activeListener = null; activeListenerIdentity = null; }
+                    started = false;
+                }
             }
         }
+    }
+
+    private static Runnable retireAccepted(D2UnixSocket accepted, Runnable releaseQuota) {
+        AtomicBoolean released = new AtomicBoolean();
+        return () -> {
+            if (released.compareAndSet(false, true)) {
+                try {
+                    releaseQuota.run();
+                } finally {
+                    synchronized (D2RemoteServiceBindings.class) { PENDING_HANDSHAKES.remove(accepted); }
+                }
+            }
+        };
+    }
+
+    private static void dispatchAccepted(D2UnixSocket listener, D2UnixSocket accepted,
+            App owner, String process, D2SocketTransport.Services services, long deadline,
+            Runnable release, java.util.concurrent.Executor publications,
+            ServerSessionPool sessions, ServerSessionPool.Slot slot) {
+        boolean handedOff = false;
+        try {
+            acceptOnListener(listener, accepted, owner, process, services, deadline, release,
+                    publications, sessions == null ? null : channel -> sessions.attach(slot, channel));
+            handedOff = true;
+        } catch (IOException | RuntimeException failed) {
+            AdapterLog.w(TAG, "D2 server handshake failed (" + owner.packageName + "): " + failed);
+        } finally {
+            if (sessions != null) sessions.endHandshake(slot);
+            if (!handedOff) {
+                accepted.close();
+                release.run();
+            }
+        }
+    }
+
+    private static void acceptOnListener(D2UnixSocket listener, D2UnixSocket accepted,
+            App owner, String process, D2SocketTransport.Services services, long deadline,
+            Runnable release, java.util.concurrent.Executor publications,
+            Consumer<D2Channel> onActivated) throws IOException {
+        if (GmsD2Feature.enabled() && StackWalker.getInstance(
+                StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass() != D2RemoteServiceBindings.class) {
+            throw new SecurityException("D2 accept requires the framework listener");
+        }
+        requireActiveListener(listener);
+        D2SocketTransport.accept(accepted, owner, process, services, deadline, release,
+                publications, onActivated);
+    }
+
+    private static void requireBeforeLocalBind(D2UnixSocket listener, D2UnixSocket socket, long deadline)
+            throws IOException {
+        D2UnixSocket.remainingMillis(deadline);
+        requireActiveListener(listener);
+        if (socket != null) socket.requireOpen();
     }
 
     private static boolean ownsRunningApk(D2Installation installed, String sourceDir)
@@ -411,26 +875,32 @@ public final class D2RemoteServiceBindings {
         private final App owner;
         private final String process;
         private final D2Installation runningInstall;
+        private final D2UnixSocket listener;
         private final int user = UserHandle.getUserId(Process.myUid());
 
-        RuntimeServices(App owner, String process, D2Installation runningInstall) {
+        RuntimeServices(App owner, String process, D2Installation runningInstall, D2UnixSocket listener) {
             this.owner = owner;
             this.process = process;
             this.runningInstall = runningInstall;
+            this.listener = listener;
         }
 
         private void requireCurrentOwner() throws IOException {
+            requireActiveListener(listener);
             D2Installation current = PackageManagerAdapter.d2Installation(owner.uid, owner.packageName);
             if (current == null) throw new IOException("D2 endpoint installation unverified");
             if (!runningInstall.equals(current)) {
                 throw new SecurityException("D2 endpoint installation changed");
             }
+            requireActiveListener(listener);
         }
 
         @Override
         public D2SocketTransport.Caller authenticate(D2UnixSocket socket, Peer peer, String name)
                 throws IOException {
+            requireCurrentOwner();
             D2PeerIdentity.Proof proof = D2PeerIdentity.authenticate(socket, peer, name, null);
+            requireCurrentOwner();
             if (proof == null) throw new IOException("D2 caller process or installation unverified");
             D2Installation installed = proof.installation();
             return new D2SocketTransport.Caller() {
@@ -462,9 +932,11 @@ public final class D2RemoteServiceBindings {
 
                 @Override
                 public void validate() throws IOException {
+                    requireCurrentOwner();
                     if (!D2PeerIdentity.stillCurrent(socket, peer, installed, null)) {
                         throw new IOException("D2 caller identity no longer verified");
                     }
+                    requireCurrentOwner();
                 }
             };
         }
@@ -558,7 +1030,7 @@ public final class D2RemoteServiceBindings {
                 D2UnixSocket.remainingMillis(deadline);
                 if (!isEnabled(info)) throw new IOException("D2 service was disabled");
                 caller.validateBindPermission(authorized);
-                D2UnixSocket.remainingMillis(deadline);
+                requireBeforeLocalBind(listener, socket, deadline);
                 if (manager.bindLocalService(targetIntent, connection, name, info) <= 0) {
                     throw new IOException("D2 service bind was not accepted");
                 }
@@ -571,8 +1043,7 @@ public final class D2RemoteServiceBindings {
                     throw new IOException("D2 service bind interrupted", e);
                 }
                 if (connection.binder == null) throw new D2SocketTransport.NullBinding();
-                return new D2BinderSession(connection.binder, cleanup, caller.operationCaller(),
-                        authorized.owner.packageName);
+                return new D2BinderSession(connection.binder, cleanup, caller, authorized.owner.packageName);
             };
         }
 

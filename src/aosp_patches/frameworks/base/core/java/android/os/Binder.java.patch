@@ -1,0 +1,58 @@
+--- a/frameworks/base/core/java/android/os/Binder.java
++++ b/frameworks/base/core/java/android/os/Binder.java
+@@ -1216,6 +1216,21 @@
+     @CriticalNative
+     public static final native void setGlobalInheritRt(boolean enabled);
+ 
++    private record D2LocalCall(Binder binder, D2LocalCall parent) {}
++
++    private static final ThreadLocal<D2LocalCall> sD2LocalCall = new ThreadLocal<>();
++
++    /** @hide */
++    public static Object getD2LocalCall() {
++        return sD2LocalCall.get();
++    }
++
++    /** @hide */
++    public static boolean matchesD2LocalCall(Object binder, Object parent) {
++        final D2LocalCall call = sD2LocalCall.get();
++        return call != null && call.binder() == binder && call.parent() == parent;
++    }
++
+     /**
+      * Default implementation rewinds the parcels and calls onTransact. On
+      * the remote side, transact calls into the binder to do the IPC.
+@@ -1227,7 +1242,19 @@
+         if (data != null) {
+             data.setDataPosition(0);
+         }
+-        boolean r = onTransact(code, data, reply, flags);
++        final boolean r;
++        if (android.permission.PermissionManager.tracksD2LocalCalls()) {
++            final D2LocalCall parent = sD2LocalCall.get();
++            sD2LocalCall.set(new D2LocalCall(this, parent));
++            try {
++                r = onTransact(code, data, reply, flags);
++            } finally {
++                if (parent == null) sD2LocalCall.remove();
++                else sD2LocalCall.set(parent);
++            }
++        } else {
++            r = onTransact(code, data, reply, flags);
++        }
+         if (reply != null) {
+             reply.setDataPosition(0);
+         }
+@@ -1319,9 +1346,12 @@
+         final long origWorkSource = callingUid == -1
+                 ? -1 : ThreadLocalWorkSource.setUid(callingUid);
+ 
++        final D2LocalCall enclosing = sD2LocalCall.get();
++        if (enclosing != null) sD2LocalCall.set(new D2LocalCall(null, enclosing));
+         try {
+             return execTransactInternal(code, data, reply, flags, callingUid);
+         } finally {
++            if (enclosing != null) sD2LocalCall.set(enclosing);
+             reply.recycle();
+             data.recycle();
+ 

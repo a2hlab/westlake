@@ -7,11 +7,14 @@ import adapter.contentprovider.OwnSyncThreads;
 import adapter.core.AdapterLog;
 import adapter.core.GmsM403Flags;
 import adapter.core.GmsM403Runtime;
+import adapter.packagemanager.GmsPackageTrust;
 import adapter.packagemanager.GmsSameUidProcesses;
 import adapter.packagemanager.PackageManagerAdapter;
+import adapter.packagemanager.PackageManagerAdapter.ScopedD2Peer;
 import android.content.IIntentReceiver;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.os.Binder;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.Process;
@@ -25,7 +28,7 @@ import java.util.concurrent.TimeUnit;
 public final class D2DynamicBroadcasts {
     private static final String KIND="dynamic";
     private static final List<Entry> entries=new ArrayList<>();
-    private static D2HandleTransport.Registration publication;
+    private static volatile D2HandleTransport.Registration publication;
     private static final adapter.contentprovider.LiveCallbackTasks workers=new adapter.contentprovider.LiveCallbackTasks(8,64,TimeUnit.SECONDS.toNanos(2),TimeUnit.MILLISECONDS.toNanos(250),e->AdapterLog.i("OH_D2Dynamic","host task terminal="+e.state+" owned_thread_active="+e.ownedThreadActive));
     private D2DynamicBroadcasts(){}
     private static final class Entry {
@@ -66,9 +69,52 @@ public final class D2DynamicBroadcasts {
     }
     public static void add(String callerPackage,IIntentReceiver receiver,IntentFilter filter,String permission,int user){
         GmsM403Runtime.Session session=GmsM403Runtime.session();session.requireCurrent();
-        if(!session.identity.packageName.equals(callerPackage)||android.os.Binder.getCallingUid()!=Process.myUid()||(user!=0&&user!=session.user&&user!=android.os.UserHandle.USER_CURRENT))throw new SecurityException("Dynamic registration owner/user mismatch");
-        prepare();synchronized(entries){if(entries.size()>=512)throw new IllegalStateException("Dynamic receiver limit");entries.add(new Entry(receiver,filter,permission,session.user));GmsM403Runtime.markDynamicUsed();}
+        boolean sameUid = Binder.getCallingUid() == Process.myUid();
+        if (!session.identity.packageName.equals(callerPackage)
+                || (user != 0 && user != session.user && user != android.os.UserHandle.USER_CURRENT)) {
+            throw scopeDenied();
+        }
+        ScopedD2Peer peer = sameUid ? null : scopedSelfRegistration(session, receiver);
+        if (!sameUid && peer == null) throw scopeDenied();
+        if (sameUid) prepare();
+        Entry entry = new Entry(receiver,filter,permission,session.user);
+        synchronized (entries) {
+            if (entries.size() >= 512) throw new IllegalStateException("Dynamic receiver limit");
+            if (peer != null && !currentRegistrationPeer(session, peer)) throw scopeDenied();
+            entries.add(entry);
+            GmsM403Runtime.markDynamicUsed();
+        }
     }
+
+    private static ScopedD2Peer scopedSelfRegistration(GmsM403Runtime.Session session, IIntentReceiver receiver) {
+        String owner = session.identity.packageName;
+        // The receiver entry point publishes this process's endpoint before registering.
+        if (publication == null
+                || (!"com.google.android.gms".equals(owner) && !"com.google.android.gsf".equals(owner))
+                || !(receiver instanceof IIntentReceiver.Stub) || receiver.asBinder() != receiver) return null;
+        try {
+            ScopedD2Peer peer = ScopedD2Peer.capture(session.user);
+            return peer != null && GmsPackageTrust.signedCore(owner, session.identity.uid) ? peer : null;
+        } catch (RuntimeException | LinkageError unavailable) {
+            AdapterLog.w("OH_D2Dynamic", "UNKNOWN scoped receiver owner");
+            return null;
+        }
+    }
+
+    private static boolean currentRegistrationPeer(GmsM403Runtime.Session session, ScopedD2Peer peer) {
+        try {
+            session.requireCurrent();
+            return peer.isCurrent();
+        } catch (RuntimeException | LinkageError unavailable) {
+            AdapterLog.w("OH_D2Dynamic", "UNKNOWN scoped receiver peer");
+            return false;
+        }
+    }
+
+    private static SecurityException scopeDenied() {
+        return new SecurityException("Dynamic registration owner/user mismatch");
+    }
+
     public static void remove(IIntentReceiver receiver){
         synchronized(entries){entries.removeIf(e->{if(e.receiver.asBinder()==receiver.asBinder()){e.active=false;return true;}return false;});}
     }

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Compile real T149/AMS entry bodies with actually applied AOSP17 lifecycle methods.
 Actual scheduleReceiver, handleReceiver, PendingResult.finish/sendFinished and goAsync execute.
 Platform objects, APK instantiation, BMS and D2/Binder transport remain explicit host fixtures.
@@ -23,7 +24,13 @@ CASES=['actual-caller','finish-source','finish-uid','callback-pid','options','pe
 MUTANTS=[
  ('TENTRY15_legacy_d2','src/framework/app-bridge/core/java/GmsM403Flags.java',
   'return GmsD2Feature.enabled();',
-  'return GmsD2Feature.enabled() || SystemProperties.getBoolean("persist.oh.adapter.gms_d2",false);',1,'off-stale-property'),
+  'return GmsD2Feature.enabled() || android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2",false);',1,'off-stale-property'),
+ ('U1_legacy_manifest_subflag','src/framework/app-bridge/core/java/GmsM403Flags.java',
+  'public static boolean manifestReceivers() {return d2();}',
+  'public static boolean manifestReceivers() {return d2()||android.os.SystemProperties.getBoolean("persist.nanhaiplus.gms.manifest_receivers",false);}',1,'off-stale-property'),
+ ('U1_broadcast_routes_double_read','src/framework/app-bridge/core/java/GmsM403Flags.java',
+  'boolean enabled = d2();\n        return new BroadcastRoutes(enabled, enabled);',
+  'return new BroadcastRoutes(d2(), d2());',1,'ces-package-flip'),
  ('TENTRY16_legacy_schedule',PATCH,'if (sAdapterT149HookActive) {',
   'if (sAdapterT149HookActive || (android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", false) && android.os.SystemProperties.getBoolean("persist.nanhaiplus.gms.manifest_receivers", false))) {',
   1,'off-stale-property'),
@@ -101,7 +108,7 @@ def compile_case(d,texts,platform,at,br,jdk,main_source):
  body=platform.BROADCAST_RECEIVER.replace('// PENDING',member(br,r'public static class PendingResult')).replace('// ASYNC',member(br,r'public final PendingResult goAsync\(')).replace('// SET_PENDING',member(br,r'public final void setPendingResult\(')).replace('// GET_PENDING',member(br,r'public final PendingResult getPendingResult\('))
  files['android/content/BroadcastReceiver.java']=body
  broadcast=member(texts[AMS],r'public int broadcastIntentWithFeature\(')
- files['adapter/activity/ActivityManagerAdapter.java']=platform.AMS.replace('// START',member(texts[AMS],r'public static int startManifestProcess\(',optional=True)).replace('// FINISH',member(texts[AMS],r'public void finishReceiver\(')).replace('// BROADCAST_PREFIX',broadcast)
+ files['adapter/activity/ActivityManagerAdapter.java']=platform.AMS.replace('// START',member(texts[AMS],r'public static int startManifestProcess\(',optional=True)).replace('// FINISH',member(texts[AMS],r'public void finishReceiver\(')).replace('// BROADCAST_PREFIX',broadcast).replace('// DELIVER_ORDERED',member(texts[AMS],r'private static void deliverOrderedResultReceiver\(',optional=True))
  files['adapter/broadcast/GmsT149LifecycleTest.java']=main_source
  sources=[]
  for name,source in files.items():

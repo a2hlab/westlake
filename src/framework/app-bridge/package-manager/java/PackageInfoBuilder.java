@@ -40,8 +40,8 @@ public class PackageInfoBuilder {
 
     private PackageInfoBuilder() {}
 
-    private static void assertOhNative(String packageName) {
-        if (AndroidPackageResolver.canResolve(packageName)) {
+    private static void assertOhNative(String packageName, PackageManagerAdapter.PackageReadRoute route) {
+        if (AndroidPackageResolver.canResolveForFallback(packageName, route)) {
             throw new IllegalStateException("PackageInfoBuilder is OH-native only; "
                     + packageName + " has an APK and must go through AndroidPackageResolver");
         }
@@ -52,12 +52,16 @@ public class PackageInfoBuilder {
      * Returns null when the JSON is empty/unparseable or names an Android package.
      */
     public static PackageInfo fromBundleInfo(String bundleInfoJson) {
+        return fromBundleInfo(bundleInfoJson, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static PackageInfo fromBundleInfo(String bundleInfoJson, PackageManagerAdapter.PackageReadRoute route) {
         if (bundleInfoJson == null || bundleInfoJson.isEmpty()) {
             AdapterLog.w(TAG, "Empty bundleInfoJson");
             return null;
         }
         try {
-            return fromBundleInfoJson(new JSONObject(bundleInfoJson));
+            return fromBundleInfoJson(new JSONObject(bundleInfoJson), route);
         } catch (JSONException e) {
             AdapterLog.e(TAG, "Failed to parse BundleInfo JSON", e);
             return null;
@@ -65,21 +69,26 @@ public class PackageInfoBuilder {
     }
 
     public static PackageInfo fromBundleInfoJson(JSONObject json) throws JSONException {
+        return fromBundleInfoJson(json, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static PackageInfo fromBundleInfoJson(JSONObject json, PackageManagerAdapter.PackageReadRoute route)
+            throws JSONException {
         String packageName = json.getString("name");
-        assertOhNative(packageName);
+        assertOhNative(packageName, route);
 
         PackageInfo pi = new PackageInfo();
         pi.packageName = packageName;
         pi.versionCode = json.optInt("versionCode", 0);
         pi.versionName = json.optString("versionName", "");
-        pi.applicationInfo = buildApplicationInfo(json, packageName);
+        pi.applicationInfo = buildApplicationInfo(json, packageName, route);
 
         JSONArray abilities = json.optJSONArray("abilityInfos");
         if (abilities != null && abilities.length() > 0) {
             pi.activities = new ActivityInfo[abilities.length()];
             for (int i = 0; i < abilities.length(); i++) {
                 pi.activities[i] = activityInfoFromAbility(abilities.getJSONObject(i),
-                        packageName, pi.applicationInfo);
+                        packageName, pi.applicationInfo, route);
             }
         }
 
@@ -98,7 +107,8 @@ public class PackageInfoBuilder {
         return pi;
     }
 
-    private static ApplicationInfo buildApplicationInfo(JSONObject json, String packageName) {
+    private static ApplicationInfo buildApplicationInfo(JSONObject json, String packageName,
+            PackageManagerAdapter.PackageReadRoute route) {
         ApplicationInfo ai = new ApplicationInfo();
         ai.packageName = packageName;
 
@@ -111,7 +121,7 @@ public class PackageInfoBuilder {
         String dataDir = ohApp.optString("dataDir", "");
         PackageDataDirs dirs = PackageDataDirs.resolve(
                 dataDir.isEmpty() ? "/data/data/" + packageName : dataDir,
-                adapter.core.GmsD2Feature.enabled());
+                route.d2());
         ai.dataDir = dirs.data;
         ai.deviceProtectedDataDir = dirs.device;
         ai.credentialProtectedDataDir = dirs.credential;
@@ -154,7 +164,13 @@ public class PackageInfoBuilder {
     /** OH AbilityInfo (BMS JSON) -> ActivityInfo for an OH-native ability. */
     public static ActivityInfo activityInfoFromAbility(JSONObject abilityJson,
             String packageName, ApplicationInfo appInfo) throws JSONException {
-        assertOhNative(packageName);
+        return activityInfoFromAbility(abilityJson, packageName, appInfo, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static ActivityInfo activityInfoFromAbility(JSONObject abilityJson,
+            String packageName, ApplicationInfo appInfo,
+            PackageManagerAdapter.PackageReadRoute route) throws JSONException {
+        assertOhNative(packageName, route);
         ActivityInfo ai = new ActivityInfo();
         String abilityName = abilityJson.getString("name");
         ai.name = IntentWantConverter.abilityNameToClassName(packageName, abilityName);
@@ -185,6 +201,11 @@ public class PackageInfoBuilder {
      * are resolved from their manifest by AndroidPackageResolver.
      */
     public static List<ResolveInfo> resolveInfosFromAbilityInfos(String abilityInfosJson) {
+        return resolveInfosFromAbilityInfos(abilityInfosJson, PackageManagerAdapter.packageReadRoute());
+    }
+
+    static List<ResolveInfo> resolveInfosFromAbilityInfos(String abilityInfosJson,
+            PackageManagerAdapter.PackageReadRoute route) {
         List<ResolveInfo> out = new ArrayList<>();
         if (abilityInfosJson == null || abilityInfosJson.isEmpty()) return out;
         try {
@@ -192,11 +213,18 @@ public class PackageInfoBuilder {
             for (int i = 0; i < array.length(); i++) {
                 JSONObject abilityJson = array.getJSONObject(i);
                 String bundleName = abilityJson.optString("bundleName", "");
-                if (bundleName.isEmpty() || AndroidPackageResolver.canResolve(bundleName)) {
+                if (bundleName.isEmpty() || AndroidPackageResolver.canResolveForFallback(bundleName, route)) {
                     continue;
                 }
                 ResolveInfo ri = new ResolveInfo();
-                ri.activityInfo = activityInfoFromAbility(abilityJson, bundleName, null);
+                try {
+                    ri.activityInfo = activityInfoFromAbility(abilityJson, bundleName, null, route);
+                } catch (SecurityException | IllegalStateException unverified) {
+                    if (route.admitted() || GmsPackageQueries.foreignCoreCandidate(bundleName, route)) {
+                        continue;
+                    }
+                    throw unverified;
+                }
                 out.add(ri);
             }
         } catch (JSONException e) {

@@ -29,6 +29,7 @@
 #include "ability_info.h"
 #include "want.h"
 #include "token_setproc.h"
+#include "parameters.h"
 
 // JSON serialization
 #include "nlohmann/json.hpp"
@@ -55,6 +56,8 @@ namespace {
 
 // APP_ANDROID is a server wire value absent from the vendored Bionic enum.
 constexpr int32_t kAndroidBundleType = 10;
+// Single runtime master switch (aligned with GmsD2Feature.java & BMS/AppMgr host IsGmsD2Enabled).
+static inline bool IsGmsD2Enabled() { return OHOS::system::GetBoolParameter("persist.oh.adapter.gms_d2", false); }
 
 std::mutex sMutex;
 
@@ -393,14 +396,92 @@ struct CacheEntry {
     std::string value;    // JSON, "" (negative), decimal uid, or "[]"
 };
 
+struct CacheEpoch {
+    bool valid = false;
+    bool cacheable = false;
+    uint64_t global = 0;
+    uint64_t bundle = 0;
+    uint64_t qa = 0;
+};
+
+struct PendingKeyDigest {
+    uint64_t h1 = 0;
+    uint64_t h2 = 0;
+    size_t len = 0;
+    bool operator<(const PendingKeyDigest& o) const {
+        if (h1 != o.h1) return h1 < o.h1;
+        if (h2 != o.h2) return h2 < o.h2;
+        return len < o.len;
+    }
+};
+
+PendingKeyDigest DigestPendingKey(const std::string& key) {
+    uint64_t h1 = 14695981039346656037ULL;
+    uint64_t h2 = 1099511628211ULL ^ 0x9e3779b97f4a7c15ULL;
+    for (unsigned char c : key) {
+        h1 ^= c;
+        h1 *= 1099511628211ULL;
+        h2 = (h2 * 1315423911ULL) ^ (static_cast<uint64_t>(c) + 0x9e3779b97f4a7c15ULL + (h2 << 6) + (h2 >> 2));
+    }
+    return PendingKeyDigest{h1, h2, key.size()};
+}
+
 std::mutex g_infoCacheMu;
 std::map<std::string, CacheEntry> g_infoCache;
+uint64_t g_globalEvictEpoch = 0;
+uint64_t g_qaEvictEpoch = 0;
+std::map<std::string, uint64_t> g_bundleEvictEpoch;
+thread_local std::vector<std::pair<PendingKeyDigest, CacheEpoch>> t_pendingCacheEpoch;
+thread_local bool t_lastPutInvalidated = false;
 size_t g_cacheHits = 0;
 size_t g_cacheMisses = 0;
 size_t g_startAttempts = 0;
 
+void ErasePendingCacheEpoch(const PendingKeyDigest& kd) {
+    for (auto it = t_pendingCacheEpoch.begin(); it != t_pendingCacheEpoch.end();) {
+        if (it->first.h1 == kd.h1 && it->first.h2 == kd.h2 && it->first.len == kd.len) {
+            it = t_pendingCacheEpoch.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+void RecordPendingCacheEpoch(const PendingKeyDigest& kd, const CacheEpoch& snap) {
+    ErasePendingCacheEpoch(kd);
+    if (t_pendingCacheEpoch.size() >= 64) {
+        t_pendingCacheEpoch.erase(t_pendingCacheEpoch.begin());
+    }
+    t_pendingCacheEpoch.push_back(std::make_pair(kd, snap));
+}
+
+bool TakePendingCacheEpoch(const PendingKeyDigest& kd, CacheEpoch* out) {
+    for (size_t i = t_pendingCacheEpoch.size(); i > 0; --i) {
+        const auto& k = t_pendingCacheEpoch[i - 1].first;
+        if (k.h1 == kd.h1 && k.h2 == kd.h2 && k.len == kd.len) {
+            *out = t_pendingCacheEpoch[i - 1].second;
+            t_pendingCacheEpoch.erase(t_pendingCacheEpoch.begin() + static_cast<ptrdiff_t>(i - 1));
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string InfoCacheKey(const char* kind, const std::string& bundleName, int32_t ohFlags) {
     return std::string(kind) + "|" + bundleName + "|" + std::to_string(ohFlags);
+}
+
+std::string BundleNameFromCacheKey(const std::string& key) {
+    const size_t first = key.find('|');
+    if (first == std::string::npos) return "";
+    const size_t second = key.find('|', first + 1);
+    if (second == std::string::npos) return "";
+    return key.substr(first + 1, second - first - 1);
+}
+
+uint64_t BundleEpochLocked(const std::string& bundleName) {
+    auto it = g_bundleEvictEpoch.find(bundleName);
+    return it == g_bundleEvictEpoch.end() ? 0 : it->second;
 }
 
 // True when answers may be served from / stored into the cache.  While the
@@ -421,25 +502,52 @@ bool CacheEnabled() {
 }
 
 bool InfoCacheGet(const std::string& key, std::string* out) {
-    if (!CacheEnabled()) return false;
+    const PendingKeyDigest kd = DigestPendingKey(key);
+    const bool enabled = CacheEnabled();
     std::lock_guard<std::mutex> lk(g_infoCacheMu);
+    if (!enabled) {
+        RecordPendingCacheEpoch(kd, CacheEpoch{
+            true, false, g_globalEvictEpoch, BundleEpochLocked(BundleNameFromCacheKey(key)), g_qaEvictEpoch
+        });
+        return false;
+    }
     auto it = g_infoCache.find(key);
     if (it == g_infoCache.end()) {
+        RecordPendingCacheEpoch(kd, CacheEpoch{
+            true, true, g_globalEvictEpoch, BundleEpochLocked(BundleNameFromCacheKey(key)), g_qaEvictEpoch
+        });
         if (++g_cacheMisses % kMissLogPeriod == 0) {
             LOGI("cache: %{public}zu misses / %{public}zu hits / %{public}zu entries",
                  g_cacheMisses, g_cacheHits, g_infoCache.size());
         }
         return false;
     }
+    ErasePendingCacheEpoch(kd);
     ++g_cacheHits;
     *out = it->second.value;
     return true;
 }
 
+bool InfoCacheLastPutInvalidated() {
+    return t_lastPutInvalidated;
+}
+
 void InfoCachePut(const std::string& key, const char* kind, const std::string& bundleName,
                   const std::string& value) {
-    if (!CacheEnabled()) return;
+    t_lastPutInvalidated = false;
+    const PendingKeyDigest kd = DigestPendingKey(key);
+    const bool enabled = CacheEnabled();
+    CacheEpoch snap{};
+    const bool hasSnap = TakePendingCacheEpoch(kd, &snap);
     std::lock_guard<std::mutex> lk(g_infoCacheMu);
+    const bool isQa = (kind != nullptr && strcmp(kind, "qa") == 0);
+    if (!hasSnap || !snap.valid || (enabled && !snap.cacheable)
+            || snap.global != g_globalEvictEpoch
+            || (isQa ? (snap.qa != g_qaEvictEpoch) : (snap.bundle != BundleEpochLocked(bundleName)))) {
+        t_lastPutInvalidated = true;
+        return;
+    }
+    if (!enabled) return;
     if (g_infoCache.size() >= kInfoCacheMax) {
         LOGI("cache: full (%{public}zu), clearing", g_infoCache.size());
         g_infoCache.clear();
@@ -451,6 +559,9 @@ void InfoCachePut(const std::string& key, const char* kind, const std::string& b
 
 size_t OHBundleMgrClient::clearBundleInfoCache() {
     std::lock_guard<std::mutex> lk(g_infoCacheMu);
+    ++g_globalEvictEpoch;
+    ++g_qaEvictEpoch;
+    g_bundleEvictEpoch.clear();
     const size_t n = g_infoCache.size();
     g_infoCache.clear();
     return n;
@@ -458,6 +569,13 @@ size_t OHBundleMgrClient::clearBundleInfoCache() {
 
 size_t OHBundleMgrClient::evictBundle(const std::string& bundleName) {
     std::lock_guard<std::mutex> lk(g_infoCacheMu);
+    ++g_qaEvictEpoch;
+    if (g_bundleEvictEpoch.size() >= kInfoCacheMax * 4
+            && g_bundleEvictEpoch.find(bundleName) == g_bundleEvictEpoch.end()) {
+        ++g_globalEvictEpoch;
+        g_bundleEvictEpoch.clear();
+    }
+    ++g_bundleEvictEpoch[bundleName];
     size_t n = 0;
     for (auto it = g_infoCache.begin(); it != g_infoCache.end();) {
         // An ability query can match any bundle (implicit want), so every "qa"
@@ -485,6 +603,9 @@ bool OHBundleMgrClient::readCommittedSelf(OHOS::AppExecFwk::BundleInfo& info) {
     if (bundleMgr_->GetBundleInfoForSelf(committedSelf, info) != OHOS::ERR_OK
             || info.appIndex != committedSelfReply || info.uid != uid || info.name.empty()
             || info.applicationInfo.bundleName != info.name || info.applicationInfo.uid != info.uid
+            || info.applicationInfo.appIndex != 0
+            || static_cast<int32_t>(info.applicationInfo.bundleType) != kAndroidBundleType
+            || info.signatureInfo.fingerprint.empty()
             || info.installTime <= 0 || info.updateTime < info.installTime || info.applicationInfo.codePath.empty()) {
         return false;
     }
@@ -505,6 +626,7 @@ std::string OHBundleMgrClient::getCommittedInstallation(const std::string& bundl
         const auto &app = info.applicationInfo;
         return nlohmann::json{
             {"name", info.name}, {"uid", info.uid}, {"versionCode", info.versionCode},
+            {"fingerprint", info.signatureInfo.fingerprint},
             {"installTime", info.installTime}, {"updateTime", info.updateTime}, {"codePath", app.codePath},
             {"applicationInfo", {{"uid", app.uid}, {"codePath", app.codePath}, {"enabled", app.enabled},
                 {"bundleType", static_cast<int32_t>(app.bundleType)}, {"installSource", app.installSource},
@@ -517,10 +639,35 @@ std::string OHBundleMgrClient::getCommittedInstallation(const std::string& bundl
     j["installTime"] = info.installTime;
     j["updateTime"] = info.updateTime;
     j["codePath"] = info.applicationInfo.codePath;
+    j["fingerprint"] = info.signatureInfo.fingerprint;
     return j.dump();
 }
 
+std::string OHBundleMgrClient::getAdmittedPackageMinimalRecord(const std::string& name) {
+    if (!IsGmsD2Enabled())
+        return R"({"status":"DISABLED"})";
+    if (name.empty() || !connect()) return R"({"status":"READ_FAILED"})";
+    const int32_t user = static_cast<int32_t>(getuid()) / 200000;
+    OHOS::AppExecFwk::BundleInfo record;
+    const auto rc = bundleMgr_->GetBundleInfoV9(name, 0x20000081, record, user);
+    if (rc == 8521220) return R"({"status":"ABSENT"})";
+    if (rc == 8521226 || rc == 8521238) return R"({"status":"DENIED"})";
+    const auto &application = record.applicationInfo;
+    if (rc != OHOS::ERR_OK || record.name != name || record.uid < 0 || record.uid / 200000 != user ||
+        record.appIndex != 0 || application.appIndex != 0 || application.uid != record.uid || application.bundleName != name ||
+        static_cast<int32_t>(application.bundleType) != kAndroidBundleType || application.accessTokenId != 0 ||
+        application.codePath.empty() || record.signatureInfo.fingerprint.empty() ||
+        record.installTime <= 0 || record.updateTime < record.installTime)
+        return R"({"status":"READ_FAILED"})";
+    return nlohmann::json{{"status", "PRESENT"}, {"name", name}, {"uid", record.uid}, {"user", user},
+        {"appIndex", record.appIndex}, {"bundleType", static_cast<int32_t>(application.bundleType)},
+        {"codePath", application.codePath}, {"fingerprint", record.signatureInfo.fingerprint}, {"enabled", application.enabled},
+        {"installTime", record.installTime}, {"updateTime", record.updateTime}, {"versionCode", record.versionCode}}.dump();
+}
+
 std::string OHBundleMgrClient::getBundleInfo(const std::string& bundleName, int32_t flags) {
+    int attempt = 0;
+retry:
     const int32_t ohFlags = MapAndroidToOhBundleFlags(flags);
     const std::string key = InfoCacheKey("bi", bundleName, ohFlags);
     std::string cached;
@@ -554,6 +701,10 @@ std::string OHBundleMgrClient::getBundleInfo(const std::string& bundleName, int3
 
     const std::string json = BundleInfoToJson(bundleInfo);
     InfoCachePut(key, "bi", bundleName, json);
+    if (InfoCacheLastPutInvalidated()) {
+        if (++attempt < 4) goto retry;
+        return "";
+    }
     return json;
 }
 
@@ -616,6 +767,8 @@ std::string OHBundleMgrClient::getApplicationInfo(const std::string& bundleName,
     // 1055 ability entries of this bundle and then threw them away — the Java
     // caller only keeps PackageInfo.applicationInfo. Ask BMS for the
     // ApplicationInfo alone instead.
+    int attempt = 0;
+retry:
     const int32_t appFlags = MapAndroidToOhAppFlags(flags);
     const std::string key = InfoCacheKey("ai", bundleName, appFlags);
     std::string cached;
@@ -631,6 +784,10 @@ std::string OHBundleMgrClient::getApplicationInfo(const std::string& bundleName,
             && !appInfo.bundleName.empty() && appInfo.bundleName == bundleName) {
         const std::string json = ApplicationInfoOnlyToJson(appInfo);
         InfoCachePut(key, "ai", bundleName, json);
+        if (InfoCacheLastPutInvalidated()) {
+            if (++attempt < 4) goto retry;
+            return "";
+        }
         return json;
     }
     LOGW("GetApplicationInfo: no record for: %{public}s — asking GetBundleInfo",
@@ -643,6 +800,10 @@ std::string OHBundleMgrClient::getApplicationInfo(const std::string& bundleName,
     // GetBundleInfo per process lifetime, not per call.
     const std::string fallback = getBundleInfo(bundleName, flags);
     InfoCachePut(key, "ai", bundleName, fallback);
+    if (InfoCacheLastPutInvalidated()) {
+        if (++attempt < 4) goto retry;
+        return "";
+    }
     return fallback;
 }
 
@@ -666,7 +827,8 @@ std::string OHBundleMgrClient::getAndroidCatalogue(const std::string& selfPackag
                 || info.installTime <= 0 || info.updateTime < info.installTime || app.codePath.empty()) return "";
         if (info.name == selfPackage) {
             if (info.uid != self.uid || info.installTime != self.installTime || info.updateTime != self.updateTime
-                    || app.codePath != self.applicationInfo.codePath) return "";
+                    || app.codePath != self.applicationInfo.codePath
+                    || info.signatureInfo.fingerprint != self.signatureInfo.fingerprint) return "";
             foundSelf = true;
         }
         nlohmann::json row;
@@ -681,7 +843,8 @@ std::string OHBundleMgrClient::getAndroidCatalogue(const std::string& selfPackag
     OHOS::AppExecFwk::BundleInfo after;
     if (!readCommittedSelf(after)
             || after.name != self.name || after.uid != self.uid || after.installTime != self.installTime
-            || after.updateTime != self.updateTime || after.applicationInfo.codePath != self.applicationInfo.codePath) return "";
+            || after.updateTime != self.updateTime || after.applicationInfo.codePath != self.applicationInfo.codePath
+            || after.signatureInfo.fingerprint != self.signatureInfo.fingerprint) return "";
     nlohmann::json result;
     result["status"] = "COMPLETE_CATALOGUE"; result["packages"] = std::move(array);
     return result.dump();
@@ -712,6 +875,8 @@ std::string OHBundleMgrClient::getAllBundleInfos(int32_t flags) {
 }
 
 std::string OHBundleMgrClient::queryAbilityInfos(const std::string& wantJson, int32_t androidFlags) {
+    int attempt = 0;
+retry:
     const int32_t flags = MapAndroidToOhAbilityFlags(androidFlags);
     const std::string key = InfoCacheKey("qa", wantJson, flags);
     std::string cached;
@@ -783,6 +948,10 @@ std::string OHBundleMgrClient::queryAbilityInfos(const std::string& wantJson, in
 
     const std::string json = array.dump();
     InfoCachePut(key, "qa", "", json);
+    if (InfoCacheLastPutInvalidated()) {
+        if (++attempt < 4) goto retry;
+        return "";
+    }
     return json;
 }
 
@@ -970,6 +1139,14 @@ Java_adapter_packagemanager_PackageManagerAdapter_nativeGetAndroidCatalogue(
         JNIEnv* env, jclass clazz, jstring selfPackage) {
     return JniStringCall(env, selfPackage, "nativeGetAndroidCatalogue", "", [](const char* name) {
         return OHBundleMgrClient::getInstance().getAndroidCatalogue(name);
+    });
+}
+
+JNIEXPORT jstring JNICALL
+Java_adapter_packagemanager_PackageManagerAdapter_nativeGetAdmittedPackageMinimalRecord(
+        JNIEnv* env, jclass clazz, jstring bundleName) {
+    return JniStringCall(env, bundleName, "nativeGetAdmittedPackageMinimalRecord", "", [](const char* name) {
+        return OHBundleMgrClient::getInstance().getAdmittedPackageMinimalRecord(name);
     });
 }
 

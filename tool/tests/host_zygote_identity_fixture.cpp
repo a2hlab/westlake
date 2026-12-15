@@ -1,5 +1,6 @@
 // Host driver for the bootstrap's property loader and seed functions. Each
 // process starts with an empty, write-once area and one fixture build.prop file.
+#include <cerrno>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -7,6 +8,10 @@
 #include <fcntl.h>
 #include <map>
 #include <string>
+#include <sys/stat.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <unistd.h>
 
 // Type-check the args (so nothing becomes "set but unused" under -Werror) but print nothing.

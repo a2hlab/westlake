@@ -25,6 +25,10 @@ import java.util.function.Consumer;
 
 /** Remote package and process authority for D2 handshakes. */
 final class D2PeerIdentity {
+    private static final String GMS = "com.google.android.gms";
+    private static final String GMS_SIGNER =
+            "5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402";
+    private static final int OH_UID_USER_RANGE = 200000;
     static final String VENDING = "com.android.vending";
     private static final String CHECK_LICENSE = "com.android.vending.CHECK_LICENSE";
     private static final String VENDING_SIGNER =
@@ -51,10 +55,18 @@ final class D2PeerIdentity {
         D2Installation installed = PackageManagerAdapter.d2Installation(peer.uid, bundle);
         if (installed == null || installed.token() == 0 || installed.uid() != peer.uid
                 || !bundle.equals(installed.bundle())) return null;
-        if (!matchesProcess(peer, installed, process)) return null;
         if (!socket.peerProcessAlive()) return null;
+        if (!matchesProcess(peer, installed, process)) return null;
         String fingerprint = fingerprint(installed.fingerprint());
-        if (fingerprint.isEmpty()) {
+        if (GMS.equals(bundle)) {
+            if (installed.user() != peer.uid / OH_UID_USER_RANGE
+                    || installed.user() != android.os.Process.myUid() / OH_UID_USER_RANGE) {
+                return null;
+            }
+            PackageParser.Package apk = AndroidPackageResolver.d2ReadInstalledManifest(installed);
+            if (apk == null || !GMS_SIGNER.equals(signer(installed.fingerprint(), apk))) return null;
+            fingerprint = GMS_SIGNER;
+        } else if (fingerprint.isEmpty()) {
             // Older Android installs can lack the HAP signature field. Verify
             // their committed APK instead of borrowing any caller-supplied digest.
             PackageParser.Package apk = AndroidPackageResolver.d2ReadInstalledManifest(installed);
@@ -65,7 +77,7 @@ final class D2PeerIdentity {
                 && stillCurrent(socket, peer, installed, process) ? new Proof(installed, fingerprint) : null;
     }
 
-    private static boolean matchesProcess(Peer peer, D2Installation expected, String process) {
+    static boolean matchesProcess(Peer peer, D2Installation expected, String process) {
         try {
             return nativeMatchesProcess(peer.pid, peer.uid, expected.token(), expected.bundle(), process);
         } catch (LinkageError unavailable) {
@@ -75,7 +87,8 @@ final class D2PeerIdentity {
 
     static boolean stillCurrent(D2UnixSocket socket, Peer peer, D2Installation expected,
             String process) throws IOException {
-        return expected.equals(PackageManagerAdapter.d2Installation(expected.uid(), expected.bundle()))
+        return socket.peerProcessAlive()
+                && expected.equals(PackageManagerAdapter.d2Installation(expected.uid(), expected.bundle()))
                 && matchesProcess(peer, expected, process) && socket.peerProcessAlive();
     }
 
@@ -139,25 +152,109 @@ final class D2PeerIdentity {
     }
 
     static D2OperationPermission.Caller operationCaller(D2UnixSocket socket, Peer peer, Proof proof) {
+        return operationCaller(peer, proof, () -> stillCurrent(socket, peer, proof.installation(), null));
+    }
+
+    private interface Authority {
+        boolean live() throws IOException;
+    }
+
+    private static D2OperationPermission.Caller operationCaller(Peer peer, Proof proof,
+            Authority authority) {
         return new D2OperationPermission.Caller() {
             public int uid(){return peer.uid;}
             public int pid(){return peer.pid;}
+            public D2Installation installation() { return proof.installation(); }
             public String packageName(){
-                try{return stillCurrent(socket,peer,proof.installation(),null)?proof.installation().bundle():null;}
+                try{return authority.live()?proof.installation().bundle():null;}
                 catch(IOException unavailable){return null;}
             }
             public Decision check(int uid,int pid,String permission) {
             if (uid != peer.uid || pid != peer.pid) return Decision.DENIED;
             try {
-                if (!stillCurrent(socket, peer, proof.installation(), null)) return Decision.UNKNOWN;
+                if (!authority.live()) return Decision.UNKNOWN;
                 Decision decision = decide(proof, permission, null, null);
-                return decision != Decision.GRANTED || stillCurrent(socket, peer, proof.installation(), null)
+                return decision != Decision.GRANTED || authority.live()
                         ? decision : Decision.UNKNOWN;
             } catch (IOException unavailable) {
                 return Decision.UNKNOWN;
             }
             }
         };
+    }
+
+    static void requireLocalRelay() throws IOException {
+        var self = new Peer(android.os.Process.myUid(), android.os.Process.myPid());
+        D2Installation first = PackageManagerAdapter.d2Installation(self.uid, GMS);
+        if (first == null || first.uid() != self.uid || !GMS.equals(first.bundle())
+                || first.user() != self.uid / OH_UID_USER_RANGE
+                || !matchesProcess(self, first, GMS)) {
+            throw new IOException("D2 relay process unverified");
+        }
+        PackageParser.Package apk = AndroidPackageResolver.d2ReadInstalledManifest(first);
+        if (apk == null || !GMS_SIGNER.equals(signer(first.fingerprint(), apk))
+                || !first.equals(PackageManagerAdapter.d2Installation(self.uid, GMS))
+                || !matchesProcess(self, first, GMS)) {
+            throw new IOException("D2 relay installation unverified");
+        }
+    }
+
+    static D2Frame.Origin describeOrigin(D2OperationPermission.Caller caller, int pidFd)
+            throws IOException {
+        if (caller == null) throw new IOException("D2 original caller unavailable");
+        int uid = caller.uid(), pid = caller.pid();
+        String name = caller.packageName();
+        if (name == null || uid < 0 || !D2UnixSocket.pidFdMatchesLiveProcess(pidFd, pid)) {
+            throw new IOException("D2 original caller unverified");
+        }
+        D2Installation installed = PackageManagerAdapter.d2Installation(uid, name);
+        if (installed == null || !installed.equals(caller.installation())
+                || installed.uid() != uid || !name.equals(installed.bundle())
+                || !matchesProcess(new Peer(uid, pid), installed, null)
+                || !D2UnixSocket.pidFdMatchesLiveProcess(pidFd, pid)) {
+            throw new IOException("D2 original caller no longer verified");
+        }
+        return new D2Frame.Origin(name, uid, pid, installed.token(), installed.installTime(),
+                installed.updateTime(), installed.version());
+    }
+
+    static void requireOriginCurrent(D2Frame.Origin origin, int pidFd) throws IOException {
+        D2Installation installed = PackageManagerAdapter.d2Installation(origin.uid(), origin.name());
+        if (installed == null || installed.uid() != origin.uid()
+                || !origin.name().equals(installed.bundle())
+                || installed.token() != origin.token() || installed.installTime() != origin.installed()
+                || installed.updateTime() != origin.updated() || installed.version() != origin.version()
+                || !D2UnixSocket.pidFdMatchesLiveProcess(pidFd, origin.pid())) {
+            throw new IOException("D2 original caller no longer verified");
+        }
+    }
+
+    static D2OperationPermission.Caller forwardedCaller(D2UnixSocket socket, Peer relay, D2Frame frame)
+            throws IOException {
+        Proof relayProof = authenticate(socket, relay, GMS, GMS);
+        if (relayProof == null) throw new IOException("D2 relay identity unverified");
+        D2Frame.Origin origin = frame.origin;
+        int pidFd = frame.originPidFd();
+        Peer peer = new Peer(origin.uid(), origin.pid());
+        D2Installation installed = PackageManagerAdapter.d2Installation(origin.uid(), origin.name());
+        if (installed == null || installed.uid() != origin.uid() || !origin.name().equals(installed.bundle())
+                || installed.user() != relayProof.installation().user()
+                || installed.user() != origin.uid() / OH_UID_USER_RANGE
+                || installed.token() != origin.token() || installed.installTime() != origin.installed()
+                || installed.updateTime() != origin.updated() || installed.version() != origin.version()) {
+            throw new IOException("D2 forwarded origin installation unverified");
+        }
+        Authority current = () -> stillCurrent(socket, relay, relayProof.installation(), GMS)
+                && D2UnixSocket.pidFdMatchesLiveProcess(pidFd, peer.pid)
+                && installed.equals(PackageManagerAdapter.d2Installation(peer.uid, installed.bundle()))
+                && matchesProcess(peer, installed, null)
+                && D2UnixSocket.pidFdMatchesLiveProcess(pidFd, peer.pid);
+        if (!current.live()) throw new IOException("D2 forwarded origin process unverified");
+        // A delegated assertion does not carry its own signing evidence.
+        PackageParser.Package apk = AndroidPackageResolver.d2ReadInstalledManifest(installed);
+        String digest = apk == null ? null : signer(installed.fingerprint(), apk);
+        if (digest == null || !current.live()) throw new IOException("D2 forwarded origin signer unverified");
+        return operationCaller(peer, new Proof(installed, digest), current);
     }
 
     private static Decision decide(Proof proof, String permission, Target licensing,
@@ -177,22 +274,30 @@ final class D2PeerIdentity {
                 if (state != 0) return Decision.UNKNOWN;
                 hasOhMapping = true;
             }
-            return hasOhMapping || androidPermission(proof, permission, null, null)
+            return (hasOhMapping ? verifiedRequester(proof, permission) != null
+                    : androidPermission(proof, permission, null, null))
                     ? Decision.GRANTED : Decision.DENIED;
         } catch (IOException | LinkageError unavailable) {
             return Decision.UNKNOWN;
         }
     }
 
-    private static boolean androidPermission(Proof proof, String permission, Target licensing,
-            Consumer<List<D2PermissionPackage>> captureCatalogue) throws IOException {
+    private static PackageParser.Package verifiedRequester(Proof proof, String permission) throws IOException {
         D2Installation caller = proof.installation();
         PackageParser.Package requestingApk = AndroidPackageResolver.d2ReadInstalledManifest(caller);
         if (requestingApk == null) throw new IOException("D2 permission requester unavailable");
         if (!requestingApk.requestedPermissions.contains(permission)
                 || !proof.signerDigest().equals(signer(caller.fingerprint(), requestingApk))) {
-            return false;
+            return null;
         }
+        return requestingApk;
+    }
+
+    private static boolean androidPermission(Proof proof, String permission, Target licensing,
+            Consumer<List<D2PermissionPackage>> captureCatalogue) throws IOException {
+        D2Installation caller = proof.installation();
+        PackageParser.Package requestingApk = verifiedRequester(proof, permission);
+        if (requestingApk == null) return false;
 
         Map<String, Integer> framework = AndroidPackageResolver.frameworkPermissionLevels();
         if (framework.isEmpty()) throw new IOException("D2 platform permission definitions unavailable");

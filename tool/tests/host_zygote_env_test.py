@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test: zygote-x hands apps the environment AOSP's init hands its zygote (R-ADP-105).
 
 1. seedEnvironment, compiled from oh_zygote_bootstrap.cpp as it is (the function text and its constants cut out of
@@ -104,8 +105,9 @@ check("seed: the two system-server classpaths are empty, not NULL ([PARTIAL])",
 svc = CFG["services"][0]
 check("cfg: no env block (B′)", "env" in svc, False)
 check("cfg: secon is the launcher's domain", svc.get("secon"), "u:r:zygote_launcher:s0")
-check("cfg: init execs /system/bin/zygote (the launcher), the zygote's own arguments after it",
-      svc.get("path"), ["/system/bin/zygote", "-Xzygote", "/system/android/bin", "--zygote", "--nice-name=zygote"])
+check("cfg: init execs the launcher with the bind option before the zygote's own arguments",
+      svc.get("path"), ["/system/bin/zygote", "--oh-android-bind", "-Xzygote",
+                        "/system/android/bin", "--zygote", "--nice-name=zygote"])
 # the deployed copy (deploy_manifest: out/config/zygote-x/config/zygote.cfg -> /system/etc/init/zygote.cfg) is the
 # source byte for byte (build_deploy_config.sh copies it; main keeps the two equal): a cfg change that is not in the
 # tracked copy would deploy the old cfg

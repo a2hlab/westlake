@@ -24,6 +24,10 @@ apply_aosp_fwk_patches() {
         "frameworks/base/core/java/android/app/ContextImpl.java.patch"
         "frameworks/base/core/java/android/app/ContextImpl.gms-d2-preferences.java.patch"
         "frameworks/base/core/java/android/app/SharedPreferencesImpl.java.patch"
+        "frameworks/base/core/java/android/content/AttributionSource.java.patch"
+        "frameworks/base/core/java/android/content/pm/PackageManager.java.patch"
+        "frameworks/base/core/java/android/os/Binder.java.patch"
+        "frameworks/base/core/java/android/permission/PermissionManager.java.patch"
         "frameworks/base/core/java/android/view/WindowManagerGlobal.java.patch"
         # 2026-08-18: LayoutParams.ohSurfaceInsets side field — original
         # surfaceInsets captured by ViewRootImpl before conversion to the OH window
@@ -85,11 +89,11 @@ apply_aosp_fwk_patches() {
     sig=$( { for rel in "${FWK_PATCHES[@]}"; do cat "$ADAPTER_ROOT/src/aosp_patches/$rel" 2>/dev/null; done
              for rel in "${FWK_COPIES[@]}"; do cat "$ADAPTER_ROOT/${rel%%|*}" 2>/dev/null; done
            } | md5sum | awk '{print $1}')
-    local targets_manifest="$ADAPTER_ROOT/build/inner/aosp_fwk/aosp-fwk-6b34a8d4.sha256"
+    local targets_manifest="$ADAPTER_ROOT/build/inner/aosp_fwk/aosp-fwk-fb6bbb9e.sha256"
     local activity_thread="frameworks/base/core/java/android/app/ActivityThread.java"
     local patch_targets manifest_content manifest_identity
-    local -r manifest_count=15
-    if [ "$sig" != "6b34a8d4ef319662477ee538a6e29c26" ]; then
+    local -r manifest_count=19
+    if [ "$sig" != "fb6bbb9e6c1d3b99685afa24cba91a7e" ]; then
         log_warn "fwk-java FAIL: patch inputs do not match the pinned target manifest"
         return 1
     fi
@@ -152,58 +156,21 @@ apply_aosp_fwk_patches() {
         log_info "fwk-java: checking framework inputs for reset recovery"
     fi
 
-    # The known old marker only selects this migration. The bytes select what
-    # can actually be published. Verify every other target before replacing
-    # ActivityThread, including when retrying a partially published migration.
-    if [ "$prior_marker" = "d64a94dbb58c01943b47e29f5d255feb" ]; then
-        (
-            local target="$AOSP_ROOT/$activity_thread" before original staged
-            [ -f "$target" ] && [ ! -L "$target" ] || return 1
-            before=$(sha256sum < "$target") || return 1
-            original=${before%% *}
-            if [ "$original" = "38b1a1cf9b44fc33c2ec76127fc79f91c670eb3f11690603a13ec5fd49642efb" ]; then
-                if [ "${DRY_RUN:-0}" = 1 ]; then
-                    staged=$(mktemp) || return 1
-                else
-                    staged=$(mktemp "${target}.m403.XXXXXX") || return 1
-                fi
-                trap 'rm -f -- "$staged"' EXIT
-                cp -p -- "$target" "$staged" || return 1
-                before=$(sha256sum < "$staged") || return 1
-                [ "${before%% *}" = "$original" ] || return 1
-                patch --batch --forward -F0 --no-backup-if-mismatch "$staged" \
-                    < "$ADAPTER_ROOT/build/inner/aosp_fwk/ActivityThread-m403-gate-migration.patch" || return 1
-                _fwk_verify_targets "$staged" || return 1
-                before=$(sha256sum < "$target") || return 1
-                [ "${before%% *}" = "$original" ] || return 1
-                if [ "${DRY_RUN:-0}" != 1 ]; then
-                    _fwk_manifest_unchanged || return 1
-                    mv -f -- "$staged" "$target" || return 1
-                fi
-            else
-                _fwk_verify_targets || return 1
-            fi
-            if [ "${DRY_RUN:-0}" != 1 ]; then
-                _fwk_verify_targets || return 1
-                run "echo '$sig' > '$marker'" || return 1
-                log_ok "fwk-java APPLY: ActivityThread M4-03 gate migration"
-            fi
-        )
-        return $?
-    fi
-
     # Prepare every target before publishing any. A prior interrupted write
-    # can leave a mixture of the exact pristine and exact final files.
+    # or an older marker (such as d64a94dbb58c01943b47e29f5d255feb with the
+    # pre-M403 ActivityThread and pristine newly-patched files) can leave a
+    # mixture of exact pristine, exact migratable, and exact final files.
     (
-        local stage digest path pristine original patch_file rel install
-        local -A preimages=() applied=()
+        local stage digest path pristine original patch_file rel install migration
+        local -A preimages=() applied=() ready=()
         local pristine_present=0 prepared=0 published=0
         if [ "${DRY_RUN:-0}" = 1 ]; then
             stage=$(mktemp -d) || return 1
         else
             stage=$(mktemp -d "$AOSP_ROOT/frameworks/base/.adapter-fwk.XXXXXX") || return 1
         fi
-        trap 'rm -rf -- "$stage"' EXIT
+        trap 'for install in "${ready[@]}"; do rm -f -- "$install"; done
+              rm -rf -- "$stage"' EXIT
 
         while read -r digest path pristine || [ -n "$digest" ]; do
             prepared=$((prepared + 1))
@@ -220,7 +187,45 @@ apply_aosp_fwk_patches() {
             case "$original" in
                 "$digest") applied["$path"]=1 ;;
                 "$pristine") pristine_present=1 ;;
-                *) log_warn "fwk-java FAIL: unknown framework preimage: $path"; return 1 ;;
+                *)
+                    case "$path:$original" in
+                        "$activity_thread:38b1a1cf9b44fc33c2ec76127fc79f91c670eb3f11690603a13ec5fd49642efb")
+                            [ "$prior_marker" = "d64a94dbb58c01943b47e29f5d255feb" ] || return 1
+                            migration=ActivityThread-m403-gate-migration.patch ;;
+                        frameworks/base/core/java/android/app/ContextImpl.java:0bd60b9c070b35a3dd773cac17ddd49e7fe7864a01dc5181d6bc392b58a3a1ac)
+                            migration=ContextImpl-d2-enablement-migration.patch ;;
+                        frameworks/base/core/java/android/app/ContextImpl.java:bf6decf7370161fcca619edaba2732b96b06d22a8200b802b07fd6323ee46ff5)
+                            migration=ContextImpl-d2-recovery-migration.patch ;;
+                        frameworks/base/core/java/android/app/SharedPreferencesImpl.java:5785e4622daa22d369afca5c51a3b38143d13901868f28c1275dac58b3ccc144)
+                            migration=SharedPreferencesImpl-d2-recovery-migration.patch ;;
+                        frameworks/base/core/java/android/permission/PermissionManager.java:a4ba5ac28a6f7ffc63fa814bfc1ca08f23c57ea6da924cf3de3a0d5c53277c97)
+                            migration=PermissionManager-d2-r3-poison.patch ;;
+                        frameworks/base/core/java/android/permission/PermissionManager.java:43a0f77e4252f8370df181c2381688b4ec7eaf16c56e3513bb6159dd1b1a37bc)
+                            migration=PermissionManager-d2-frame-migration.patch ;;
+                        frameworks/base/core/java/android/permission/PermissionManager.java:ddeb20bc093c35f1d5f0d52c2a5ab4afab861f767a0ecb317bad861f56f4db78)
+                            migration=PermissionManager-d2-frame-r1-migration.patch ;;
+                        frameworks/base/core/java/android/content/AttributionSource.java:b355e2b57097cae6bbffb4761e7704c71a388ac20f0b78d01fc073a549f7dca2)
+                            migration=AttributionSource-d2-r3-poison.patch ;;
+                        frameworks/base/core/java/android/content/AttributionSource.java:f770976ffae57c6ac76eaf7a0dff58d8f5e1ccbac050eb1019c0adab8ac23e4b)
+                            migration=AttributionSource-d2-frame-migration.patch ;;
+                        *) log_warn "fwk-java FAIL: unknown framework preimage: $path"; return 1 ;;
+                    esac
+                    patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
+                        < "$ADAPTER_ROOT/build/inner/aosp_fwk/$migration" || return 1
+                    case "$migration" in
+                        ContextImpl-d2-recovery-migration.patch)
+                            patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-enablement-migration.patch" || return 1 ;;
+                        PermissionManager-d2-frame-migration.patch|PermissionManager-d2-frame-r1-migration.patch)
+                            patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/PermissionManager-d2-r3-poison.patch" || return 1 ;;
+                        AttributionSource-d2-frame-migration.patch)
+                            patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/AttributionSource-d2-r3-poison.patch" || return 1 ;;
+                    esac
+                    applied["$path"]=migrated
+                    pristine_present=1
+                    ;;
             esac
         done <<< "$manifest_content" || :
         if [ "$prepared" -ne "$manifest_count" ]; then
@@ -236,13 +241,13 @@ apply_aosp_fwk_patches() {
             patch_file="$ADAPTER_ROOT/src/aosp_patches/$rel"
             path=$(awk '$1 == "---" && $2 ~ /^a\// { print substr($2, 3) }' "$patch_file") || return 1
             [ -n "$path" ] && [[ "$path" != *$'\n'* ]] || return 1
-            if [ "${applied[$path]:-0}" != 1 ]; then
+            if [ "${applied[$path]:-0}" = 0 ]; then
                 patch --batch --forward --no-backup-if-mismatch -p1 -d "$stage" < "$patch_file" || return 1
             fi
         done
         for rel in "${FWK_COPIES[@]}"; do
             path=${rel#*|}
-            if [ "${applied[$path]:-0}" != 1 ]; then
+            if [ "${applied[$path]:-0}" = 0 ]; then
                 cp -p -- "$ADAPTER_ROOT/${rel%%|*}" "$stage/$path" || return 1
             fi
         done
@@ -265,9 +270,21 @@ apply_aosp_fwk_patches() {
                 [ "${original%% *}" = "${preimages[$path]}" ] || return 1
             fi
             install=$(mktemp "$AOSP_ROOT/$path.m403.XXXXXX") || return 1
-            if ! cp -p -- "$stage/$path" "$install" || ! mv -f -- "$install" "$AOSP_ROOT/$path"; then
-                rm -f -- "$install"
-                return 1
+            ready["$path"]=$install
+            cp -p -- "$stage/$path" "$install" || return 1
+        done <<< "$manifest_content" || :
+        _fwk_manifest_unchanged || return 1
+        while read -r digest path pristine || [ -n "$digest" ]; do
+            install=${ready[$path]:-}
+            if [ -n "$install" ]; then
+                if [ "${preimages[$path]}" = missing ]; then
+                    [ ! -e "$AOSP_ROOT/$path" ] && [ ! -L "$AOSP_ROOT/$path" ] || return 1
+                else
+                    [ -f "$AOSP_ROOT/$path" ] && [ ! -L "$AOSP_ROOT/$path" ] || return 1
+                    original=$(sha256sum < "$AOSP_ROOT/$path") || return 1
+                    [ "${original%% *}" = "${preimages[$path]}" ] || return 1
+                fi
+                mv -fT -- "$install" "$AOSP_ROOT/$path" || return 1
             fi
         done <<< "$manifest_content" || :
         if [ "$published" -ne "$manifest_count" ]; then

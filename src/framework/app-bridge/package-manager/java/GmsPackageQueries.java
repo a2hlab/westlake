@@ -2,6 +2,7 @@
 package adapter.packagemanager;
 
 import adapter.core.GmsM403Runtime;
+import android.content.pm.PackageManager;
 import android.os.Process;
 import android.os.UserHandle;
 import com.android.server.pm.pkg.AndroidPackage;
@@ -16,31 +17,58 @@ import java.util.Set;
 
 /** Fresh installed metadata + modern <queries>, shared by PM/provider/receiver consumers. */
 final class GmsPackageQueries {
+    static final String[] CORE_PACKAGES = {
+        "com.google.android.gms", "com.google.android.gsf", "com.android.vending"
+    };
     private static boolean core(String name) {
         return name.equals("com.google.android.gms")||name.equals("com.google.android.gsf")||name.equals("com.android.vending");
     }
+    static boolean isCorePackage(String name) {
+        return name != null && core(name);
+    }
+    private static boolean isSignedCorePin(String name, GmsBmsCatalogue.Entry entry) {
+        String pin = GmsPackageTrust.corePin(name);
+        return pin != null && entry != null && pin.equals(entry.fingerprint);
+    }
+    /** OH Constants::BASE_USER_RANGE, the scale of the users BMS reports (oh_bundle_mgr_client.cpp). */
+    private static final int OH_BASE_USER_RANGE = 200000;
+    private static final class ForeignCoreAbsentException extends IllegalStateException {
+        private static final long serialVersionUID = 1L;
+        ForeignCoreAbsentException() { super("Foreign core installation unverified"); }
+    }
+
     static final class View {
         final BmsInstallationIdentity self;
         final int user;
+        final int targetUser;
         final boolean remote;
         final Map<String,GmsBmsCatalogue.Entry> entries=new LinkedHashMap<>();
         final Map<String,AndroidPackage> metadata=new HashMap<>();
         final boolean complete;
         GmsPackageVisibility policy;
         final GmsBmsCatalogue catalogue;
-        View(){this(null);}
-        View(BmsInstallationIdentity peer) {
-            remote=peer!=null;self=remote?peer:GmsM403Runtime.principal();user=UserHandle.getUserId(self.uid);
+        final boolean m403Enabled;
+        final boolean d2Enabled;
+        boolean foreignCoreUnreadable;
+        View(){this(null, adapter.core.GmsM403Flags.anyEnabled(), false, PackageManagerAdapter.PackageReadRoute.CALLER_USER);}
+        View(BmsInstallationIdentity peer){this(peer, adapter.core.GmsM403Flags.anyEnabled(), false, PackageManagerAdapter.PackageReadRoute.CALLER_USER);}
+        View(BmsInstallationIdentity peer, boolean m403Enabled) {this(peer, m403Enabled, false, PackageManagerAdapter.PackageReadRoute.CALLER_USER);}
+        View(BmsInstallationIdentity peer, boolean m403Enabled, boolean d2Enabled) {this(peer, m403Enabled, d2Enabled, PackageManagerAdapter.PackageReadRoute.CALLER_USER);}
+        View(BmsInstallationIdentity peer, boolean m403Enabled, boolean d2Enabled, int targetUser) {
+            this.m403Enabled=m403Enabled;
+            this.d2Enabled=d2Enabled;
+            remote=peer!=null;self=remote?peer:GmsM403Runtime.principal(m403Enabled);user=UserHandle.getUserId(self.uid);
+            this.targetUser=targetUser==PackageManagerAdapter.PackageReadRoute.CALLER_USER?user:targetUser;
             if(remote){
                 if(self.uid!=android.os.Binder.getCallingUid()||!self.packageName.equals(adapter.activity.D2OperationPermission.authenticatedPackage()))throw new SecurityException("Unproven peer view");
-                catalogue=GmsBmsCatalogue.current();complete=true;
+                catalogue=GmsBmsCatalogue.current(m403Enabled);complete=true;
                 for(GmsBmsCatalogue.Entry entry:catalogue.all())entries.put(entry.identity.packageName,entry);
                 GmsBmsCatalogue.Entry own=entries.get(self.packageName);if(own==null)throw new SecurityException("Peer absent");self.requireSame(own.identity);
                 return;
             }
             if(self.uid!=Process.myUid())throw new SecurityException("Unproven package caller");
             if(core(self.packageName)) {
-                catalogue=GmsBmsCatalogue.current();complete=true;
+                catalogue=GmsBmsCatalogue.current(m403Enabled);complete=true;
                 for(GmsBmsCatalogue.Entry e:catalogue.all())entries.put(e.identity.packageName,e);
             } else {
                 catalogue=null;complete=false;
@@ -51,32 +79,97 @@ final class GmsPackageQueries {
         AndroidPackage parsed(String name) {
             AndroidPackage found=metadata.get(name);if(found!=null)return found;
             GmsBmsCatalogue.Entry e=entries.get(name);if(e==null)throw new IllegalStateException("Package not in admitted view");
-            found=GmsModernMetadata.read(e.identity,()->requireEntryCurrent(e));metadata.put(name,found);return found;
+            boolean foreignCore=!complete&&d2Enabled&&core(name)&&!self.packageName.equals(name);
+            found=foreignCore
+                    ?GmsModernMetadata.readPinnedForeign(e.identity,e.versionCode,()->requireEntryCurrent(e))
+                    :GmsModernMetadata.read(e.identity,()->requireEntryCurrent(e));
+            metadata.put(name,found);return found;
+        }
+        private GmsBmsCatalogue.Entry discoverSignedCore(String name) {
+            PackageManagerAdapter.D2Installation installed = PackageManagerAdapter.d2DiscoverInstallation(name);
+            // BMS reports OH users (uid / OH_BASE_USER_RANGE); `user` is the AOSP UserHandle user, a different scale.
+            int ohUser = self.uid / OH_BASE_USER_RANGE;
+            if (installed == null || !name.equals(installed.bundle()) || installed.uid() < 0
+                    || installed.user() != ohUser || installed.uid() / OH_BASE_USER_RANGE != ohUser
+                    || installed.token() == 0
+                    || installed.codePath() == null || installed.codePath().isEmpty()
+                    || installed.fingerprint() == null || installed.fingerprint().isEmpty()) {
+                return null;
+            }
+            // OHBundleMgrClient::getD2Installation returns nothing for a disabled bundle (applicationInfo.enabled), and
+            // every query and its re-check discover again, so a disabled or removed core package is invisible at once.
+            BmsInstallationIdentity id = new BmsInstallationIdentity(
+                    installed.bundle(), installed.uid(), installed.installTime(),
+                    installed.updateTime(), installed.codePath(), installed.fingerprint());
+            GmsBmsCatalogue.Entry entry = new GmsBmsCatalogue.Entry(id, true, installed.version(), installed.fingerprint());
+            return isSignedCorePin(name, entry) ? entry : null;
+        }
+        GmsBmsCatalogue.Entry knownTarget(String name) {
+            if (!complete && d2Enabled && core(name) && !self.packageName.equals(name)) {
+                GmsBmsCatalogue.Entry entry = discoverSignedCore(name);
+                if (entry == null) throw new ForeignCoreAbsentException();
+                return entry;
+            }
+            return known(name);
         }
         void requireEntryCurrent(GmsBmsCatalogue.Entry entry) {
             if(catalogue!=null) {
-                GmsBmsCatalogue.Entry now=GmsBmsCatalogue.current().get(entry.identity.packageName);
+                GmsBmsCatalogue.Entry now=GmsBmsCatalogue.current(m403Enabled).get(entry.identity.packageName);
                 if(now==null||now.enabled!=entry.enabled)throw new SecurityException("Catalogue owner/enable changed");
+                entry.identity.requireSame(now.identity);
+            } else if (d2Enabled && !self.packageName.equals(entry.identity.packageName) && core(entry.identity.packageName)) {
+                GmsBmsCatalogue.Entry now = discoverSignedCore(entry.identity.packageName);
+                if (now == null) throw new SecurityException("Foreign core installation changed");
                 entry.identity.requireSame(now.identity);
             } else entry.identity.requireSame(PackageManagerAdapter.d2InstalledIdentity(entry.identity.packageName));
         }
         boolean visible(String name) {
             if(name==null||name.isEmpty())return false;
+            if(targetUser!=user)return false;
             if(self.packageName.equals(name))return true;
             GmsBmsCatalogue.Entry target=entries.get(name);
             if(!complete) {
                 AndroidPackage own=parsed(self.packageName);
                 if(!own.getQueriesPackages().contains(name)) {
-                    if(own.getRequestedPermissions().contains(GmsPackageVisibility.QUERY_ALL))throw new IllegalStateException("CALLER_NOT_ADMITTED_FOR_BULK_CATALOGUE");
-                    return false;
+                    if(!d2Enabled||!core(name)) {
+                        if(own.getRequestedPermissions().contains(GmsPackageVisibility.QUERY_ALL))throw new IllegalStateException("CALLER_NOT_ADMITTED_FOR_BULK_CATALOGUE");
+                        return false;
+                    }
+                    if(target==null){target=knownTarget(name);entries.put(name,target);}
+                    requireEntryCurrent(target);
+                    AndroidPackage targetApk=parsed(name);
+                    // Only a pinned, force-queryable core package is visible without <queries><package>. No
+                    // component-match admission here: it needs the platform's protected-broadcast set, which this
+                    // view does not have (a receiver for a system broadcast would otherwise grant visibility).
+                    if(!(targetApk.isForceQueryable()&&isSignedCorePin(name,target))) {
+                        entries.remove(name,target);
+                        return false;
+                    }
+                    return true;
                 }
-                if(target==null){target=known(name);entries.put(name,target);}
+                if(target==null){target=knownTarget(name);entries.put(name,target);}
                 requireEntryCurrent(target);return true;
             }
             if(target==null)return false;
-            if(policy==null)buildPolicy();
-            boolean visible=policy.canQuery(new GmsPackageVisibility.Caller(self.uid,user,self.packageName,self.installTime),user,name);
-            if(remote)self.requireSame(GmsPackageTrust.currentIdentity(self.packageName));else self.requireSame(GmsM403Runtime.principal());
+            GmsBmsCatalogue.Entry calling=entries.get(self.packageName);
+            if(calling==null||calling.identity.uid!=self.uid||calling.identity.installTime!=self.installTime){
+                throw new SecurityException("Caller identity or installation changed");
+            }
+            boolean visible;
+            if(target.identity.uid==self.uid){
+                visible=true;
+            }else{
+                AndroidPackage own=parsed(self.packageName);
+                if(own.getTargetSdkVersion()<30
+                        ||own.getRequestedPermissions().contains(GmsPackageVisibility.QUERY_ALL)
+                        ||own.getQueriesPackages().contains(name)){
+                    visible=true;
+                }else{
+                    if(policy==null)buildPolicy();
+                    visible=policy.canQuery(new GmsPackageVisibility.Caller(self.uid,user,self.packageName,self.installTime),targetUser,name);
+                }
+            }
+            if(remote)self.requireSame(GmsPackageTrust.currentIdentity(self.packageName,m403Enabled));else self.requireSame(GmsM403Runtime.principal(m403Enabled));
             return visible;
         }
         private void buildPolicy() {
@@ -100,9 +193,9 @@ final class GmsPackageQueries {
             policy=new GmsPackageVisibility(facts);
         }
         void requireSnapshotCurrent() {
-            if(remote)self.requireSame(GmsPackageTrust.currentIdentity(self.packageName));else self.requireSame(GmsM403Runtime.principal());
+            if(remote)self.requireSame(GmsPackageTrust.currentIdentity(self.packageName,m403Enabled));else self.requireSame(GmsM403Runtime.principal(m403Enabled));
             if(catalogue==null) {for(GmsBmsCatalogue.Entry e:entries.values())requireEntryCurrent(e);return;}
-            GmsBmsCatalogue now=GmsBmsCatalogue.current();
+            GmsBmsCatalogue now=GmsBmsCatalogue.current(m403Enabled);
             if(now.all().size()!=entries.size())throw new SecurityException("Catalogue membership changed");
             for(GmsBmsCatalogue.Entry e:entries.values()){
                 GmsBmsCatalogue.Entry n=now.get(e.identity.packageName);
@@ -128,13 +221,23 @@ final class GmsPackageQueries {
             return new GmsBmsCatalogue.Entry(identity,(Boolean)enabled,record.getLong("versionCode"),"");
         }catch(org.json.JSONException invalid){throw new IllegalStateException("Known package metadata unknown",invalid);}
     }
-    static int peerUid(String name) {
+    static int peerUid(String name, long flags, int userId, PackageManagerAdapter.PackageReadRoute route) {
         String peer=adapter.activity.D2OperationPermission.authenticatedPackage();
         if(peer==null)throw new SecurityException("Unproven peer UID query");
-        View view=new View(GmsPackageTrust.currentIdentity(peer));
+        View view=new View(GmsPackageTrust.currentIdentity(peer,route.m403()), route.m403(), route.d2(), route.targetUser());
         if(!view.visible(name))return android.os.Process.INVALID_UID;
-        GmsBmsCatalogue.Entry target=view.entries.get(name);view.requireSnapshotCurrent();
-        return target==null?android.os.Process.INVALID_UID:target.identity.uid;
+        GmsBmsCatalogue.Entry target = view.entries.get(name);
+        if (target == null || UserHandle.getUserId(target.identity.uid) != userId) return Process.INVALID_UID;
+        if ((flags & PackageManager.MATCH_SYSTEM_ONLY) != 0) {
+            try {
+                String apk = GmsModernMetadata.committedBase(target.identity).getPath();
+                if (!AndroidPackageResolver.isSystemPartition(apk)) return Process.INVALID_UID;
+            } catch (IllegalStateException | SecurityException unavailable) {
+                return Process.INVALID_UID;
+            }
+        }
+        view.requireSnapshotCurrent();
+        return target.identity.uid;
     }
     static boolean isBoundOwnPackage(String name) {
         return name != null && !name.isEmpty() && name.equals(android.app.ActivityThread.currentPackageName());
@@ -151,21 +254,167 @@ final class GmsPackageQueries {
         return (prepared == null || !core(prepared)) && (bound == null || !core(bound));
     }
 
-    static boolean visible(String name) {
-        if (AndroidPackageResolver.PLATFORM_PACKAGE.equals(name)) return AndroidPackageResolver.canResolve(name);
+    /**
+     * PR-M4b: whether this is a local non-core caller asking, under M403, D2 and visibility (PR-M4's gate), about a
+     * core package other than itself:
+     * the only case in which PR-M4 can make a foreign package visible, and whose package-manager reads take the
+     * authenticated admitted route with {@link #admittedForeignRecord} as the record source. Decided from the caller's
+     * package name only (no principal revalidation), so a core caller always keeps main's path.
+     */
+    static boolean foreignCoreCandidate(String name, PackageManagerAdapter.PackageReadRoute route) {
+        if (name == null || name.isEmpty() || !route.m403() || !route.d2() || !route.visibility() || !core(name)
+                || android.os.Binder.getCallingUid() != android.os.Process.myUid()) {
+            return false;
+        }
+        if (route.hasTargetUser() && route.targetUser() != UserHandle.getUserId(Process.myUid())) {
+            return false;
+        }
+        String caller = GmsM403Runtime.preparedPackageName();
+        if (caller == null) caller = android.app.ActivityThread.currentPackageName();
+        return caller != null && !core(caller) && !caller.equals(name);
+    }
+
+    /**
+     * PR-M4b: the admitted-route record of a core package that PR-M4 admits to this local non-core caller right now:
+     * PRESENT with the BMS-verified installation (pinned signer, caller's OH user; getD2Installation never returns a
+     * disabled bundle) from the same View that decides its visibility, else ABSENT. Never throws: a read that races a
+     * revocation answers "not found". Each call discovers again, so the admitted route's re-read after its parse is a
+     * fresh verification.
+     */
+    static BmsMinimalPackageRecord admittedForeignRecord(String name, PackageManagerAdapter.PackageReadRoute route) {
+        BmsMinimalPackageRecord absent = BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.ABSENT);
+        if (!foreignCoreCandidate(name, route)) return absent;
+        try {
+            View view = new View(null, route.m403(), route.d2(), route.targetUser());
+            if (!view.visible(name)) return absent;
+            GmsBmsCatalogue.Entry target = view.entries.get(name);
+            view.requireSnapshotCurrent();
+            // Discovery never returns a disabled bundle (see above); a disabled entry is still never reported enabled.
+            return target == null || !target.enabled ? absent
+                    : new BmsMinimalPackageRecord(BmsMinimalPackageRecord.Status.PRESENT, target.identity, true, target.versionCode);
+        } catch (IllegalStateException | SecurityException unverified) {
+            return absent;
+        }
+    }
+
+    /** PR-M4b: an admitted-route read of an admitted foreign core package; unverifiable or changed -> not found. */
+    static <T> T foreignCoreRead(java.util.function.Supplier<T> read, T notFound) {
+        try {
+            return read.get();
+        } catch (IllegalStateException | SecurityException unverified) {
+            return notFound;
+        }
+    }
+
+    /** PR-M4c: currently admitted foreign core installations for a local non-core caller under M403+D2+visibility. */
+    static List<BmsMinimalPackageRecord> admittedForeignCoreRecords(PackageManagerAdapter.PackageReadRoute route) {
+        if (!route.m403() || !route.d2() || !route.visibility()
+                || android.os.Binder.getCallingUid() != android.os.Process.myUid()) {
+            return Collections.emptyList();
+        }
+        String caller = GmsM403Runtime.preparedPackageName();
+        if (caller == null) caller = android.app.ActivityThread.currentPackageName();
+        if (caller == null || core(caller)) return Collections.emptyList();
+        List<BmsMinimalPackageRecord> out = new ArrayList<>(CORE_PACKAGES.length);
+        for (String pkg : CORE_PACKAGES) {
+            BmsMinimalPackageRecord rec = admittedForeignRecord(pkg, route);
+            if (rec.status() == BmsMinimalPackageRecord.Status.PRESENT) out.add(rec);
+        }
+        return out;
+    }
+
+    /** PR-M4c: visible packages from a core caller's complete catalogue for implicit intent resolution. */
+    static List<String> visibleCoreCataloguePackages(PackageManagerAdapter.PackageReadRoute route) {
+        if (!route.m403() || !route.d2() || !route.visibility()
+                || android.os.Binder.getCallingUid() != android.os.Process.myUid()) {
+            return Collections.emptyList();
+        }
+        String caller = GmsM403Runtime.preparedPackageName();
+        if (caller == null) caller = android.app.ActivityThread.currentPackageName();
+        if (caller == null || !core(caller)) return Collections.emptyList();
+        try {
+            View view = new View(null, route.m403(), route.d2(), route.targetUser());
+            if (!view.complete || view.targetUser != view.user) return Collections.emptyList();
+            List<String> out = new ArrayList<>();
+            for (String pkg : view.entries.keySet()) {
+                try {
+                    if (view.visible(pkg)) out.add(pkg);
+                } catch (IllegalStateException | SecurityException skip) {
+                    // Unreadable sibling catalogue entry must not abort unrelated visible entries.
+                }
+            }
+            view.requireSnapshotCurrent();
+            return out;
+        } catch (IllegalStateException | SecurityException unverified) {
+            return Collections.emptyList();
+        }
+    }
+
+    /** PR-M4c: currently visible foreign core package names owning {@code uid} for a local non-core caller. */
+    static List<String> admittedForeignCorePackagesForUid(int uid, PackageManagerAdapter.PackageReadRoute route) {
+        if (uid < 0) return Collections.emptyList();
+        List<String> out = new ArrayList<>();
+        for (BmsMinimalPackageRecord rec : admittedForeignCoreRecords(route)) {
+            if (rec.identity().uid == uid) out.add(rec.identity().packageName);
+        }
+        out.sort(String::compareTo);
+        return out;
+    }
+
+    /**
+     * PR-M4c: populate an incomplete local non-core View with currently visible, pinned, enabled core entries
+     * so GmsProviderDirectory can resolve GMS/GSF/Vending authorities under D2+visibility+content.
+     */
+    static void populateAdmittedCoreEntries(View view, PackageManagerAdapter.PackageReadRoute route) {
+        if (view == null || view.complete || view.remote || view.targetUser != view.user
+                || !route.m403() || !route.d2() || !route.visibility()) {
+            return;
+        }
+        for (String pkg : CORE_PACKAGES) {
+            if (view.self.packageName.equals(pkg) || view.entries.containsKey(pkg)) continue;
+            try {
+                if (!view.visible(pkg)) view.entries.remove(pkg);
+            } catch (ForeignCoreAbsentException absent) {
+                view.entries.remove(pkg);
+            } catch (IllegalStateException | SecurityException unverified) {
+                view.entries.remove(pkg);
+                view.foreignCoreUnreadable = true;
+            }
+        }
+    }
+
+    /** PR-M4c: re-verify that an admitted foreign core provider owner is still enabled with the same identity. */
+    static void requireAdmittedForeignCurrent(BmsInstallationIdentity identity,
+            PackageManagerAdapter.PackageReadRoute route) {
+        BmsMinimalPackageRecord current = admittedForeignRecord(identity.packageName, route);
+        if (current.status() != BmsMinimalPackageRecord.Status.PRESENT || !current.enabled()) {
+            throw new SecurityException("Foreign core provider owner disabled/unproven");
+        }
+        identity.requireSame(current.identity());
+    }
+
+    static boolean visible(String name, PackageManagerAdapter.PackageReadRoute route) {
+        int callerUser = UserHandle.getUserId(Process.myUid());
+        if (route.hasTargetUser() && route.targetUser() != callerUser) return false;
+        if (AndroidPackageResolver.PLATFORM_PACKAGE.equals(name)) return AndroidPackageResolver.canResolve(name, route);
         if (adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(name) != null) return AndroidPackageResolver.verifiedPreinstalledApk(name);
         try {
-            BmsInstallationIdentity self = GmsM403Runtime.principal();
+            BmsInstallationIdentity self = GmsM403Runtime.principal(route.m403());
+            if (route.hasTargetUser() && route.targetUser() != UserHandle.getUserId(self.uid)) return false;
             if (self.packageName.equals(name)) return true;
-            // The targetless BMS query can only prove the current process owner.
-            if (!core(self.packageName)) return false;
-            View view = new View();
+            // Non-core callers can only query GMS core packages under M403+D2 via BMS-verified <queries> or a pinned force-queryable target.
+            if (!core(self.packageName) && !(route.m403() && route.d2() && name != null && core(name))) return false;
+            View view = new View(null, route.m403(), route.d2(), route.targetUser());
             boolean visible = view.visible(name);
             view.requireSnapshotCurrent();
             return visible;
         } catch (IllegalStateException unverified) {
             if (!ordinaryProcess()) throw unverified;
             return isBoundOwnPackage(name);
+        } catch (SecurityException revoked) {
+            // PR-M4b: a foreign core package revoked or replaced during its admission check is not visible.
+            if (foreignCoreCandidate(name, route)) return false;
+            throw revoked;
         }
     }
 }

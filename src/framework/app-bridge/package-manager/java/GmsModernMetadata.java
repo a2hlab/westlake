@@ -30,10 +30,133 @@ import java.util.StringTokenizer;
 
 /** APK parsing is cached only across an identical actual BMS installation and configuration. */
 final class GmsModernMetadata {
+    private record CachedForeignPackage(AndroidPackage pkg, List<String> apkStamp) {}
     private static final LinkedHashMap<String,AndroidPackage> CACHE = new LinkedHashMap<>();
+    private static final LinkedHashMap<String,CachedForeignPackage> FOREIGN_CACHE = new LinkedHashMap<>();
     private GmsModernMetadata() {}
     static AndroidPackage read(BmsInstallationIdentity identity) {
         return read(identity,()->identity.requireSame(PackageManagerAdapter.d2InstalledIdentity(identity.packageName)));
+    }
+    static void verifySigningMatchesIdentity(android.content.pm.SigningDetails signing, BmsInstallationIdentity identity) {
+        if (signing == null || !signing.hasSignatures()) {
+            throw new SecurityException("APK signature verification failed");
+        }
+        android.content.pm.Signature[] sigs = signing.getSignatures();
+        if (sigs == null || sigs.length != 1) {
+            throw new SecurityException("APK signature count invalid");
+        }
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray());
+            StringBuilder hex = new StringBuilder(digest.length * 2);
+            for (byte b : digest) hex.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
+            if (!hex.toString().equals(identity.signerFingerprint)) {
+                throw new SecurityException("APK signer does not match BMS identity");
+            }
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException("SHA-256 unavailable", impossible);
+        }
+    }
+    static List<String> apkClusterStamp(File target) {
+        try {
+            File canonicalTarget = target.getCanonicalFile();
+            if (canonicalTarget.isFile()) {
+                java.nio.file.Path p = canonicalTarget.toPath();
+                java.nio.file.attribute.BasicFileAttributes attrs = java.nio.file.Files.readAttributes(
+                        p, java.nio.file.attribute.BasicFileAttributes.class);
+                if (!attrs.isRegularFile() || !java.nio.file.Files.isReadable(p)) {
+                    throw new IllegalStateException("Committed APK member unreadable");
+                }
+                Object ctime = java.nio.file.Files.getAttribute(p, "unix:ctime");
+                return Collections.singletonList(canonicalTarget.getName() + ":" + attrs.fileKey() + ":" + attrs.size()
+                        + ":" + attrs.lastModifiedTime().toInstant() + ":" + ctime);
+            }
+            if (!canonicalTarget.isDirectory()) {
+                throw new IllegalStateException("Committed APK target unavailable");
+            }
+            File[] siblings = canonicalTarget.listFiles((dir, name) -> name.endsWith(".apk"));
+            if (siblings == null || siblings.length == 0) {
+                throw new IllegalStateException("Cannot enumerate installed APK members");
+            }
+            java.util.Arrays.sort(siblings, java.util.Comparator.comparing(File::getName));
+            List<String> stamps = new java.util.ArrayList<>(siblings.length);
+            for (File apk : siblings) {
+                File canonicalApk = apk.getCanonicalFile();
+                if (!canonicalTarget.equals(canonicalApk.getParentFile()) || !canonicalApk.isFile()) {
+                    throw new SecurityException("APK member escaped committed root");
+                }
+                java.nio.file.Path p = canonicalApk.toPath();
+                java.nio.file.attribute.BasicFileAttributes attrs = java.nio.file.Files.readAttributes(
+                        p, java.nio.file.attribute.BasicFileAttributes.class);
+                if (!attrs.isRegularFile() || !java.nio.file.Files.isReadable(p)) {
+                    throw new IllegalStateException("Committed APK member unreadable");
+                }
+                Object ctime = java.nio.file.Files.getAttribute(p, "unix:ctime");
+                stamps.add(canonicalApk.getName() + ":" + attrs.fileKey() + ":" + attrs.size()
+                        + ":" + attrs.lastModifiedTime().toInstant() + ":" + ctime);
+            }
+            return stamps;
+        } catch (java.io.IOException failure) {
+            throw new IllegalStateException("Committed APK cluster unreadable", failure);
+        }
+    }
+    static AndroidPackage readPinnedForeign(BmsInstallationIdentity identity, long expectedVersionCode, Runnable requireCurrent) {
+        final Context context = parsingContext();
+        String pin = GmsPackageTrust.corePin(identity.packageName);
+        if (pin == null || !pin.equals(identity.signerFingerprint)) {
+            throw new SecurityException("Foreign core identity is not pinned");
+        }
+        File committed;
+        try {
+            committed = new File(identity.codePath).getCanonicalFile();
+        } catch (java.io.IOException unknown) {
+            throw new IllegalStateException("Committed APK path unverified", unknown);
+        }
+        File base = committedBase(identity);
+        File parseTarget = committed.isDirectory() ? committed : base;
+        String path = parseTarget.getAbsolutePath();
+        requireCurrent.run();
+        List<String> beforeStamp = apkClusterStamp(parseTarget);
+        String key = identity.leaseIdentity() + ":" + expectedVersionCode + ":" + path + ":" + context.getResources().getConfiguration();
+        synchronized (FOREIGN_CACHE) {
+            CachedForeignPackage cached = FOREIGN_CACHE.get(key);
+            if (cached != null) {
+                if (beforeStamp.equals(cached.apkStamp())) return cached.pkg();
+                FOREIGN_CACHE.remove(key);
+            }
+        }
+        PermissionManager permissions = context.getSystemService(PermissionManager.class);
+        if (permissions == null) throw new IllegalStateException("Split permission service unavailable");
+        ParsingPackageUtils.Callback callback = new ParsingPackageUtils.Callback() {
+            public boolean hasFeature(String feature) { return context.getPackageManager().hasSystemFeature(feature); }
+            public ParsingPackage startParsingPackage(String name, String basePath, String code, TypedArray attributes, boolean core) {
+                return PackageImpl.forParsing(name, basePath, code, attributes, core, this);
+            }
+            public Set<String> getHiddenApiWhitelistedApps() { return Collections.emptySet(); }
+            public Set<String> getInstallConstraintsAllowlist() { return Collections.emptySet(); }
+        };
+        ParsingPackageUtils parser = new ParsingPackageUtils(null, context.getResources().getDisplayMetrics(),
+                permissions.getSplitPermissions(true), callback);
+        ParseResult<ParsingPackage> parsed = parser.parsePackage(ParseTypeImpl.forParsingWithoutPlatformCompat(),
+                parseTarget, 0);
+        if (!parsed.isSuccess()) throw new IllegalStateException("Modern APK parse failed: " + parsed.getErrorMessage());
+        ParsedPackage result = parsed.getResult().hideAsParsed();
+        if (!identity.packageName.equals(result.getPackageName())) throw new SecurityException("Parsed another package");
+        if (Integer.toUnsignedLong((int) result.getLongVersionCode()) != expectedVersionCode) {
+            throw new SecurityException("APK version does not match BMS identity");
+        }
+        ParseResult<android.content.pm.SigningDetails> signing = ParsingPackageUtils.getSigningDetails(
+                ParseTypeImpl.forParsingWithoutPlatformCompat(), result, false);
+        if (!signing.isSuccess() || !signing.getResult().hasSignatures()) throw new SecurityException("APK signature verification failed");
+        verifySigningMatchesIdentity(signing.getResult(), identity);
+        if (!beforeStamp.equals(apkClusterStamp(parseTarget))) throw new SecurityException("APK cluster changed during parse");
+        result.setSigningDetails(signing.getResult());
+        result.hideAsFinal();
+        requireCurrent.run();
+        synchronized (FOREIGN_CACHE) {
+            if (FOREIGN_CACHE.size() >= 128) FOREIGN_CACHE.clear();
+            FOREIGN_CACHE.put(key, new CachedForeignPackage(result, beforeStamp));
+        }
+        return result;
     }
     static AndroidPackage read(BmsInstallationIdentity identity,Runnable requireCurrent) {
         final Context context=parsingContext();
@@ -100,7 +223,7 @@ final class GmsModernMetadata {
             throw new IllegalStateException("No unambiguous committed base APK");
         }catch(java.io.IOException unknown){throw new IllegalStateException("Committed APK path unverified",unknown);}
     }
-    static void invalidate(){synchronized(CACHE){CACHE.clear();}}
+    static void invalidate(){synchronized(CACHE){CACHE.clear();}synchronized(FOREIGN_CACHE){FOREIGN_CACHE.clear();}}
 
     static boolean componentsMatch(AndroidPackage querying,AndroidPackage target,Set<String> protectedBroadcasts) {
         for(Intent intent:querying.getQueriesIntents()){

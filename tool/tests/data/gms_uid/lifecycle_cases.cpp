@@ -53,6 +53,45 @@ static bool NoInstallFiles()
     return !fs::exists(GmsRoot(gms)) && !fs::exists("data/" + gms) && !fs::exists("tokens/" + gms);
 }
 
+static bool D2InstallMatrix(const std::string &scenario)
+{
+    const bool enabled = scenario.rfind("d2-install:true:", 0) == 0;
+    const bool pinned = scenario.find(":match") != std::string::npos;
+    d2ParameterPresent = scenario.rfind("d2-install:absent:", 0) != 0;
+    d2ParameterDenied = scenario.rfind("d2-install:denied:", 0) == 0;
+    d2ParameterMalformed = scenario.rfind("d2-install:malformed:", 0) == 0;
+    sharedUidEnabled = enabled;
+    legacySharedUidEnabled = !enabled;
+    BundleDataMgr manager;
+    assert(!manager.LoadDataFromPersistentStorage());
+    Apk(gsf);
+    if (d2ParameterDenied || d2ParameterMalformed) {
+        const std::string ordinary = "org.example.d2-denied";
+        Apk(ordinary);
+        const auto ordinaryResult = Install(manager);
+        Apk(gms, 1, 0, false);
+        return Check(ordinaryResult == ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR &&
+            !manager.IsBundleExist(ordinary) &&
+            Install(manager) == ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR && !manager.IsBundleExist(gms) &&
+            NoInstallFiles(), "unreadable D2 rejects ordinary and unpinned GMS installs");
+    }
+    if (!Check(Install(manager) == ERR_OK, "GSF installs with its correct pin")) return false;
+    Apk(gms, 1, 0, pinned);
+    const auto result = Install(manager);
+    if (enabled && !pinned) {
+        return Check(result == ERR_APPEXECFWK_INSTALL_FAILED_INCONSISTENT_SIGNATURE &&
+            !manager.IsBundleExist(gms) && NoInstallFiles(),
+            "D2 true rejects a mismatched GMS pin without installing GMS");
+    }
+    if (!Check(result == ERR_OK, "GMS follows the selected install policy")) return false;
+    const auto gsfUid = manager.bundleInfos_.at(gsf).GetUid(100);
+    const auto gmsUid = manager.bundleInfos_.at(gms).GetUid(100);
+    return Check(gsfUid >= 0 && gmsUid >= 0 && (gsfUid == gmsUid) == enabled &&
+        manager.IsGmsUidMember(gms) == enabled && manager.IsGmsUidMember(gsf) == enabled,
+        enabled ? "D2 true gives pinned GSF and GMS a common UID" :
+            "D2 false or absent keeps the existing ordinary UIDs and ignores stale shared-UID settings");
+}
+
 static bool EmptyDbRestart(const std::string &phase, bool dbFailure = false)
 {
     Apk();
@@ -328,6 +367,44 @@ static std::string Read(const std::string &path)
     return {std::istreambuf_iterator<char>(file), {}};
 }
 
+static bool D2InstallSnapshot(bool startsEnabled, bool ordinary = false)
+{
+    sharedUidEnabled = startsEnabled;
+    flipD2AfterRead = true;
+    const std::string split = "input/config.apk";
+    Apk(ordinary ? stock : gms, 1, 0, false);
+    auto manifest = json::parse(Read(apk));
+    manifest["isolatedSplits"] = true;
+    std::ofstream(apk) << manifest.dump();
+    manifest["isolatedSplits"] = false;
+    manifest["splitName"] = "config.arm64";
+    std::ofstream(split) << manifest.dump();
+    if (startsEnabled && !ordinary) {
+        char baseHash[65]{}, splitHash[65]{};
+        assert(oh_adapter_apk_sha256(apk.c_str(), baseHash, sizeof(baseHash)) == 0);
+        assert(oh_adapter_apk_sha256(split.c_str(), splitHash, sizeof(splitHash)) == 0);
+        std::ofstream("seal.json") << json{{gms, json::array({json::array({baseHash, splitHash})})}}.dump();
+    }
+    BundleDataMgr manager;
+    DelayedSingleton<BundleMgrService>::GetInstance()->manager = &manager;
+    BaseBundleInstaller installer;
+    const auto rc = installer.InstallBundle(std::vector<std::string>{split, apk}, {}, Constants::AppType::THIRD_PARTY);
+    if (ordinary) {
+        std::printf("staged snapshot: live=%d reads=%u install_rc=%d signatures=%zu copies=%d installed=%d\n",
+            sharedUidEnabled, d2Reads, rc, signatureChecks, namedCopies, manager.IsBundleExist(stock));
+        return Check(!sharedUidEnabled && d2Reads == 1 && rc == ERR_OK &&
+            signatureChecks == 1 && namedCopies >= 2 && manager.IsBundleExist(stock),
+            "staged ordinary split recheck keeps the same ON snapshot");
+    }
+    if (startsEnabled) {
+        return Check(!sharedUidEnabled && d2Reads == 1 && rc == ERR_OK && manager.IsGmsUidMember(gms),
+            "signed split recheck and UID commit keep the same ON snapshot");
+    }
+    return Check(sharedUidEnabled && d2Reads == 1 && rc == ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR &&
+        !manager.IsBundleExist(gms) && NoInstallFiles(),
+        "split admission uses the same OFF snapshot as UID pin policy");
+}
+
 static bool SplitSet(bool large)
 {
     const std::string split = "input/config.apk";
@@ -369,6 +446,22 @@ static bool SplitSet(bool large)
     return Check(Read(path + "/base.apk") == base && Read(path + "/split_config.arm64.apk") == splitBytes &&
         Read(apk) != base && Read(split) != splitBytes,
         "deployed base and split equal the pinned bytes after both original sources change");
+}
+
+static bool D2NativeExtractionFailure(bool enabled)
+{
+    sharedUidEnabled = enabled;
+    Apk(stock);
+    auto manifest = json::parse(Read(apk));
+    manifest["primaryAbi"] = "arm64-v8a";
+    std::ofstream(apk) << manifest.dump();
+    failAt = "native-extract";
+    BundleDataMgr manager;
+    const auto rc = Install(manager);
+    const bool expectedResult = enabled ? rc == ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR && !manager.IsBundleExist(stock) :
+        rc == ERR_OK && manager.IsBundleExist(stock);
+    return Check(expectedResult && failedNativeAbi == (enabled ? "strict:arm64-v8a" : "arm64-v8a"),
+        enabled ? "D2 ON rejects failed native extraction" : "D2 OFF preserves legacy native extraction handling");
 }
 
 static bool FailedDbWithoutJournal(bool corruptRow)
@@ -1109,7 +1202,13 @@ int main(int argc, char **argv)
     } else if (scenario == "account-removal-frozen" || scenario == "account-removal-admitted" ||
                scenario == "account-creation-frozen" || scenario == "account-creation-admitted") {
         passed = AccountLifecycle(scenario.rfind("account-creation-", 0) == 0, scenario.find("-frozen") != std::string::npos);
-    } else if (scenario == "install-admission-frozen") passed = InstallerAdmissionFrozen();
+    } else if (scenario == "d2-install-snapshot") passed = D2InstallSnapshot(false);
+    else if (scenario == "d2-install-snapshot-on") passed = D2InstallSnapshot(true);
+    else if (scenario == "d2-install-snapshot-staged") passed = D2InstallSnapshot(true, true);
+    else if (scenario == "d2-native-extract-on") passed = D2NativeExtractionFailure(true);
+    else if (scenario == "d2-native-extract-off") passed = D2NativeExtractionFailure(false);
+    else if (scenario.rfind("d2-install:", 0) == 0) passed = D2InstallMatrix(scenario);
+    else if (scenario == "install-admission-frozen") passed = InstallerAdmissionFrozen();
     else if (scenario == "empty-rdb-token") passed = EmptyDbRestart("token-after");
     else if (scenario == "empty-rdb-data") passed = EmptyDbRestart("data-after");
     else if (scenario == "empty-rdb-commit") passed = EmptyDbRestart("commit-before");

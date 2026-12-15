@@ -11,6 +11,12 @@ struct PeerCredentials {
     pid_t pid;
 };
 
+inline bool MatchesFrameSender(const PeerCredentials& sender, const PeerCredentials& peer)
+{
+    return sender.pid > 0 && sender.pid == peer.pid
+            && sender.uid == peer.uid && sender.gid == peer.gid;
+}
+
 // fd must be an established Unix-domain connection. On failure credentials are unchanged.
 bool ReadPeerCredentials(int fd, PeerCredentials& credentials);
 

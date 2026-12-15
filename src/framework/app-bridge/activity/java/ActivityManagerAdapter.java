@@ -559,6 +559,15 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         }
         switch (target.kind) {
             case LOCAL_ANDROID:
+                // Under D2 a local bind may serve a GMS Chimera service (PR-M1-a); refuse what the
+                // D2 route refuses for the same request.
+                if (adapter.core.GmsD2Feature.enabled()) {
+                    int admitted = D2RemoteServiceBindings.localBindRefusal(flags, target.serviceInfo, instance, user);
+                    if (admitted != 1) {
+                        AdapterLog.w(TAG, api + ": in-process bind refused (" + admitted + "): " + target);
+                        return admitted;
+                    }
+                }
                 logBridged(api, "in-process " + target);
                 return LocalServiceManager.getInstance().bindLocalService(
                         service, connection, target.component, target.serviceInfo);
@@ -1539,17 +1548,32 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
                 serialized, sticky,
                 permissions);
 
-        // For ordered broadcast with result receiver: register a temporary subscription
-        // to capture the final result and deliver to resultTo
-        if (serialized && resultTo != null) {
-            // The result receiver gets the final ordered result.
-            // CES does not directly support this; we handle it by having the
-            // last subscriber's finishReceiver call trigger delivery to resultTo.
-            // Store resultTo for later delivery in finishReceiver path.
-            AdapterLog.d(TAG, "broadcastIntent: ordered broadcast with resultTo (stored for final delivery)");
+        // OH CES does not carry an Android ordered-broadcast final resultTo
+        // callback. Restrict synthetic completion strictly to cryptographically
+        // verified GMS/Vending callers (requires D2 visibility enabled) on
+        // published non-M4-03 ordered broadcasts (exact result == 0) so
+        // ordinary apps and D2-dormant boots keep exact main behavior.
+        if (!m403Action && result == 0 && serialized && resultTo != null
+                && adapter.packagemanager.GmsPackageTrust.ownerQueryCaller()) {
+            deliverOrderedResultReceiver(resultTo, intent, resultCode, resultData, map, userId);
         }
 
         return result;
+    }
+
+    private static void deliverOrderedResultReceiver(IIntentReceiver resultTo, Intent intent,
+            int resultCode, String resultData, Bundle map, int userId) {
+        if (resultTo == null || intent == null) {
+            return;
+        }
+        int sendingUser = userId >= 0 ? userId : android.os.UserHandle.getCallingUserId();
+        try {
+            resultTo.performReceive(new Intent(intent), resultCode, resultData, map,
+                    /*ordered=*/false, /*sticky=*/false, sendingUser);
+        } catch (RemoteException | RuntimeException e) {
+            AdapterLog.w(TAG, "broadcastIntent: resultTo.performReceive failed for "
+                    + intent.getAction() + ": " + e);
+        }
     }
 
     private static void dispatchOwnManifestReceiver(
@@ -1680,6 +1704,12 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
     public ContentProviderHolder getContentProviderExternal(String name, int userId,
             IBinder token, String tag) throws RemoteException {
         logBridged("getContentProviderExternal", "authority=" + name);
+        if (adapter.core.GmsM403Flags.content()) {
+            if (token == null) throw new SecurityException("External provider requires a token");
+            boolean authorized = checkPermission("android.permission.ACCESS_CONTENT_PROVIDERS_EXTERNALLY",
+                    android.os.Binder.getCallingPid(), android.os.Binder.getCallingUid()) == 0;
+            return ContentProviderRegistry.getInstance().acquireExternalProvider(name, userId, token, authorized);
+        }
         return ContentProviderRegistry.getInstance().acquireProvider(name,true,userId);
     }
 
@@ -1713,6 +1743,8 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
     @Override
     public void removeContentProviderExternal(String name,
             IBinder token) throws RemoteException {
+        if (adapter.core.GmsM403Runtime.providersWereUsed()
+                && adapter.contentprovider.GmsProviderRuntime.removeExternal(name, token, 0)) return;
         logStub("removeContentProviderExternal", "not needed in adapter");
     }
 
@@ -1720,6 +1752,8 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
     @Override
     public void removeContentProviderExternalAsUser(String name, IBinder token,
             int userId) throws RemoteException {
+        if (adapter.core.GmsM403Runtime.providersWereUsed()
+                && adapter.contentprovider.GmsProviderRuntime.removeExternal(name, token, userId)) return;
         logStub("removeContentProviderExternalAsUser", "not needed in adapter");
     }
 
@@ -1992,11 +2026,17 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
     public int checkPermission(String permission, int pid,
             int uid) throws RemoteException {
         if (permission == null) return -1; // PERMISSION_DENIED
+        if (D2OperationPermission.isFrameworkThreadPoisoned()) return -1;
+        boolean remoteD2Check = D2OperationPermission.inTransaction()
+                && (uid != android.os.Process.myUid() || (pid != -1 && pid != android.os.Process.myPid())
+                    || android.os.Binder.getCallingUid() != android.os.Process.myUid()
+                    || android.os.Binder.getCallingPid() != android.os.Process.myPid());
         // S1 account (R-ADP-054): the account service's own call into this app's
         // authenticator.  AOSP's caller there is system_server, which holds the
         // signature permission ACCOUNT_MANAGER (AbstractAccountAuthenticator.java:
         // 149-270); one-shot, exact name, this thread only -- see AccountServiceCall.
-        if (uid == android.os.Process.myUid() && adapter.core.AccountServiceCall.consume(permission)) {
+        if (!remoteD2Check && uid == android.os.Process.myUid()
+                && adapter.core.AccountServiceCall.consume(permission)) {
             if (!sAccountServiceCallNoted) {
                 sAccountServiceCallNoted = true;
                 logPartial("checkPermission", permission + " -> GRANTED for the in-process account service's "
@@ -2004,13 +2044,19 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
             }
             return 0;
         }
+        if (remoteD2Check) {
+            return D2OperationPermission.checkInTransaction(uid, pid, permission)
+                    == D2OperationPermission.Decision.GRANTED ? 0 : -1;
+        }
         // M403 synchronous provider operations must never reach legacy grant-on-error.
         if (adapter.core.GmsM403Flags.content()) {
+            if (uid == android.os.Process.myUid() && uid == android.os.Binder.getCallingUid()
+                    && android.os.Process.myPid() == android.os.Binder.getCallingPid()
+                    && (pid == android.os.Process.myPid() || pid == -1)) {
+                return m403LocalPermission(permission,uid);
+            }
             if (permission == null || android.app.AppOpsManager.permissionToOpCode(permission)
                     != android.app.AppOpsManager.OP_NONE) return -1;
-            if(uid==android.os.Process.myUid()&&pid==android.os.Process.myPid()
-                    &&uid==android.os.Binder.getCallingUid()&&pid==android.os.Binder.getCallingPid())
-                return m403LocalPermission(permission,uid);
             return D2OperationPermission.check(uid,pid,permission,android.app.ActivityThread.currentPackageName())
                     == D2OperationPermission.Decision.GRANTED ? 0 : -1;
         }
@@ -2076,8 +2122,13 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
             if(own.uid!=uid)return -1;
             String[] mapped=adapter.packagemanager.PermissionMapper.mapToOHAll(permission);
             if(mapped==null||mapped.length==0)return -1;
-            for(String value:mapped)if(adapter.packagemanager.PermissionMapper.isPseudo(value)
-                    ||adapter.appops.AppOpsManagerAdapter.verifyOhPermission(uid,own.packageName,value)!=0)return -1;
+            for(String value:mapped) {
+                if (adapter.packagemanager.PermissionMapper.isPseudo(value)) {
+                    if (!adapter.packagemanager.PackageManagerAdapter.grantsNormalPermission(permission, uid)) return -1;
+                } else if (adapter.appops.AppOpsManagerAdapter.verifyOhPermission(uid,own.packageName,value)!=0) {
+                    return -1;
+                }
+            }
             return 0;
         }catch(Exception|LinkageError unknown){return -1;}
     }

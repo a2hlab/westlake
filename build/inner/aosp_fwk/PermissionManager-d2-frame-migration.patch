@@ -1,0 +1,114 @@
+--- a/frameworks/base/core/java/android/permission/PermissionManager.java
++++ b/frameworks/base/core/java/android/permission/PermissionManager.java
+@@ -1887,0 +1888,2 @@
++    private static final ThreadLocal<Boolean> sD2ThreadScope = new ThreadLocal<>();
++
+@@ -1894,2 +1896,95 @@
+-        if (check == null) sD2ThreadPermissionCheck.remove();
+-        else sD2ThreadPermissionCheck.set(check);
++        if (!D2ScopedBinder.enabled()) {
++            if (check == null) sD2ThreadPermissionCheck.remove();
++            else sD2ThreadPermissionCheck.set(check);
++            return;
++        }
++        final Class<?> caller = StackWalker.getInstance(
++                StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass();
++        try {
++            if (caller != Class.forName("adapter.activity.D2OperationPermission", false,
++                    PermissionManager.class.getClassLoader())) {
++                throw new SecurityException("D2 permission hook requires the framework dispatcher");
++            }
++        } catch (ClassNotFoundException unavailable) {
++            throw new SecurityException("D2 framework dispatcher unavailable", unavailable);
++        }
++        if (check == null) sD2ThreadScope.remove();
++        else sD2ThreadScope.set(Boolean.TRUE);
++    }
++
++    private static final class D2ScopedBinder {
++        private static final String FEATURE_CLASS = "adapter.core.GmsD2Feature";
++        private static final String READER_CLASS = "adapter.activity.D2OperationPermission";
++        static final java.lang.reflect.Method IS_ENABLED = find(FEATURE_CLASS, "enabled", boolean.class);
++        static final java.lang.reflect.Method IS_POISONED = find(
++                READER_CLASS, "isFrameworkThreadPoisoned", boolean.class);
++        static final java.lang.reflect.Method IS_HANDLING = find(
++                READER_CLASS, "isFrameworkHandlingTransaction", boolean.class);
++        static final java.lang.reflect.Method CHECK_PERMISSION = find(
++                READER_CLASS, "checkFrameworkPermission", int.class, String.class);
++        static final boolean ADAPTER_PRESENT = present(FEATURE_CLASS) || present(READER_CLASS);
++
++        private static boolean present(String className) {
++            try {
++                Class.forName(className, false, PermissionManager.class.getClassLoader());
++                return true;
++            } catch (ClassNotFoundException absent) {
++                return false;
++            } catch (LinkageError | SecurityException unavailable) {
++                return true;
++            }
++        }
++
++        private static java.lang.reflect.Method find(String className, String name,
++                Class<?> returnType, Class<?>... parameterTypes) {
++            try {
++                final var method = Class.forName(className, false, PermissionManager.class.getClassLoader())
++                        .getMethod(name, parameterTypes);
++                return java.lang.reflect.Modifier.isStatic(method.getModifiers())
++                        && method.getReturnType() == returnType ? method : null;
++            } catch (ReflectiveOperationException | LinkageError | SecurityException unavailable) {
++                return null;
++            }
++        }
++
++        static boolean enabled() {
++            if (IS_ENABLED == null) return ADAPTER_PRESENT;
++            try {
++                return Boolean.TRUE.equals(IS_ENABLED.invoke(null));
++            } catch (ReflectiveOperationException | LinkageError unavailable) {
++                return true;
++            }
++        }
++
++        static boolean poisoned() {
++            if (IS_POISONED == null) return true;
++            try {
++                return Boolean.TRUE.equals(IS_POISONED.invoke(null));
++            } catch (ReflectiveOperationException | LinkageError unavailable) {
++                return true;
++            }
++        }
++    }
++
++    /** @hide */
++    public static boolean tracksD2LocalCalls() {
++        return sD2ThreadScope.get() != null;
++    }
++
++    /** @hide */
++    public static boolean isD2ScopedTransaction() {
++        if (sD2ThreadScope.get() == null || D2ScopedBinder.IS_HANDLING == null) return false;
++        try {
++            return Boolean.TRUE.equals(D2ScopedBinder.IS_HANDLING.invoke(null));
++        } catch (ReflectiveOperationException | LinkageError unavailable) {
++            return false;
++        }
++    }
++
++    private static int checkD2ScopedPermission(String permission) {
++        if (D2ScopedBinder.CHECK_PERMISSION == null) return PackageManager.PERMISSION_DENIED;
++        try {
++            return (int) D2ScopedBinder.CHECK_PERMISSION.invoke(null, permission);
++        } catch (ReflectiveOperationException | LinkageError unavailable) {
++            return PackageManager.PERMISSION_DENIED;
++        }
+@@ -1900,2 +1995,4 @@
+-        final var d2 = sD2ThreadPermissionCheck.get();
+-        if (d2 != null) {
++        final boolean scoped = D2ScopedBinder.enabled();
++        if (scoped && D2ScopedBinder.poisoned()) return PackageManager.PERMISSION_DENIED;
++        final var legacy = scoped ? null : sD2ThreadPermissionCheck.get();
++        if ((scoped && sD2ThreadScope.get() != null) || legacy != null) {
+@@ -1907 +2004,2 @@
+-                        ? d2.applyAsInt(permission) : PackageManager.PERMISSION_DENIED;
++                        ? (scoped ? checkD2ScopedPermission(permission) : legacy.applyAsInt(permission))
++                        : PackageManager.PERMISSION_DENIED;

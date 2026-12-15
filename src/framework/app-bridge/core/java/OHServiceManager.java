@@ -203,7 +203,7 @@ public final class OHServiceManager extends IServiceManager.Stub {
             case "jobscheduler":
                 return getAdapterBinder("adapter.jobscheduler.JobSchedulerAdapter");
             case "auth":
-                return getAdapterBinder("adapter.biometrics.AuthServiceAdapter");
+                return getAdapterBinder("adapter.gms.NoHardwareAuthServiceAdapter");
             case "biometric":
                 return getAdapterBinder("adapter.biometrics.BiometricServiceAdapter");
             case "media_metrics":
@@ -435,9 +435,11 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // binder so getSystemService(SafetyCenterManager.class) is non-null and honestly
             // reports isSafetyCenterEnabled() == false instead of causing null-manager NPEs.
             case "safety_center":
-                return getAdapterBinder("adapter.safetycenter.SafetyCenterManagerAdapter");
+                return getAdapterBinder("adapter.gms.SafetyCenterManagerAdapter");
             case "grammatical_inflection":
-                return getAdapterBinder("adapter.user.GrammaticalInflectionManagerAdapter");
+                return getAdapterBinder("adapter.gms.GrammaticalInflectionManagerAdapter");
+            case "tethering":
+                return getAdapterBinder("adapter.gms.TetheringConnectorAdapter");
             // R-ADP-091: URI grant reads for an ordinary app without an Android grant store.
             case "uri_grants":
                 return getAdapterBinder("adapter.urigrants.UriGrantsManagerAdapter");

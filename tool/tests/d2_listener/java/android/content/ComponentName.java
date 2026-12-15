@@ -1,0 +1,1 @@
+package android.content;public class ComponentName {private final String name;public ComponentName(String n){name=n;}public static ComponentName unflattenFromString(String n){return new ComponentName(n);}public String flattenToShortString(){return name;}}

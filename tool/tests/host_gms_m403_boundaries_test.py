@@ -26,7 +26,7 @@ MUTANTS=[
  ('R4_prepared_foreign_java',PMA,'actualPackage != null && !actualPackage.equals(packageName)','false','metadata'),
  ('R1_dynamic_actual_uid',DYNAMIC,'actualUid!=peer.uid||android.os.UserHandle.getUserId(actualUid)!=session.user','false','dynamic'),
  ('BND12_failed_sync_retry',LOCAL,'if(job.submission.physicalExitVerified)jobs.remove(e.getKey(),job);','if(job.submission.physicalExitVerified&&job.submission.finishReturned)jobs.remove(e.getKey(),job);','sync'),
- ('BND13_visibility_bind',PMA,'if(!adapter.core.GmsM403Flags.content())return getProvidersForBind(packageName);','if(!adapter.core.GmsM403Flags.anyEnabled())return getProvidersForBind(packageName);','bind'),
+ ('BND13_visibility_bind',PMA,'if (!route.content()) return getProvidersForBind(packageName, route);','if (!route.m403()) return getProvidersForBind(packageName, route);','bind'),
  ('BND8_prebind_cleanup',LOCAL,'boolean owns=false, cleanupVerified=true;','boolean owns=false, cleanupVerified=false;','sync'),
  ('BND9_ignore_settings',LOCAL,'(!ignoreSettings&&(!master()||!automatic(account,authority)))','(!master()||!automatic(account,authority))','sync'),
  ('BND10_global_lock',PROVIDER,'if(stable+unstable>0)try{c.lease.handle();}catch(IOException error){throw new IllegalStateException("Provider connection died",error);}','synchronized(connections){if(stable+unstable>0)try{c.lease.handle();}catch(IOException error){throw new IllegalStateException("Provider connection died",error);}}','provider'),
@@ -103,13 +103,15 @@ def visibility(texts):
   methods.append(f[0])
  return COMMON+'''
  static final class Identity {String packageName;int uid=101;long installTime=1;Identity(String n){packageName=n;}void requireSame(Identity i){}}
- static final class GmsM403Runtime {static Identity principal(){return new Identity("ordinary");}}
- static final class AndroidPackage {Set<String> queries=new HashSet<>();Set<String> getQueriesPackages(){return queries;}Set<String> getRequestedPermissions(){return Collections.emptySet();}Set<String> getProtectedBroadcasts(){return Collections.emptySet();}Set<String> getUsesLibraries(){return Collections.emptySet();}Set<String> getUsesOptionalLibraries(){return Collections.emptySet();}Set<String> getLibraryNames(){return Collections.emptySet();}int getTargetSdkVersion(){return 37;}}
+ static final class GmsM403Runtime {static Identity principal(){return new Identity("ordinary");}static Identity principal(boolean m403){return principal();}}
+ static final class AndroidPackage {Set<String> queries=new HashSet<>();Set<String> getQueriesPackages(){return queries;}Set<String> getRequestedPermissions(){return Collections.emptySet();}Set<String> getProtectedBroadcasts(){return Collections.emptySet();}Set<String> getUsesLibraries(){return Collections.emptySet();}Set<String> getUsesOptionalLibraries(){return Collections.emptySet();}Set<String> getLibraryNames(){return Collections.emptySet();}int getTargetSdkVersion(){return 37;}boolean isForceQueryable(){return false;}}
  static final class GmsBmsCatalogue {static final class Entry {Identity identity;Entry(String n){identity=new Identity(n);}}}
- static final class GmsPackageTrust {static Identity currentIdentity(String s){throw new AssertionError("Dedicated peer test required");}}
+ static final class GmsPackageTrust {static Identity currentIdentity(String s){throw new AssertionError("Dedicated peer test required");}static Identity currentIdentity(String s,boolean m403){return currentIdentity(s);}}
  static final class GmsModernMetadata {static boolean componentsMatch(AndroidPackage a,AndroidPackage b,Set<String> c){return false;}}
  static final class GmsPackageVisibility {static final String QUERY_ALL="QUERY_ALL";final List<PackageFacts> facts;GmsPackageVisibility(List<PackageFacts> f){facts=f;}static final class Caller {Caller(int a,int b,String c,long d){}}static final class PackageFacts {final boolean force;PackageFacts(int uid,int user,String pkg,long gen,boolean force,boolean modern,Set<String> a,Set<String> b,Set<String> c,Set<String> d,Set<String> e,Set<String> f){this.force=force;}}boolean canQuery(Caller c,int user,String name){return facts.stream().anyMatch(f->f.force);}}
- static final class View {boolean remote;Identity self=new Identity("ordinary");int user=0;boolean complete;Map<String,GmsBmsCatalogue.Entry> entries=new LinkedHashMap<>();GmsPackageVisibility policy;AndroidPackage own=new AndroidPackage();AndroidPackage parsed(String n){return own;}GmsBmsCatalogue.Entry known(String n){return new GmsBmsCatalogue.Entry(n);}void requireEntryCurrent(GmsBmsCatalogue.Entry e){}
+ static boolean core(String n){return "com.google.android.gms".equals(n)||"com.google.android.gsf".equals(n)||"com.android.vending".equals(n);}
+ static boolean isSignedCorePin(String n,GmsBmsCatalogue.Entry e){return false;}
+ static final class View {boolean remote;boolean m403Enabled=true;boolean d2Enabled=false;Identity self=new Identity("ordinary");int user=0;int targetUser=0;boolean complete;Map<String,GmsBmsCatalogue.Entry> entries=new LinkedHashMap<>();GmsPackageVisibility policy;AndroidPackage own=new AndroidPackage();AndroidPackage parsed(String n){return own;}GmsBmsCatalogue.Entry known(String n){return new GmsBmsCatalogue.Entry(n);}GmsBmsCatalogue.Entry knownTarget(String n){return known(n);}void requireEntryCurrent(GmsBmsCatalogue.Entry e){}
 '''+ '\n'.join(methods)+'''
  }
  static void test(){View v=new View();check(!v.visible("com.google.android.gms")&&!v.visible("com.google.android.gsf"),"package names confer no implicit visibility");v.own.queries.add("com.google.android.gms");check(v.visible("com.google.android.gms"),"declared package query still allowed");v.complete=true;v.entries.put("com.google.android.gms",new GmsBmsCatalogue.Entry("com.google.android.gms"));v.buildPolicy();check(v.policy.facts.stream().noneMatch(f->f.force),"missing authoritative policy never force-queries names");}
@@ -117,25 +119,34 @@ def visibility(texts):
 
 def provider(texts):
  t=texts[PROVIDER];conn=member(t,r'private static final class Connection')
+ external=member(t,r'record ExternalLease') if 'record ExternalLease(' in t else ''
  methods='\n'.join(member(t,sig) for sig in [r'public static boolean ref\(',r'public static boolean remove\('])
+ if '    private static final class RefState' in t:methods=member(t,r'private static final class RefState')+'\n'+methods
  if '    public static boolean died(' in t:methods+='\n'+member(t,r'public static boolean died\(')
+ if '    private static boolean isCloseUncertain(' in t:methods+='\n'+member(t,r'private static boolean isCloseUncertain\(')
+ if '    private static boolean isHandleCloseUncertain(' in t:methods+='\n'+member(t,r'private static boolean isHandleCloseUncertain\(')
+ if '    private static void closeClaimedRetiring(' in t:methods+='\n'+member(t,r'private static void closeClaimedRetiring\(')
+ if '    private static void markRefClosingLocked(' in t:methods+='\n'+member(t,r'private static void markRefClosingLocked\(')
+ if '    private static void closeRefLeaseAndMark(' in t:methods+='\n'+member(t,r'private static void closeRefLeaseAndMark\(')
+ if '    private static void closeIfSoleHolderOff(' in t:methods+='\n'+member(t,r'private static void closeIfSoleHolderOff\(')
  died=member(texts[AMS],r'public void unstableProviderDied\(').replace('public void','static void').replace(' throws RemoteException','').replace('adapter.core.GmsM403Runtime.providersWereUsed()','true').replace('adapter.contentprovider.GmsProviderRuntime.died(connection)','died(connection)')
  return COMMON+'''
  static final class IBinder {}static boolean enabled=true;static final class D2ProviderClient<B>{final class Lease {int closes,handles;boolean fail;Runnable onHandle;void handle()throws IOException{if(onHandle!=null)onHandle.run();handles++;if(!enabled)throw new SecurityException("OFF");}void close(){closes++;if(fail)throw new IllegalStateException("close unknown");}}}
- static final Map<IBinder,Connection> connections=new IdentityHashMap<>();static void logStub(String a,String b){}
-'''+conn+'\n'+methods+'\n'+died+'''
+ static final int CLOSE_FLAG_CLEAN=1,CLOSE_FLAG_FAILED=2;static final ThreadLocal<Boolean> REUSING_HANDLE=new ThreadLocal<>();static final ThreadLocal<RefState> REF_STATE=new ThreadLocal<>();static boolean isContentEnabled(){return enabled;}
+ static final Map<IBinder,Connection> connections=new IdentityHashMap<>();static final Map<String,Connection> byAuthority=new HashMap<>();static void logStub(String a,String b){}
+'''+external+'\n'+conn+'\n'+methods+'\n'+died+'''
  static void test()throws Exception{
-  D2ProviderClient<IBinder> client=new D2ProviderClient<>();D2ProviderClient<IBinder>.Lease lease=client.new Lease();IBinder key=new IBinder();connections.put(key,new Connection(lease,true));enabled=false;
-  try{ref(key,-1,1);}catch(SecurityException e){throw new AssertionError("ON to OFF stable-release conversion must not recheck acquisition",e);}check(lease.handles==0,"release has zero new handle access");remove(key,false);check(connections.isEmpty()&&lease.closes==1,"final release closes and retires");
+  D2ProviderClient<IBinder> client=new D2ProviderClient<>();D2ProviderClient<IBinder>.Lease lease=client.new Lease();IBinder key=new IBinder();connections.put(key,new Connection("auth",key,"id",lease,true));enabled=false;
+'''+(' check(connections.get(key).externals==null,"ordinary connection carries no external lease");\n' if external else '')+'''  try{ref(key,-1,1);}catch(SecurityException e){throw new AssertionError("ON to OFF stable-release conversion must not recheck acquisition",e);}check(lease.handles==0,"release has zero new handle access");remove(key,false);check(connections.isEmpty()&&lease.closes==1,"final release closes and retires");
   enabled=true;
   java.util.concurrent.CountDownLatch entered=new java.util.concurrent.CountDownLatch(1),release=new java.util.concurrent.CountDownLatch(1);
-  D2ProviderClient<IBinder>.Lease stalled=client.new Lease();IBinder stalledKey=new IBinder();connections.put(stalledKey,new Connection(stalled,false));
+  D2ProviderClient<IBinder>.Lease stalled=client.new Lease();IBinder stalledKey=new IBinder();connections.put(stalledKey,new Connection("stalled",stalledKey,"id",stalled,false));
   stalled.onHandle=()->{entered.countDown();try{release.await();}catch(InterruptedException e){throw new IllegalStateException(e);}};
   Thread worker=new Thread(()->ref(stalledKey,1,0));worker.setDaemon(true);worker.start();check(entered.await(2,java.util.concurrent.TimeUnit.SECONDS),"ref reached actual transport boundary");
-  D2ProviderClient<IBinder>.Lease other=client.new Lease();IBinder otherKey=new IBinder();connections.put(otherKey,new Connection(other,false));
+  D2ProviderClient<IBinder>.Lease other=client.new Lease();IBinder otherKey=new IBinder();connections.put(otherKey,new Connection("other",otherKey,"id",other,false));
   Thread cleanup=new Thread(()->remove(otherKey,false));cleanup.setDaemon(true);cleanup.start();cleanup.join(300);boolean independent=!cleanup.isAlive();release.countDown();worker.join(2000);cleanup.join(2000);check(independent,"one blocked lease cannot hold global cleanup lock");connections.clear();
-  for(int i=0;i<130;i++){lease=client.new Lease();key=new IBinder();connections.put(key,new Connection(lease,false));unstableProviderDied(key);check(!connections.containsKey(key)&&lease.closes==1,"actual unstableProviderDied retires each connection");}
-  lease=client.new Lease();key=new IBinder();connections.put(key,new Connection(lease,false));lease.fail=true;try{unstableProviderDied(key);throw new AssertionError("cleanup failure hidden");}catch(IllegalStateException expected){}check(connections.containsKey(key),"uncertain cleanup retains ownership");lease.fail=false;unstableProviderDied(key);check(!connections.containsKey(key),"verified cleanup retry retires");
+  for(int i=0;i<130;i++){lease=client.new Lease();key=new IBinder();connections.put(key,new Connection("loop"+i,key,"id",lease,false));unstableProviderDied(key);check(!connections.containsKey(key)&&lease.closes==1,"actual unstableProviderDied retires each connection");}
+  lease=client.new Lease();key=new IBinder();connections.put(key,new Connection("retry",key,"id",lease,false));lease.fail=true;try{unstableProviderDied(key);throw new AssertionError("cleanup failure hidden");}catch(IllegalStateException expected){}check(connections.containsKey(key),"uncertain cleanup retains ownership");lease.fail=false;unstableProviderDied(key);check(!connections.containsKey(key),"verified cleanup retry retires");
  }
 '''+END
 def sync(texts):
@@ -166,7 +177,11 @@ def sync(texts):
 def bind(texts):
  body=member(texts[PMA],r'public static java.util.List<android.content.pm.ProviderInfo> getProvidersForBind\(String packageName,String processName')
  return COMMON+'''
- static int legacy,process;static final class AndroidPackageResolver {static List<android.content.pm.ProviderInfo> getProvidersForProcess(String p,String n,int f){process++;return Collections.singletonList(new android.content.pm.ProviderInfo());}}static List<android.content.pm.ProviderInfo> getProvidersForBind(String p){legacy++;return Collections.singletonList(new android.content.pm.ProviderInfo());}
+ static int legacy,process;
+ record PackageReadRoute(boolean admitted,boolean visibility,boolean content,boolean m403,boolean d2) {}
+ static PackageReadRoute packageReadRoute(){return new PackageReadRoute(false,false,adapter.core.GmsM403Flags.content(),adapter.core.GmsM403Flags.anyEnabled(),false);}
+ static final class AndroidPackageResolver {static List<android.content.pm.ProviderInfo> getProvidersForProcess(String p,String n,int f,PackageReadRoute r){process++;return Collections.singletonList(new android.content.pm.ProviderInfo());}}
+ static List<android.content.pm.ProviderInfo> getProvidersForBind(String p,PackageReadRoute r){legacy++;return Collections.singletonList(new android.content.pm.ProviderInfo());}
  '''+body+'''
  static void test(){adapter.core.GmsM403Flags.on=false;check(getProvidersForBind("own","own:push").size()==1&&legacy==1&&process==0,"visibility-only preserves existing complete bind provider list");adapter.core.GmsM403Flags.on=true;getProvidersForBind("own","own:push");check(process==1,"content opt-in applies exact process filter");}
 '''+END

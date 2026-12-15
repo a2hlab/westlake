@@ -1,4 +1,7 @@
 #!/usr/bin/env python3
+# host-suite: covers tool/tests/host_gms_shared_uid_test.py tool/tests/host_apk_set_test.py
+# host-suite: covers tool/tests/data/gms_uid/** src/framework/app-bridge/package-manager/**
+# host-suite: covers src/ohos_patches/foundation/bundlemanager/**
 """Replay OH patches and execute the APK install, uninstall and restart paths.
 
 The C++ fixture substitutes IPC endpoints and the native-only HAP branch. The
@@ -37,6 +40,7 @@ CPP = r"""
 #include <climits>
 #include <cerrno>
 #include <csignal>
+#include <cstring>
 #include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
@@ -66,6 +70,34 @@ static std::chrono::system_clock::time_point InstallClockNow()
     return std::chrono::system_clock::time_point(std::chrono::milliseconds(tick++));
 }
 extern bool sharedUidEnabled;
+static bool d2ParameterPresent = true;
+static bool d2ParameterDenied = false;
+static bool d2ParameterMalformed = false;
+static bool flipD2AfterRead = false;
+static unsigned d2Reads = 0;
+static std::optional<bool> legacySharedUidEnabled;
+constexpr int PARAM_CODE_SUCCESS = 0, PARAM_CODE_NOT_FOUND = 106, PARAM_CODE_PERMISSION_DENIED = 116;
+constexpr int PARAM_VALUE_LEN_MAX = 96;
+int SystemReadParam(const char *name, char *value, uint32_t *size)
+{
+    if (std::string(name) != "persist.oh.adapter.gms_d2" || !d2ParameterPresent) {
+        return PARAM_CODE_NOT_FOUND;
+    }
+    if (d2ParameterDenied) {
+        return PARAM_CODE_PERMISSION_DENIED;
+    }
+    ++d2Reads;
+    const char *setting = d2ParameterMalformed ? "garbage" : (sharedUidEnabled ? "true" : "false");
+    if (flipD2AfterRead) {
+        sharedUidEnabled = !sharedUidEnabled;
+        flipD2AfterRead = false;
+    }
+    const size_t length = std::strlen(setting);
+    assert(*size > length);
+    std::memcpy(value, setting, length + 1);
+    *size = length;
+    return PARAM_CODE_SUCCESS;
+}
 struct ExtractParam;
 struct CreateDirParam;
 constexpr int ERR_APPEXECFWK_INSTALL_FAILED_INCONSISTENT_SIGNATURE = 1;
@@ -102,7 +134,14 @@ namespace BundleUtil {
 }
 namespace OHOS::system {
     bool GetBoolParameter(const char *name, bool fallback) {
-        return std::string(name) == "persist.nanhaiplus.bms.gms_shared_uid" ? fallback || sharedUidEnabled : fallback;
+        if (std::string(name) == "persist.oh.adapter.gms_d2") {
+            ++d2Reads;
+            return d2ParameterPresent ? sharedUidEnabled : fallback;
+        }
+        if (std::string(name) == "persist.nanhaiplus.bms.gms_shared_uid") {
+            return legacySharedUidEnabled.value_or(fallback || sharedUidEnabled);
+        }
+        return fallback;
     }
 }
 namespace BundleCloneCommonHelper {
@@ -647,6 +686,7 @@ class BundleDataMgr {
 public:
     static bool IsGmsPackage(const std::string &);
     static bool GmsSharedUidEnabled();
+    static bool GmsSharedUidEnabled(bool *readable);
     InstallIdentityStatus ReadInstallIdentity(const std::string &name, InnerBundleInfo &info);
     bool IsGmsUidMember(const std::string &) const;
     bool HasGmsUidMembers() const;
@@ -791,6 +831,12 @@ int main()
     assert(!AdapterGmsSetAllowed(gms, {a,c}, {{gms, Json::array({Json::array({a, 42})})}}));
     assert(!AdapterGmsSetAllowed(untrusted, {a}, {{untrusted, Json::array({Json::array({a})})}}));
     assert(!BundleDataMgr::GmsSharedUidEnabled());
+    d2ParameterPresent = false;
+    legacySharedUidEnabled = true;
+    assert(!BundleDataMgr::GmsSharedUidEnabled());
+    d2ParameterPresent = true;
+    assert(!BundleDataMgr::GmsSharedUidEnabled());
+    legacySharedUidEnabled.reset();
     assert(AdapterUniformApkRequest({"base.apk", "split.apk"}, false, false));
     assert(!AdapterUniformApkRequest({"base.apk", "unused.hap"}, false, false));
     assert(!AdapterUniformApkRequest({"base.apk"}, true, false));
@@ -1014,8 +1060,7 @@ def production(root, oh_root, temp, recount_installer=False, ordinary_uninstall=
         # Keep #381 exercising the original entry with the real install-only
         # guard; the projected PAGE helpers share this fixture's fake loader.
         adapter_helpers = """
-constexpr int PARAM_CODE_NOT_FOUND = 1, RTLD_LOCAL = 0;
-int SystemReadParam(const char *, char *, uint32_t *) { return PARAM_CODE_NOT_FOUND; }
+constexpr int RTLD_LOCAL = 0;
 int testDlclose(void *) { return 0; }
 #define dlopen testDlopen
 #define dlsym testDlsym
@@ -1257,8 +1302,8 @@ std::shared_ptr<NativeRdb::RdbStore> RdbDataManager::GetRdbStoreForWrite(ErrCode
 
 
 MUTANTS = {
-    "switch-default-on": ('"persist.nanhaiplus.bms.gms_shared_uid", false',
-                          '"persist.nanhaiplus.bms.gms_shared_uid", true'),
+    "switch-default-on": ('*readable = rc == PARAM_CODE_NOT_FOUND;\n        }\n        return false;',
+                          '*readable = rc == PARAM_CODE_NOT_FOUND;\n        }\n        return rc == PARAM_CODE_NOT_FOUND;'),
     "vending-admitted": (
         'bool BundleDataMgr::IsGmsPackage(const std::string &name)\n{\n'
         '    return name == "com.google.android.gsf" || name == "com.google.android.gms";',
@@ -1316,6 +1361,45 @@ CASES_FOLLOWUP = ("rename-pin", "sealed-splits", "ordinary-large-set", "failed-r
                   "signature-vending-wrong-cached-leaf")
 
 LIFECYCLE_MUTANTS = {
+    "d2-native-extraction-uses-plain-abi": (
+        "epLibs.cpuAbi = AdapterLibsAbiArg(primaryAbi, adapterStrictLibs);",
+        "epLibs.cpuAbi = primaryAbi;",
+        "d2-native-extract-on",
+    ),
+    "d2-staged-recheck-rereads-property": (
+        "if (!AdapterParseMembers(deploymentPaths, installParam.userId, fn, adapterMembers) ||\n"
+        "                    !AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, gmsSwitch)) {",
+        "if (!AdapterParseMembers(deploymentPaths, installParam.userId, fn, adapterMembers) ||\n"
+        "                    !AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, "
+        'OHOS::system::GetBoolParameter("persist.oh.adapter.gms_d2", false))) {',
+        "d2-install-snapshot-staged",
+    ),
+    "d2-native-extraction-ignores-snapshot": (
+        "const bool adapterStrictLibs = AdapterStrictLibs(adapterFactsFn, gmsSwitch);",
+        "const bool adapterStrictLibs = false;",
+        "d2-native-extract-on",
+    ),
+    "d2-denial-uses-off-path": ("if (!d2Readable) {", "if (false && !d2Readable) {", "d2-install:denied:mismatch"),
+    "d2-malformed-uses-off-path": (
+        '*readable = enabled || setting == "false" || setting == "0" || setting == "n" ||\n'
+        '            setting == "no" || setting == "off";',
+        "*readable = true;",
+        "d2-install:malformed:mismatch",
+    ),
+    "d2-split-check-rereads-property": (
+        "if (!AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, gmsSwitch)) {",
+        "if (!AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, "
+        'OHOS::system::GetBoolParameter("persist.oh.adapter.gms_d2", false))) {',
+        "d2-install-snapshot",
+    ),
+    "d2-signed-recheck-rereads-property": (
+        "if (!AdapterParseMembers(bundlePaths, installParam.userId, fn, adapterMembers) ||\n"
+        "                    !AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, gmsSwitch)) {",
+        "if (!AdapterParseMembers(bundlePaths, installParam.userId, fn, adapterMembers) ||\n"
+        "                    !AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, "
+        'OHOS::system::GetBoolParameter("persist.oh.adapter.gms_d2", false))) {',
+        "d2-install-snapshot-on",
+    ),
     "vending-skips-pinned-signer": (
         "if (verifyVending && std::strcmp(verifiedFingerprint.data(), ADAPTER_VENDING_SIGNER) != 0)",
         "if (false && verifyVending && std::strcmp(verifiedFingerprint.data(), ADAPTER_VENDING_SIGNER) != 0)",
@@ -1610,6 +1694,16 @@ def main():
                     check_case(case, 0)
             return 0
         print("R3 follow-up candidate")
+        for state in ("true", "false", "absent"):
+            for pin in ("match", "mismatch"):
+                check_case(f"d2-install:{state}:{pin}", 0)
+        check_case("d2-install:denied:mismatch", 0)
+        check_case("d2-install:malformed:mismatch", 0)
+        check_case("d2-install-snapshot", 0)
+        check_case("d2-install-snapshot-on", 0)
+        check_case("d2-install-snapshot-staged", 0)
+        check_case("d2-native-extract-on", 0)
+        check_case("d2-native-extract-off", 0)
         check_case("install-admission-frozen", 0)
         if code.startswith("#define GMS_UID_GUARDED_ACCOUNT_REMOVE\n"):
             check_case("account-removal-frozen", 0)

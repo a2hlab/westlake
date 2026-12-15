@@ -5,6 +5,7 @@
 #include <iostream>
 #include <map>
 #include <set>
+#include <type_traits>
 #include <vector>
 #include <nlohmann/json.hpp>
 
@@ -23,6 +24,19 @@ bool GetBoolParameter(const std::string &, bool fallback)
 #define LOG_I LOGI
 #define LOG_W LOGW
 #include "checkset.inc"
+
+template <typename Check>
+static bool CheckWithPolicy(Check check, const std::vector<AdapterApkMember> &members,
+    std::vector<const AdapterApkMember *> &splits, std::string &abi, AdapterFactsFn facts, bool enabled)
+{
+    if constexpr (std::is_invocable_v<Check, decltype(members), decltype(splits), decltype(abi), AdapterFactsFn, bool>) {
+        return check(members, splits, abi, facts, enabled);
+    } else {
+        // Historical source trees sample their independent property through the test stub.
+        isolatedSwitch = enabled;
+        return check(members, splits, abi, facts);
+    }
+}
 
 int main(int argc, char **argv)
 {
@@ -54,12 +68,12 @@ int main(int argc, char **argv)
         std::string abi;
         json decisions;
         for (bool on : {false, true}) {
-            isolatedSwitch = on;
             splits.clear();
-            decisions[on ? "on" : "off"] = AdapterCheckApkSet(members, splits, abi, oh_adapter_apk_isolated_facts);
+            decisions[on ? "on" : "off"] = CheckWithPolicy(
+                AdapterCheckApkSet, members, splits, abi, oh_adapter_apk_isolated_facts, on);
         }
         splits.clear();
-        decisions["on_mismatched_installer"] = AdapterCheckApkSet(members, splits, abi, nullptr);
+        decisions["on_mismatched_installer"] = CheckWithPolicy(AdapterCheckApkSet, members, splits, abi, nullptr, true);
         const json gate{{"gate_package", package}, {"decisions", decisions}};
         std::cout << gate.dump() << '\n';
     }

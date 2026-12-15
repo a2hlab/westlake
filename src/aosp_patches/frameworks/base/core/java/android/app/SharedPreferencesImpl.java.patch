@@ -87,7 +87,7 @@
 +    }
 +
 +    private static boolean unchangedD2Backup(StructStat a, StructStat b) {
-+        return sameD2RecoveryFile(a, b) && a.st_size == b.st_size
++        return sameD2RecoveryFile(a, b) && a.st_nlink == 1 && b.st_nlink == 1 && a.st_size == b.st_size
 +                && a.st_mtim.equals(b.st_mtim) && a.st_ctim.equals(b.st_ctim);
 +    }
 +

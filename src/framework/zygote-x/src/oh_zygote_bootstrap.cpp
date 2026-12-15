@@ -24,6 +24,9 @@
 #include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
+#ifdef __linux__
+#include <sys/syscall.h>
+#endif
 #include <sys/system_properties.h>
 #include <time.h>
 #include <unistd.h>
@@ -456,6 +459,145 @@ bool readTrimmed(const std::string& path, std::string& out) {
     return true;
 }
 
+// Exact raw regular-file reader for strict boolean handoff without opening any directory:
+// - On Linux 5.6+ (OH7 / D600 / OnePlus 6), uses SYS_openat2(RESOLVE_NO_SYMLINKS) with
+//   O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, which requires ONLY dir:search on every
+//   parent directory and file:{open,read} on the leaf (matching shipped policy.31 where
+//   appspawn lacks rootfs/data_service_file dir open/read/getattr and data_service_el1_file
+//   file getattr). Non-regular FIFOs/sockets are rejected via lseek(fd, 0, SEEK_CUR) (ESPIPE,
+//   no getattr hook) and directories via read() (EISDIR).
+// - On non-Linux hosts or ENOSYS fallback, walks every parent component with lstat() (rejecting
+//   S_ISLNK / !S_ISDIR without opening directories), lstat()s the leaf, opens with
+//   O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, and checks fstat() S_ISREG + st_dev/st_ino
+//   match against the leaf lstat().
+// Never trims whitespace (exact token match with OH GetBoolParameter and AOSP ParseBool) and
+// enforces a hard 4096-byte raw cap.
+bool readExactHandoff(const std::string& dir, const char* leaf, std::string& out) {
+    out.clear();
+    if (dir.empty() || leaf == nullptr || leaf[0] == '\0' || strchr(leaf, '/') != nullptr) {
+        errno = EINVAL;
+        return false;
+    }
+    std::string fullPath = dir;
+    if (fullPath.back() != '/') fullPath.push_back('/');
+    fullPath.append(leaf);
+
+    int fd = -1;
+    bool usedOpenat2 = false;
+#if defined(__linux__) && defined(SYS_openat2)
+    {
+        struct OpenHow {
+            uint64_t flags;
+            uint64_t mode;
+            uint64_t resolve;
+        };
+        constexpr uint64_t kResolveNoSymlinks = 0x04ULL;
+        OpenHow how{};
+        how.flags = static_cast<uint64_t>(O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        how.mode = 0;
+        how.resolve = kResolveNoSymlinks;
+        const long r = syscall(SYS_openat2, AT_FDCWD, fullPath.c_str(), &how, sizeof(how));
+        if (r >= 0) {
+            fd = static_cast<int>(r);
+            usedOpenat2 = true;
+        } else if (errno != ENOSYS) {
+            return false;
+        }
+    }
+#endif
+    if (fd < 0) {
+        // Portable / ENOSYS fallback: walk every directory prefix with lstat() (never open a dir).
+        std::string prefix;
+        size_t pos = 0;
+        if (dir[0] == '/') {
+            prefix = "/";
+            while (pos < dir.size() && dir[pos] == '/') ++pos;
+        }
+        while (pos < dir.size()) {
+            size_t slash = dir.find('/', pos);
+            if (slash == std::string::npos) slash = dir.size();
+            const std::string comp = dir.substr(pos, slash - pos);
+            pos = slash;
+            while (pos < dir.size() && dir[pos] == '/') ++pos;
+            if (comp.empty() || comp == ".") continue;
+            if (comp == "..") {
+                errno = EINVAL;
+                return false;
+            }
+            if (!prefix.empty() && prefix.back() != '/') prefix.push_back('/');
+            prefix.append(comp);
+            struct stat pst;
+            if (lstat(prefix.c_str(), &pst) != 0) return false;
+            if (S_ISLNK(pst.st_mode)) {
+                errno = ELOOP;
+                return false;
+            }
+            if (!S_ISDIR(pst.st_mode)) {
+                errno = ENOTDIR;
+                return false;
+            }
+        }
+        struct stat lst;
+        if (lstat(fullPath.c_str(), &lst) != 0) return false;
+        if (S_ISLNK(lst.st_mode)) {
+            errno = ELOOP;
+            return false;
+        }
+        if (!S_ISREG(lst.st_mode)) {
+            errno = S_ISDIR(lst.st_mode) ? EISDIR : EINVAL;
+            return false;
+        }
+        fd = open(fullPath.c_str(), O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+        if (fd < 0) return false;
+        struct stat fst;
+        if (fstat(fd, &fst) != 0) {
+            const int saved = errno;
+            close(fd);
+            errno = saved;
+            return false;
+        }
+        if (!S_ISREG(fst.st_mode) || fst.st_dev != lst.st_dev || fst.st_ino != lst.st_ino) {
+            close(fd);
+            errno = ELOOP;
+            return false;
+        }
+    } else if (usedOpenat2) {
+        // Reject FIFO / pipe / socket without requiring SELinux file:getattr (fstat).
+        if (lseek(fd, 0, SEEK_CUR) < 0) {
+            const int saved = errno;
+            close(fd);
+            errno = saved;
+            return false;
+        }
+    }
+
+    char buf[256];
+    ssize_t n;
+    while (true) {
+        n = read(fd, buf, sizeof(buf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            const int saved = errno;
+            close(fd);
+            out.clear();
+            errno = saved;
+            return false;
+        }
+        if (n == 0) break;
+        if (static_cast<size_t>(n) > 4096 - out.size()) {
+            close(fd);
+            ALOGE("derived: %s exceeds 4096 bytes (oversized); treated as unreadable",
+                  fullPath.c_str());
+            out.clear();
+            errno = EFBIG;
+            return false;
+        }
+        out.append(buf, static_cast<size_t>(n));
+    }
+    close(fd);
+    return true;
+}
+
 bool isDigits(const std::string& s) {
     if (s.empty()) return false;
     for (char c : s) {
@@ -648,6 +790,26 @@ bool seedDerivedProperties(SysPropAddFn propAdd) {
         return true;
     };
     std::string v;
+    // Publish the single runtime D2 master switch from OH init (boot-only handoff: Android side
+    // uses the boot value; changing persist.oh.adapter.gms_d2 mid-boot does NOT take effect on
+    // Android and requires a device reboot so OH init re-runs zygote.cfg's boot job). Exact token
+    // match aligns with OH param_wrapper.cpp and AOSP parsebool.cpp. Publish "true" ONLY on a
+    // verified truthy handoff; on absent, invalid, or failed handoff (FIFO, symlink on props dir
+    // or leaf, directory, oversized, EACCES, ...), leave the key ABSENT (default OFF, preserving
+    // clean-boot property snapshot parity with main; loadBuildProps already refuses build.prop
+    // presets) and continue startup cleanly.
+    {
+        const char* const d2Key = "persist.oh.adapter.gms_d2";
+        const std::string d2Path = std::string(kDerivedDir) + "/" + d2Key;
+        errno = 0;
+        if (readExactHandoff(kDerivedDir, d2Key, v) &&
+            (v == "1" || v == "y" || v == "yes" || v == "on" || v == "true")) {
+            add(d2Key, "true", d2Path.c_str());
+        } else if (errno != 0 && errno != ENOENT) {
+            ALOGE("derived %s: %s rejected/unreadable (errno=%d); leaving absent (D2 OFF)",
+                  d2Key, d2Path.c_str(), errno);
+        }
+    }
     // The _16kb fingerprint suffix keys off this property; seed it from the real page
     // size when build.prop did not, so the deployed path is not dead (#190 r1 C4).
     // D600 is a 4 KiB platform, so this is "false" there.
@@ -873,6 +1035,12 @@ bool loadBuildProps(SysPropAddFn propAdd) {
         // Defer an empty fingerprint to init-style derivation before the
         // write-once ro.* entry is created.
         if (kv.first == "ro.build.fingerprint" && kv.second.empty()) continue;
+        // Runtime D2 switches must come solely from the OH boot handoff (seedDerivedProperties);
+        // never let build.prop preset persist.oh.adapter.gms_* keys.
+        if (strncmp(kv.first.c_str(), "persist.oh.adapter.gms_", 23) == 0) {
+            ALOGE("build.prop must not preset %s=%s; ignored", kv.first.c_str(), kv.second.c_str());
+            continue;
+        }
         if (!publishProp(propAdd, kv.first.c_str(), kv.second)) ok = false;
     }
     return ok;

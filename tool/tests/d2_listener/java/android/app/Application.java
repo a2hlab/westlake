@@ -1,0 +1,1 @@
+package android.app;public class Application {public String getPackageName(){return adapter.activity.HostFacts.pkg;}public android.content.pm.ApplicationInfo getApplicationInfo(){return adapter.activity.HostFacts.holder().info.applicationInfo;}}

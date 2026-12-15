@@ -114,6 +114,7 @@ int directoryFault = 0;
 bool sharedUidEnabled = false;
 std::string stopAt;
 std::string failAt;
+std::string failedNativeAbi;
 std::map<std::string, std::string> switchedInputs;
 std::string changeAfterPreflight;
 bool denyLocalOpen = false;
@@ -627,6 +628,25 @@ static int VerifyApkFixture(const char *const *paths, size_t count, uint32_t sdk
 }
 
 void *testDlopen(const char *, int) { static int lib = 0; return &lib; }
+static int ReadSplitFactsFixture(const char *path, char *buffer, int capacity)
+{
+    std::ifstream source(path);
+    std::string line;
+    if (!std::getline(source, line)) return -1;
+    const auto manifest = nlohmann::json::parse(line, nullptr, false);
+    if (!manifest.is_object()) return -3;
+    const std::string facts = nlohmann::json{
+        {"apkSetFacts", 1},
+        {"split", manifest.value("splitName", std::string())},
+        {"isolatedSplits", manifest.value("isolatedSplits", false)},
+        {"isFeatureSplit", manifest.value("isFeatureSplit", false)},
+    }.dump();
+    const int bytes = static_cast<int>(facts.size() + 1);
+    if (capacity < bytes) return bytes;
+    memcpy(buffer, facts.c_str(), bytes);
+    return 0;
+}
+
 void *testDlsym(void *, const char *symbol)
 {
     if (std::strcmp(symbol, "oh_adapter_probe_page_apk") == 0) ++pageProbeLookups;
@@ -637,6 +657,9 @@ void *testDlsym(void *, const char *symbol)
 #endif
     if (std::strcmp(symbol, "oh_adapter_install_apk_with_manifest") == 0) {
         return reinterpret_cast<void *>(&parseApkFixture);
+    }
+    if (std::strcmp(symbol, "oh_adapter_apk_isolated_facts") == 0) {
+        return reinterpret_cast<void *>(&ReadSplitFactsFixture);
     }
     if (std::strcmp(symbol, "oh_adapter_bind_apk_read_views") == 0) {
         return reinterpret_cast<void *>(&oh_adapter_bind_apk_read_views);
@@ -665,6 +688,10 @@ int InstalldClient::CreateBundleDataDir(const CreateDirParam &args)
 
 int InstalldClient::ExtractFiles(const ExtractParam &args)
 {
+    if (args.extractFileType == ExtractFileType::APK_NATIVE_LIBS && Fault("native-extract")) {
+        failedNativeAbi = args.cpuAbi;
+        return EIO;
+    }
     if (args.extractFileType == ExtractFileType::APK_DEXOPT) {
         // InstalldOperator::PrepareAndroidProfileDirs uses Android's UID range.
         for (auto user : {0, args.uid / 100000}) {

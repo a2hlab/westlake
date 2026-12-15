@@ -93,8 +93,8 @@ def find_jdk():
         candidates.append(Path(os.environ['JAVA_HOME']) / 'bin')
     for aosp in [
         os.environ.get('AOSP_ROOT', ''),
-        '/Volumes/os_source/aosp.17.0.0.r1',
-        str(Path.home() / 'team_workspace/aosp.17.0.0.r1'),
+        '~/aosp',
+        str(Path.home() / 'aosp'),
         str(Path.home() / 'aosp'),
     ]:
         if not aosp:
@@ -422,6 +422,9 @@ public final class PermMgrSlice {{
         cls_dir.mkdir()
         all_files = dict(STUBS)
         all_files['adapter/core/GmsD2Feature.java'] = d2_src
+        all_files['android/os/SystemProperties.java'] = (
+            'package android.os; public final class SystemProperties {'
+            ' public static boolean getBoolean(String k, boolean d) { String v = System.getProperty(k); return v == null ? d : Boolean.parseBoolean(v); } }\n')
         all_files['adapter/packagemanager/PlatformPackage.java'] = sources[PLAT]
         all_files['adapter/packagemanager/PermMgrSlice.java'] = perm_slice
         all_files['adapter/packagemanager/G3Driver.java'] = DRIVER

@@ -27,7 +27,7 @@ MUTATIONS = [
     ('installed_apps_permission_removed','pm',
      '        enforceInstalledApplicationsPermission(flags, userId);\n', ''),
     ('m403_inventory_path_redaction_removed','pm',
-     'apps.add(redactForeignApplicationDataDirs(info.applicationInfo, callerUid));', 'apps.add(info.applicationInfo);'),
+     'apps.add(redactForeignApplicationDataDirs(info.applicationInfo, callerUid, route.d2(), route.m403()));', 'apps.add(info.applicationInfo);'),
     ('installed_apps_privileged_uid_bypass','pm',
      '    private static void enforceInstalledApplicationsPermission(long flags, int userId) {\n'
      '        int uid = android.os.Binder.getCallingUid();',
@@ -98,6 +98,14 @@ class Delta {
 
     final List<PackageInfo> installed = new ArrayList<>();
     int inventoryQueries;
+    record PackageReadRoute(boolean admitted, boolean visibility, boolean content, boolean m403, boolean d2) {}
+    static PackageReadRoute packageReadRoute() {
+        boolean vis = adapter.core.GmsM403Flags.visibility();
+        return new PackageReadRoute(vis, vis, false, vis, false);
+    }
+    ParceledListSlice<PackageInfo> getInstalledPackages(long flags, int userId, PackageReadRoute route) {
+        return getInstalledPackages(flags, userId);
+    }
     ParceledListSlice<PackageInfo> getInstalledPackages(long flags, int userId) {
         inventoryQueries++;
         return new ParceledListSlice<>(installed);
@@ -299,7 +307,7 @@ STUBS = {
         'packageName=other.packageName; dataDir=other.dataDir; credentialProtectedDataDir=other.credentialProtectedDataDir; '
         'deviceProtectedDataDir=other.deviceProtectedDataDir; }',
     'android.content.pm.PackageInfo': 'public ApplicationInfo applicationInfo;',
-    'adapter.packagemanager.GmsPackageTrust': 'public static boolean signedCore(String name, int uid){return false;}',
+    'adapter.packagemanager.GmsPackageTrust': 'public static boolean signedCore(String name, int uid){return false;}public static boolean signedCore(String name, int uid, boolean m403){return false;}',
     'adapter.core.GmsM403Flags': 'public static boolean enabled; public static boolean visibility(){return enabled;}',
     'android.app.Application': 'public android.content.pm.ApplicationInfo getApplicationInfo(){'
         'var result=new android.content.pm.ApplicationInfo(); result.uid=ActivityThread.boundUid; return result;}',
@@ -310,7 +318,7 @@ STUBS = {
     'android.app.supervision.SupervisionRecoveryInfo': 'public static final int STATE_VERIFIED=1; '
         'public SupervisionRecoveryInfo(String name,String type,int state,android.os.PersistableBundle data){}',
     'android.content.pm.FeatureInfo': 'public static final int GL_ES_VERSION_UNDEFINED=0; public String name; public int reqGlEsVersion;',
-    'android.os.SystemProperties': 'public static Integer value=0x30001; public static int getInt(String key,int fallback){return key.equals("ro.opengles.version") && value!=null?value:fallback;}',
+    'android.os.SystemProperties': 'public static Integer value=0x30001; public static int getInt(String key,int fallback){return key.equals("ro.opengles.version") && value!=null?value:fallback;} public static boolean getBoolean(String key,boolean fallback){return fallback;}',
     'adapter.camera.CameraFeatures': 'public static java.util.Set<String> profile; public static Boolean has(String s){'
         'return profile == null ? null : profile.contains(s);}',
     'adapter.core.AdapterLog': 'public static int oneway; public static void partial(String t,String s){if(t.equals("OH_Supervision"))oneway++;}'

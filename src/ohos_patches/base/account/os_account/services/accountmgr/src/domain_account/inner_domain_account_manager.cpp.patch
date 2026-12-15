@@ -5,13 +5,12 @@
  
  ErrCode InnerDomainAccountManager::BindDomainAccountWork(
 -    const int32_t localId, const DomainAccountInfo &domainInfo, const OsAccountInfo &info)
--{
 +    const int32_t localId, const DomainAccountInfo &domainInfo,
 +#ifdef OH_ADAPTER_ANDROID
 +    const DomainAccountInfo &fullInfo,
 +#endif
 +    const OsAccountInfo &info)
-+{
+ {
 +#ifdef OH_ADAPTER_ANDROID
 +    ErrCode err;
 +#else
@@ -26,7 +25,29 @@
      OsAccountControlFileManager &fileController = IInnerOsAccountManager::GetInstance().GetFileController();
      err = fileController.SetDomainBoundFlag(localId, false, fullInfo);
      if (err != ERR_OK) {
-@@ -2707,9 +2715,17 @@
+@@ -2626,3 +2634,21 @@
++#ifdef OH_ADAPTER_ANDROID
++ErrCode InnerDomainAccountManager::BindDomainAccountWork(
++    const int32_t localId, const DomainAccountInfo &domainInfo, const OsAccountInfo &info)
++{
++    DomainAccountInfo fullInfo;
++    ErrCode err = GetDomainAccountInfoSync(localId, domainInfo, fullInfo);
++    if (err != ERR_OK) {
++        ACCOUNT_LOGW("Get domain account info failed, ret = %{public}d.", err);
++        REPORT_DOMAIN_ACCOUNT_FAIL(err, "Get domain account failed", Constants::DOMAIN_OPT_BIND, localId, domainInfo);
++        return DomainPluginAdapter::ConvertToBindDomainAccountErrCode(err);
++    }
++    if (fullInfo.domain_.empty() || fullInfo.accountName_.empty()) {
++        return ERR_ACCOUNT_COMMON_INVALID_PARAMETER;
++    }
++    return BindDomainAccountWork(localId, domainInfo, fullInfo, info);
++}
++#endif
++
+ bool InnerDomainAccountManager::AddToContextMap(const uint64_t contextId,
+     const sptr<InnerDomainAuthCallback> &innerCallback)
+ {
+@@ -2707,9 +2733,17 @@
  ErrCode InnerDomainAccountManager::BindDomainAccount(
      const int32_t localId, const DomainAccountInfo &domainInfo, const sptr<IDomainAccountCallback> &callback)
  {
@@ -44,7 +65,7 @@
      if (errCode != ERR_OK) {
          ACCOUNT_LOGE("Get osaccount info error, errCode = %{public}d, localId = %{public}d.", errCode, localId);
          REPORT_DOMAIN_ACCOUNT_FAIL(errCode, "Get osaccount failed", Constants::DOMAIN_OPT_BIND, localId, domainInfo);
-@@ -2721,6 +2737,7 @@
+@@ -2721,6 +2755,7 @@
              "Input osaccount is already in operating", Constants::DOMAIN_OPT_BIND, localId, domainInfo);
          return ErrorOnResultWithRet(ERR_OSACCOUNT_SERVICE_INNER_ACCOUNT_OPERATING_ERROR, callback);
      }
@@ -52,7 +73,7 @@
      errCode = CheckOsAccountCanBindDomainAccount(selectInfo);
      if (errCode != ERR_OK) {
          ACCOUNT_LOGE("Check os account bind account failed, " \
-@@ -2731,7 +2748,50 @@
+@@ -2731,7 +2766,50 @@
          return ErrorOnResultWithRet(errCode, callback);
      }
  
@@ -103,7 +124,7 @@
      if (errCode != ERR_OK) {
          ACCOUNT_LOGE("Check domain account bound failed, ret = %{public}d", errCode);
          REPORT_DOMAIN_ACCOUNT_FAIL(errCode, "Domain account cannnot bind to osaccount", Constants::DOMAIN_OPT_BIND,
-@@ -2739,7 +2799,21 @@
+@@ -2739,7 +2817,21 @@
          IInnerOsAccountManager::GetInstance().RemoveLocalIdToOperating(localId);
          return ErrorOnResultWithRet(errCode, callback);
      }

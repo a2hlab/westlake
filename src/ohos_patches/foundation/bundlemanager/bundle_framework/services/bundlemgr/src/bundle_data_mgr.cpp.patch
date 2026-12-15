@@ -18,17 +18,18 @@
  #include <sys/stat.h>
  #include <tuple>
  
-@@ -26,6 +35,9 @@
+@@ -26,6 +35,10 @@
  #endif
  #include "ability_manager_helper.h"
  #include "accesstoken_kit.h"
 +#ifdef OH_ADAPTER_ANDROID
 +#include "access_token_error.h"
++#include "init_param.h"
 +#endif
  #include "account_helper.h"
  #include "app_install_extended_info.h"
  #include "app_log_tag_wrapper.h"
-@@ -222,12 +234,30 @@
+@@ -222,12 +235,30 @@
      // Judge whether bundleState json db exists.
      // If it does not exist, create it and return the judgment result.
      bool bundleStateDbExist = bundleStateStorage_->HasBundleUserInfoJsonDb();
@@ -60,7 +61,7 @@
          APP_LOGW("persistent data is empty");
          return false;
      }
-@@ -240,8 +270,10 @@
+@@ -240,8 +271,10 @@
  
      RestoreUidAndGid();
      if (!bundleStateDbExist) {
@@ -73,7 +74,7 @@
      } else {
          ResetBundleStateData();
          // Load all bundle status from json db.
-@@ -251,6 +283,13 @@
+@@ -251,6 +284,13 @@
      SetInitialUserFlag(true);
  
      RestoreSandboxUidAndGid(bundleIdMap_);
@@ -87,7 +88,7 @@
      return true;
  }
  
-@@ -344,8 +383,10 @@
+@@ -344,8 +384,10 @@
              APP_LOGD("update succeed, current:%{public}d, state:%{public}d",
                  static_cast<int32_t>(previousState->second), static_cast<int32_t>(state));
              if (IsDeleteDataState(state)) {
@@ -99,7 +100,7 @@
                  return true;
              }
              item->second = state;
-@@ -806,6 +847,9 @@
+@@ -806,6 +848,9 @@
              bundleInfos_.at(bundleName) = info;
              return true;
          }
@@ -109,7 +110,7 @@
      }
      return true;
  }
-@@ -4195,6 +4239,55 @@
+@@ -4195,6 +4240,55 @@
      return find;
  }
  
@@ -165,7 +166,7 @@
  bool BundleDataMgr::GetBundleInfos(
      int32_t flags, std::vector<BundleInfo> &bundleInfos, int32_t userId) const
  {
-@@ -5657,29 +5750,46 @@
+@@ -5657,29 +5751,46 @@
      return false;
  }
  
@@ -218,7 +219,7 @@
          APP_LOGW("delete storage error name:%{public}s", bundleName.c_str());
      }
      bundleInfos_.erase(bundleName);
-@@ -5695,6 +5805,7 @@
+@@ -5695,6 +5806,7 @@
          EventReport::SendDesktopShortcutEvent(DesktopShortcutOperation::DELETE, Constants::ALL_USERID, bundleName,
              0, Constants::EMPTY_STRING, IPCSkeleton::GetCallingUid(), deleteDesktopRes);
      }
@@ -226,7 +227,7 @@
  }
  
  bool BundleDataMgr::GetInnerBundleInfoWithFlags(const std::string &bundleName,
-@@ -6385,6 +6496,16 @@
+@@ -6385,6 +6497,16 @@
  ErrCode BundleDataMgr::GenerateBundleId(const std::string &bundleName, int32_t &bundleId)
  {
      std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
@@ -243,7 +244,7 @@
      if (bundleIdMap_.empty()) {
          APP_LOGD("first app install");
          bundleId = baseAppUid_;
-@@ -6404,8 +6525,18 @@
+@@ -6404,8 +6526,18 @@
                  APP_LOGD("the %{public}d app install bundleName:%{public}s", i, bundleName.c_str());
                  bundleId = i;
                  bundleIdMap_.emplace(bundleId, bundleName);
@@ -264,7 +265,7 @@
                  return ERR_OK;
              }
          }
-@@ -6415,11 +6546,723 @@
+@@ -6415,11 +6547,746 @@
  
      bundleId = bundleIdMap_.rbegin()->first + 1;
      bundleIdMap_.emplace(bundleId, bundleName);
@@ -291,9 +292,32 @@
 +    return name == "com.google.android.gsf" || name == "com.google.android.gms";
 +}
 +
++bool BundleDataMgr::GmsSharedUidEnabled(bool *readable)
++{
++    // Deployment sets this before one reboot. ART uses the boot value, so hot
++    // changes are unsupported and a BMS/ART disagreement fails deployment POST.
++    char value[PARAM_VALUE_LEN_MAX + 1] = {};
++    uint32_t size = sizeof(value);
++    const int rc = SystemReadParam("persist.oh.adapter.gms_d2", value, &size);
++    const bool valid = rc == PARAM_CODE_SUCCESS && size < sizeof(value) && value[size] == '\0';
++    if (!valid) {
++        if (readable != nullptr) {
++            *readable = rc == PARAM_CODE_NOT_FOUND;
++        }
++        return false;
++    }
++    const std::string setting(value, size);
++    const bool enabled = setting == "true" || setting == "1" || setting == "y" || setting == "yes" || setting == "on";
++    if (readable != nullptr) {
++        *readable = enabled || setting == "false" || setting == "0" || setting == "n" ||
++            setting == "no" || setting == "off";
++    }
++    return enabled;
++}
++
 +bool BundleDataMgr::GmsSharedUidEnabled()
 +{
-+    return OHOS::system::GetBoolParameter("persist.nanhaiplus.bms.gms_shared_uid", false);
++    return GmsSharedUidEnabled(nullptr);
 +}
 +
 +InstallIdentityStatus BundleDataMgr::ReadInstallIdentity(const std::string &name, InnerBundleInfo &info)
@@ -990,7 +1014,7 @@
  ErrCode BundleDataMgr::SetModuleUpgradeFlag(const std::string &bundleName,
      const std::string &moduleName, const int32_t upgradeFlag)
  {
-@@ -6474,6 +7317,12 @@
+@@ -6474,6 +7341,12 @@
      int32_t bundleId = innerBundleUserInfo.uid -
          innerBundleUserInfo.bundleUserInfo.userId * Constants::BASE_USER_RANGE;
      std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
@@ -1003,7 +1027,7 @@
      auto infoItem = bundleIdMap_.find(bundleId);
      if (infoItem == bundleIdMap_.end()) {
          return;
-@@ -6483,13 +7332,25 @@
+@@ -6483,13 +7356,25 @@
      if (GetUninstallBundleInfo(info.GetBundleName(), uninstallBundleInfo)) {
          return;
      }
@@ -1030,7 +1054,7 @@
      for (const auto &info : bundleInfos_) {
          bool onlyInsertOne = false;
          for (auto infoItem : info.second.GetInnerBundleUserInfos()) {
-@@ -6500,7 +7361,25 @@
+@@ -6500,7 +7385,25 @@
                  int32_t bundleId = innerBundleUserInfo.uid -
                      innerBundleUserInfo.bundleUserInfo.userId * Constants::BASE_USER_RANGE;
                  std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
@@ -1056,7 +1080,7 @@
                  if (item == bundleIdMap_.end()) {
                      bundleIdMap_.emplace(bundleId, innerBundleUserInfo.bundleName);
                  } else {
-@@ -6522,6 +7401,15 @@
+@@ -6522,6 +7425,15 @@
                      BundleCloneCommonHelper::GetCloneBundleIdKey(bundleName, cloneInfo.appIndex);
                  std::unique_lock<std::shared_mutex> lock(bundleIdMapMutex_);
                  auto item = bundleIdMap_.find(bundleId);
@@ -1072,7 +1096,7 @@
                  if (item == bundleIdMap_.end()) {
                      bundleIdMap_.emplace(bundleId, cloneBundleName);
                  } else {
-@@ -6545,9 +7433,27 @@
+@@ -6545,9 +7457,27 @@
                      ServiceConstants::SHAREFS_CONFIG_PATH);
                  BundleUtil::MakeFsConfig(innerBundleUserInfo.bundleName, ServiceConstants::HMDFS_CONFIG_PATH,
                      info.second.GetAppProvisionType(), Constants::APP_PROVISION_TYPE_FILE_NAME);
@@ -1100,7 +1124,7 @@
      RestoreUidAndGidFromUninstallInfo();
      return true;
  }
-@@ -8971,7 +9877,28 @@
+@@ -8971,7 +9901,28 @@
          if (!isEnable) {
              APP_LOGE("%{public}s ability disabled: %{public}s", bundleName.c_str(), abilityName.c_str());
              return ERR_BUNDLE_MANAGER_ABILITY_DISABLED;

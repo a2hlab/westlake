@@ -2,6 +2,7 @@ package m402;
 
 import adapter.packagemanager.PackageManagerAdapter;
 import android.os.Process;
+import android.os.SystemProperties;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -17,6 +18,8 @@ public final class UidProbe {
         JSONObject packageUids = new JSONObject();
         JSONObject packagesForUid = new JSONObject();
         result.put("callerUid", Process.myUid());
+        SystemProperties.Handle d2 = SystemProperties.find("persist.oh.adapter.gms_d2");
+        result.put("d2Property", d2 == null ? JSONObject.NULL : d2.get());
         for (String name : PACKAGES) {
             packageUids.put(name, pm.getPackageUid(name, 0L, Process.myUid() / 200000));
         }

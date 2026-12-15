@@ -1,0 +1,1 @@
+package adapter.packagemanager;import adapter.activity.HostFacts;public class BmsInstallationIdentity {public final String packageName=HostFacts.pkg;public final int uid=HostFacts.ownUid;public boolean equals(Object v){return v instanceof BmsInstallationIdentity;}public int hashCode(){return 1;}}

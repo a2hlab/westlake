@@ -6,11 +6,14 @@ import android.os.Parcel;
 import android.os.RemoteException;
 import android.os.StrictMode;
 
+import adapter.core.GmsD2Feature;
+
 import java.io.IOException;
 import java.lang.ref.Cleaner;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.Map;
@@ -64,7 +67,10 @@ final class D2BinderSession implements D2Channel.Dispatcher, D2ParcelCodec.Objec
     private final Map<D2Frame, Map<Long, IBinder>> frameBinders = new IdentityHashMap<>();
     private final Map<Long, Imported> imports = new HashMap<>();
     private final Runnable unbind;
-    private final D2OperationPermission.Scope operationScope;
+    private final D2OperationPermission.Caller permissionCaller;
+    private final String targetPackage;
+    private final String providerAuthority;
+    private final D2SocketTransport.Verification peerCheck;
     private volatile D2Channel channel;
     private boolean closed;
     private long lastId;
@@ -72,19 +78,28 @@ final class D2BinderSession implements D2Channel.Dispatcher, D2ParcelCodec.Objec
     private long peerRelease;
     private final Object releaseSend = new Object();
 
-    D2BinderSession(IBinder root, Runnable unbind) {
-        this(root, unbind, null, null);
-    }
-
-    D2BinderSession(IBinder root, Runnable unbind, D2OperationPermission.Caller caller,
+    D2BinderSession(IBinder root, Runnable unbind, D2SocketTransport.Caller caller,
             String targetPackage) {
-        this(root, unbind, caller, targetPackage, null);
+        this(root, unbind, caller.operationCaller(), targetPackage, caller::validate);
     }
 
     D2BinderSession(IBinder root, Runnable unbind, D2OperationPermission.Caller caller,
+            String targetPackage, D2SocketTransport.Verification peerCheck) {
+        this(root, unbind, caller, targetPackage, null, peerCheck);
+    }
+
+    D2BinderSession(IBinder root, Runnable unbind, D2SocketTransport.Caller caller,
             String targetPackage, String providerAuthority) {
+        this(root, unbind, caller.operationCaller(), targetPackage, providerAuthority, caller::validate);
+    }
+
+    private D2BinderSession(IBinder root, Runnable unbind, D2OperationPermission.Caller caller,
+            String targetPackage, String providerAuthority, D2SocketTransport.Verification peerCheck) {
         this.unbind = unbind;
-        operationScope = caller == null ? null : new D2OperationPermission.Scope(caller, targetPackage, providerAuthority);
+        this.permissionCaller = caller;
+        this.targetPackage = targetPackage;
+        this.providerAuthority = providerAuthority;
+        this.peerCheck = peerCheck;
         if (root != null) {
             Exported first = new Exported(root, ROOT);
             first.references = 1;
@@ -240,15 +255,29 @@ final class D2BinderSession implements D2Channel.Dispatcher, D2ParcelCodec.Objec
     }
 
     boolean call(long id, int code, Parcel data, Parcel reply, int flags) throws IOException {
+        return call(id, code, data, reply, flags, null, -1);
+    }
+
+    private boolean call(long id, int code, Parcel data, Parcel reply, int flags,
+            D2Frame.Origin origin, int pidFd) throws IOException {
+        if (origin != null && StackWalker.getInstance(
+                StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass() != D2BinderSession.class) {
+            throw new SecurityException("D2 origin requires the framework forwarder");
+        }
         D2Channel connection = channel;
         if (connection == null) throw new IOException("D2 binder session not active");
         boolean oneway = (flags & IBinder.FLAG_ONEWAY) != 0;
         connection.beginCall();
         try (D2ParcelCodec.Encoded packet = D2ParcelCodec.encode(data, this, id, code);
-             D2Frame result = connection.transact(packet.data, oneway, packet::sent, packet.files)) {
+             D2Frame result = sendCall(connection, packet, oneway, origin, pidFd, id)) {
             if (oneway) return true;
             Parcel decoded = reply == null ? Parcel.obtain() : reply;
             try {
+                if (GmsD2Feature.enabled()) {
+                    connection.checkAuthority(() -> { peerCheck.validate(); return null; });
+                    connection.requireCurrentOrigin(origin == null ? null
+                            : () -> D2PeerIdentity.requireOriginCurrent(origin, pidFd));
+                }
                 D2ParcelCodec.Call status = D2ParcelCodec.decode(result, decoded, this, value -> pinnedLocal(result, value));
                 if (status.id != 0 || (status.code != 0 && status.code != 1)) {
                     throw new IOException("Bad D2 Binder reply");
@@ -266,6 +295,70 @@ final class D2BinderSession implements D2Channel.Dispatcher, D2ParcelCodec.Objec
         }
     }
 
+    private D2Frame sendCall(D2Channel connection, D2ParcelCodec.Encoded packet, boolean oneway,
+            D2Frame.Origin origin, int pidFd, long id) throws IOException {
+        if (GmsD2Feature.enabled()) {
+            connection.checkAuthority(() -> { peerCheck.validate(); return null; });
+        }
+        if (origin == null) {
+            return connection.transact(packet.data, oneway, packet::sent, packet.files);
+        }
+        if (oneway || pidFd < 0 || packet.files.length >= D2Frame.MAX_FDS) {
+            throw new IOException("D2 forwarded transaction cannot carry origin");
+        }
+        int[] files = Arrays.copyOf(packet.files, packet.files.length + 1);
+        files[files.length - 1] = pidFd;
+        return connection.transact(packet.data, false, D2Frame.FORWARDED, packet::sent, origin, id,
+                () -> D2PeerIdentity.requireOriginCurrent(origin, pidFd), files);
+    }
+
+    private boolean forward(D2BinderProxy proxy, D2Channel.Receipt receipt, D2Frame request,
+            D2OperationPermission.Caller caller, int code, Parcel data, Parcel reply)
+            throws IOException {
+        if (StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass()
+                != D2BinderSession.class || !receipt.isCurrent(channel)) {
+            throw new IOException("D2 forwarding requires the active framework receipt");
+        }
+        D2PeerIdentity.requireLocalRelay();
+        boolean ownsPidFd = request.origin == null;
+        int pidFd = ownsPidFd ? receipt.socket().openPeerPidFd() : request.originPidFd();
+        try {
+            D2Frame.Origin origin = D2PeerIdentity.describeOrigin(caller, pidFd);
+            return proxy.session.call(proxy.id, code, data, reply, 0, origin, pidFd);
+        } finally {
+            if (ownsPidFd) D2UnixSocket.closeDescriptor(pidFd);
+        }
+    }
+
+    private record DispatchIdentity(D2ServiceRouter.Peer peer, D2OperationPermission.Caller caller,
+            D2Channel.Receipt receipt) {}
+
+    private DispatchIdentity identify(D2Channel connection, D2ServiceRouter.Peer peer,
+            D2Frame request, IBinder binder) throws IOException {
+        if (!GmsD2Feature.enabled()) {
+            if (request.origin != null) throw new IOException("D2 forwarded origin unavailable");
+            return new DispatchIdentity(peer, permissionCaller, null);
+        }
+        D2Channel.Receipt receipt = connection.claimInbound(this, peer, request, binder);
+        if (request.origin == null) {
+            return new DispatchIdentity(peer, permissionCaller, receipt);
+        }
+        D2OperationPermission.Caller origin = connection.checkAuthority(
+                () -> D2PeerIdentity.forwardedCaller(receipt.socket(), peer, request));
+        return new DispatchIdentity(new D2ServiceRouter.Peer(request.origin.uid(), request.origin.pid()),
+                origin, receipt);
+    }
+
+    private boolean dispatchTarget(IBinder binder, DispatchIdentity identity, D2Frame request,
+            boolean oneway, int code, Parcel data, Parcel reply) throws IOException, RemoteException {
+        D2Channel.Receipt receipt = identity.receipt();
+        IBinder target = receipt == null ? binder : (IBinder) receipt.target();
+        if (receipt != null && !oneway && target instanceof D2BinderProxy proxy && proxy.session != this) {
+            return forward(proxy, receipt, request, identity.caller(), code, data, reply);
+        }
+        return target.transact(code, data, reply, oneway ? IBinder.FLAG_ONEWAY : 0);
+    }
+
     @Override
     public void transact(D2Channel connection, D2ServiceRouter.Peer peer, D2Frame request)
             throws IOException {
@@ -275,20 +368,43 @@ final class D2BinderSession implements D2Channel.Dispatcher, D2ParcelCodec.Objec
         Parcel reply = oneway ? null : Parcel.obtain();
         try {
             D2ParcelCodec.Call call = D2ParcelCodec.decode(request, data, this, value -> pinnedLocal(request, value));
+            if (request.origin != null && request.origin.target() != call.id) {
+                throw new IOException("D2 origin target does not match transaction");
+            }
             IBinder binder = pinnedLocal(request, call.id);
+            try {
+                connection.checkAuthority(() -> { peerCheck.validate(); return null; });
+            } catch (IOException | RuntimeException unavailable) {
+                connection.close();
+                throw new IOException("D2 peer identity no longer verified", unavailable);
+            }
+            DispatchIdentity identity = identify(connection, peer, request, binder);
+            D2Channel.Receipt receipt = identity.receipt();
+            D2ServiceRouter.Peer effectivePeer = identity.peer();
             boolean handled;
             StrictMode.ThreadPolicy originalPolicy = StrictMode.getThreadPolicy();
             int originalNativePolicy = Binder.getThreadStrictModePolicy();
             long originalWorkSource = Binder.clearCallingWorkSource();
-            long original = Binder.clearCallingIdentity();
-            // A nested oneway must also mask any enclosing synchronous authority.
-            D2OperationPermission.Scope previous = D2OperationPermission.install(
-                    oneway ? null : operationScope);
+            long original = 0;
+            boolean identitySaved = false;
+            D2OperationPermission.Scope previous = null;
+            boolean scopeInstalled = false;
+            boolean enteredTarget = false;
             try {
+                original = Binder.clearCallingIdentity();
+                identitySaved = true;
+                // Every transaction masks any enclosing authority until its own dispatch returns.
+                previous = D2OperationPermission.install(
+                        new D2OperationPermission.Scope(identity.caller(), targetPackage,
+                                providerAuthority, effectivePeer.uid, effectivePeer.pid, oneway, connection, receipt));
+                scopeInstalled = true;
                 // AOSP IPCThreadState identity token: UID (32 bits), PID (30), explicit bit.
-                Binder.restoreCallingIdentity(((long) peer.uid << 32) | (1L << 30) | peer.pid);
-                handled = binder.transact(call.code, data, reply, oneway ? IBinder.FLAG_ONEWAY : 0);
+                Binder.restoreCallingIdentity(
+                        ((long) effectivePeer.uid << 32) | (1L << 30) | effectivePeer.pid);
+                enteredTarget = true;
+                handled = dispatchTarget(binder, identity, request, oneway, call.code, data, reply);
             } catch (RuntimeException e) {
+                if (!enteredTarget) throw new IOException("D2 could not enter authenticated scope", e);
                 if (reply == null) return;
                 reply.setDataSize(0);
                 reply.setDataPosition(0);
@@ -297,16 +413,53 @@ final class D2BinderSession implements D2Channel.Dispatcher, D2ParcelCodec.Objec
             } catch (RemoteException e) {
                 throw new IOException("D2 bound Binder failed", e);
             } finally {
-                D2OperationPermission.install(previous);
-                Binder.restoreCallingIdentity(original);
-                Binder.restoreCallingWorkSource(originalWorkSource);
-                // StrictMode sets both Java and native masks. Restore any native
-                // mask that was distinct on entry as well.
-                StrictMode.setThreadPolicy(originalPolicy);
-                Binder.setThreadStrictModePolicy(originalNativePolicy);
+                try {
+                    if (receipt == null && scopeInstalled) {
+                        try {
+                            D2OperationPermission.install(previous);
+                        } catch (RuntimeException | Error scopeFailed) {
+                            connection.close();
+                            throw scopeFailed;
+                        }
+                    }
+                } finally {
+                    try {
+                        try {
+                            if (identitySaved) Binder.restoreCallingIdentity(original);
+                        } finally {
+                            try {
+                                Binder.restoreCallingWorkSource(originalWorkSource);
+                            } finally {
+                                try {
+                                    // StrictMode sets both Java and native masks.
+                                    StrictMode.setThreadPolicy(originalPolicy);
+                                } finally {
+                                    Binder.setThreadStrictModePolicy(originalNativePolicy);
+                                }
+                            }
+                        }
+                    } catch (RuntimeException | Error restorationFailed) {
+                        if (receipt != null) D2OperationPermission.poisonThread();
+                        connection.close();
+                        throw restorationFailed;
+                    } finally {
+                        if (receipt != null) {
+                            receipt.retire();
+                            if (scopeInstalled) {
+                                try {
+                                    D2OperationPermission.install(previous);
+                                } catch (RuntimeException | Error scopeFailed) {
+                                    D2OperationPermission.poisonThread();
+                                    connection.close();
+                                    throw scopeFailed;
+                                }
+                            }
+                        }
+                    }
+                }
             }
             if (!oneway) {
-                sendReply(connection, request, reply, handled);
+                sendReply(connection, request, reply, handled, identity);
             }
         } finally {
             data.recycle();
@@ -314,7 +467,8 @@ final class D2BinderSession implements D2Channel.Dispatcher, D2ParcelCodec.Objec
         }
     }
 
-    private void sendReply(D2Channel connection, D2Frame request, Parcel reply, boolean handled)
+    private void sendReply(D2Channel connection, D2Frame request, Parcel reply, boolean handled,
+            DispatchIdentity identity)
             throws IOException {
         D2ParcelCodec.Encoded encoded;
         try {
@@ -326,6 +480,15 @@ final class D2BinderSession implements D2Channel.Dispatcher, D2ParcelCodec.Objec
             encoded = D2ParcelCodec.encode(reply, this, 0, 1);
         }
         try (D2ParcelCodec.Encoded packet = encoded) {
+            if (identity.receipt() != null) {
+                connection.checkAuthority(() -> {
+                    peerCheck.validate();
+                    if (identity.caller() == null || identity.caller().packageName() == null) {
+                        throw new IOException("D2 reply authority no longer verified");
+                    }
+                    return null;
+                });
+            }
             connection.reply(request, packet.data, packet.files);
             packet.sent();
         }

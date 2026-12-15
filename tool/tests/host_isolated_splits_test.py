@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of #131 part B in adapter.packagemanager.AndroidPackageResolver: in-process isolated-split classloading
 for App Bundles whose base declares android:isolatedSplits="true" (e.g. GMS core).
 
@@ -93,17 +94,20 @@ def cut(src, sig):
 
 # The members cut out of AndroidPackageResolver (each slice name -> its signature line).
 SLICES = {
-    "required": "private static boolean hasRequiredSplitTypes(",
+    "required": "private static boolean hasRequiredSplitTypes(android.content.pm.parsing.PackageLite lite)",
+    "requiredTypes": "private static boolean hasRequiredSplitTypes(PackageLite lite, ApkLite base)",
 
     'holder': 'private static final class IsolatedSplits {',
     'failure': 'static final class IsolatedSplitsFailure extends IllegalStateException {',
-    'apply': 'private static boolean applyIsolatedSplits(ApplicationInfo ai)',
+    'apply': 'private static boolean applyIsolatedSplits(ApplicationInfo ai, boolean fresh)',
     'cachefor': 'private static IsolatedSplits isolatedSplitsFor(String dir)',
     'invalidate': 'static void invalidateIsolatedSplits(String apkDir)',
     'derive': 'private static IsolatedSplits deriveIsolatedSplits(File dir)',
     'loader': 'private static String readSplitClassLoaderName(String apkPath)',
-    'normalize': 'private static void normalize(android.content.pm.ComponentInfo ci)',
+    'componentProcess': 'private static void applyComponentProcess(android.content.pm.ComponentInfo ci)',
+    'normalize': 'private static void normalize(android.content.pm.ComponentInfo ci, PackageManagerAdapter.PackageReadRoute route)',
     'query': 'public static List<ResolveInfo> queryActivities(Intent intent, String resolvedType, long flags)',
+    'queryRouted': 'static List<ResolveInfo> queryActivities(Intent intent, String resolvedType, long flags,',
     'collect': 'private static <II extends IntentFilter> void collectComponentMatch(',
     'build': 'private static ResolveInfo buildResolveInfo(',
 }
@@ -150,7 +154,9 @@ package android.content.pm;
 import android.util.SparseArray;
 // Stand-in: the fields the cut code reads or writes.
 public class ApplicationInfo {
+    public static final int FLAG_SYSTEM = 1;
     public static final int PRIVATE_FLAG_ISOLATED_SPLIT_LOADING = 1 << 15;
+    public int flags;
     public String packageName;
     public String sourceDir;
     public String publicSourceDir;
@@ -162,20 +168,32 @@ public class ApplicationInfo {
     public String[] splitClassLoaderNames;
     public SparseArray<int[]> splitDependencies;
     public int privateFlags;
+    public ApplicationInfo() {}
+    public ApplicationInfo(ApplicationInfo o) {
+        flags = o.flags; packageName = o.packageName; sourceDir = o.sourceDir; publicSourceDir = o.publicSourceDir;
+        processName = o.processName; enabled = o.enabled; splitNames = o.splitNames; splitSourceDirs = o.splitSourceDirs;
+        splitPublicSourceDirs = o.splitPublicSourceDirs; splitClassLoaderNames = o.splitClassLoaderNames;
+        splitDependencies = o.splitDependencies; privateFlags = o.privateFlags;
+    }
 }
 '''
 
 STANDINS['android/content/pm/ComponentInfo.java'] = r'''
 package android.content.pm;
-public class ComponentInfo { public ApplicationInfo applicationInfo; public String packageName; public String name; public String processName; public String splitName; public boolean enabled = true; }
+public class ComponentInfo {
+    public ApplicationInfo applicationInfo; public String packageName; public String name; public String processName; public String splitName; public boolean enabled = true;
+    public ComponentInfo() {}
+    public ComponentInfo(ComponentInfo o) { applicationInfo = o.applicationInfo; packageName = o.packageName; name = o.name; processName = o.processName; splitName = o.splitName; enabled = o.enabled; }
+}
 '''
-STANDINS['android/content/pm/ActivityInfo.java'] = 'package android.content.pm;\npublic class ActivityInfo extends ComponentInfo { public String targetActivity; }\n'
-STANDINS['android/content/pm/ServiceInfo.java'] = 'package android.content.pm;\npublic class ServiceInfo extends ComponentInfo { }\n'
-STANDINS['android/content/pm/ProviderInfo.java'] = 'package android.content.pm;\npublic class ProviderInfo extends ComponentInfo { }\n'
+STANDINS['android/content/pm/ActivityInfo.java'] = 'package android.content.pm;\npublic class ActivityInfo extends ComponentInfo { public String targetActivity; public ActivityInfo() {} public ActivityInfo(ActivityInfo o) { super(o); targetActivity = o.targetActivity; } }\n'
+STANDINS['android/content/pm/ServiceInfo.java'] = 'package android.content.pm;\npublic class ServiceInfo extends ComponentInfo { public ServiceInfo() {} public ServiceInfo(ServiceInfo o) { super(o); } }\n'
+STANDINS['android/content/pm/ProviderInfo.java'] = 'package android.content.pm;\npublic class ProviderInfo extends ComponentInfo { public boolean directBootAware; public ProviderInfo() {} public ProviderInfo(ProviderInfo o) { super(o); directBootAware = o.directBootAware; } }\n'
+STANDINS['android/content/pm/PackageManager.java'] = 'package android.content.pm;\npublic class PackageManager { public static final int MATCH_SYSTEM_ONLY = 0x00100000; }\n'
 STANDINS['android/content/pm/ResolveInfo.java'] = r'''
 package android.content.pm;
 import android.content.IntentFilter;
-public class ResolveInfo { public ActivityInfo activityInfo; public ServiceInfo serviceInfo; public ProviderInfo providerInfo; public IntentFilter filter; public int match; public int priority; }
+public class ResolveInfo { public ActivityInfo activityInfo; public ServiceInfo serviceInfo; public ProviderInfo providerInfo; public IntentFilter filter; public int match; public int priority; public boolean isDefault; }
 '''
 STANDINS['android/content/pm/pkg/FrameworkPackageUserState.java'] = r'''
 package android.content.pm.pkg;
@@ -213,11 +231,11 @@ public final class ComponentName { private final String cls; public ComponentNam
 '''
 STANDINS['android/content/Intent.java'] = r'''
 package android.content;
-public class Intent { public String action; public ComponentName component; public ComponentName getComponent() { return component; } }
+public class Intent { public static final String CATEGORY_DEFAULT = "android.intent.category.DEFAULT"; public String action; public ComponentName component; public ComponentName getComponent() { return component; } }
 '''
 STANDINS['android/content/IntentFilter.java'] = r'''
 package android.content;
-public class IntentFilter { public String action; public int getPriority() { return 0; } }
+public class IntentFilter { public String action; public int getPriority() { return 0; } public boolean hasCategory(String c) { return false; } }
 '''
 
 STANDINS['android/content/pm/parsing/ApkLite.java'] = r'''
@@ -531,9 +549,9 @@ def harness(sl):
         'package adapter.packagemanager;\n'
         'import android.content.Intent;\n'
         'import android.content.IntentFilter;\n'
-        'import android.content.pm.ApplicationInfo;\n'
-        'import android.content.pm.PackageParser;\n'
-        'import android.content.pm.ResolveInfo;\n'
+        'import android.content.pm.*;\n'
+        'import android.content.pm.parsing.ApkLite;\n'
+        'import android.content.pm.parsing.PackageLite;\n'
         'import android.content.pm.pkg.FrameworkPackageUserState;\n'
         'import adapter.core.AdapterLog;\n'
         'import java.io.File;\n'
@@ -550,25 +568,30 @@ def harness(sl):
         '    static final ConcurrentHashMap<String, IsolatedSplits> sIsolatedSplits = new ConcurrentHashMap<>();\n'
         '    private static final Object sIsolatedSplitsLock = new Object();\n'
         '    private static long sIsolatedSplitsEpoch;\n'
+        '    private record ForeignCandidate(PackageParser.Package pkg, BmsMinimalPackageRecord record, Object clusterStamp) {}\n'
+        '    private static final ThreadLocal<Map<PackageParser.Package, ForeignCandidate>> sForeignBeforeScope = new ThreadLocal<>();\n'
+        '    private static ForeignCandidate parseAdmittedForeignCandidate(BmsMinimalPackageRecord r, PackageManagerAdapter.PackageReadRoute rt) { return null; }\n'
+        '    private static boolean foreignSplitSnapshotCurrent(ForeignCandidate fc) { return true; }\n'
         '    public static final class DevicePaths { public String[] splitNames; public String[] splitPaths; }\n'
         '    public static final Map<String, DevicePaths> DEVICE_PATHS = new ConcurrentHashMap<>();\n'
         '    public static List<PackageParser.Package> CANDIDATES = new ArrayList<>();\n'
-        '    public static boolean call(ApplicationInfo ai) { return applyIsolatedSplits(ai); }\n'
+        '    public static boolean call(ApplicationInfo ai) { return applyIsolatedSplits(ai, false); }\n'
         '    public static void attach(ApplicationInfo ai, DevicePaths d) {\n'
+        '        boolean freshSplits = false;\n'
         '        ' + sl['block'] + '\n'
         '    }\n'
-        '    private static void applyDevicePaths(ApplicationInfo ai) {\n'
+        '    private static void applyDevicePaths(ApplicationInfo ai, PackageManagerAdapter.PackageReadRoute route) {\n'
         '        if (ai == null) return;\n'
         '        DevicePaths d = DEVICE_PATHS.get(ai.packageName);\n'
         '        if (d != null) attach(ai, d);\n'
         '    }\n'
-        '    private static List<PackageParser.Package> candidatePackages(Intent intent) { return CANDIDATES; }\n'
+        '    private static List<PackageParser.Package> candidatePackages(Intent intent, PackageManagerAdapter.PackageReadRoute route) { return CANDIDATES; }\n'
         '    static boolean enabledFor(android.content.pm.ComponentInfo ci, long flags) { return ci != null; }\n'
         '    private static int matchFilter(IntentFilter f, Intent i, String t) { return f.action != null && f.action.equals(i.action) ? 1 : -1; }\n'
         '    private static int adjustFlags(int flags) { return flags; }\n'
         '    private static boolean currentSplitSnapshot(PackageParser.Package p) { return false; }\n'
-        + '\n'.join(sl[k] for k in ('holder', 'failure', 'apply', 'cachefor', 'invalidate', 'derive', 'required', 'loader', 'normalize',
-                                     'query', 'collect', 'build'))
+        + '\n'.join(sl[k] for k in ('holder', 'failure', 'apply', 'cachefor', 'invalidate', 'derive', 'required', 'requiredTypes', 'loader', 'normalize', 'componentProcess',
+                                     'query', 'queryRouted', 'collect', 'build'))
         + '\n}\n'
     )
 
@@ -971,6 +994,30 @@ def write_tree(base, sl):
     (base / 'src/android/content/pm/split').mkdir(parents=True, exist_ok=True)
     (base / 'src/android/content/pm/split/SplitDependencyLoader.java').write_text(SPLIT_LOADER_STANDIN)
     (base / 'src/adapter/packagemanager').mkdir(parents=True, exist_ok=True)
+    (base / 'src/adapter/packagemanager/PackageManagerAdapter.java').write_text(
+        'package adapter.packagemanager;\n'
+        'final class PackageManagerAdapter {\n'
+        '    record PackageReadRoute(boolean admitted, boolean visibility, boolean content, boolean m403, boolean d2) {}\n'
+        '    static PackageReadRoute packageReadRoute() { return new PackageReadRoute(false, false, false, false, false); }\n'
+        '    static boolean isM403Visible(String name, PackageReadRoute route) { return true; }\n'
+        '    static boolean isCrossUserQuery(PackageReadRoute route) { return false; }\n'
+        '    static String currentSelfPackageName() { return null; }\n'
+        '    static android.content.pm.ApplicationInfo redactApplicationInfoForRoute(android.content.pm.ApplicationInfo info, PackageReadRoute route) { return info; }\n'
+        '}\n'
+        'class BmsInstallationIdentity { String packageName, codePath; int uid; }\n'
+        'class BmsMinimalPackageRecord {\n'
+        '    enum Status { PRESENT, ABSENT, DENIED, READ_FAILED, DISABLED }\n'
+        '    Status status() { return Status.ABSENT; }\n'
+        '    BmsInstallationIdentity identity() { return null; }\n'
+        '    void requireSame(BmsMinimalPackageRecord other) {}\n'
+        '}\n'
+        'final class GmsPackageQueries {\n'
+        '    static boolean foreignCoreCandidate(String n, PackageManagerAdapter.PackageReadRoute r) { return false; }\n'
+        '    static BmsMinimalPackageRecord admittedForeignRecord(String n, PackageManagerAdapter.PackageReadRoute r) { return new BmsMinimalPackageRecord(); }\n'
+        '    static java.util.List<BmsMinimalPackageRecord> admittedForeignCoreRecords(PackageManagerAdapter.PackageReadRoute r) { return java.util.Collections.emptyList(); }\n'
+        '    static java.util.List<String> visibleCoreCataloguePackages(PackageManagerAdapter.PackageReadRoute r) { return java.util.Collections.emptyList(); }\n'
+        '    static <T> T foreignCoreRead(java.util.function.Supplier<T> read, T notFound) { return read.get(); }\n'
+        '}\n')
     (base / 'src/adapter/packagemanager/HostResolver.java').write_text(harness(sl))
     (base / 'src/adapter/packagemanager/Main.java').write_text(MAIN.replace('@@CONTRACT@@', contract_java()))
 
@@ -1048,12 +1095,12 @@ MUTATIONS = [
      'if (name == null || com.android.internal.os.ClassLoaderFactory.isValidClassLoaderName(name)) {', 'if (true) {'),
     ('loader read from the first depth-2 element, whatever its name', 'loader', '&& "application".equals(p.getName())', ''),
     ('loader read from an application element at any depth', 'loader', 'p.getDepth() == 2', 'p.getDepth() >= 2'),
-    ('call site: negation dropped', 'block', 'if (!applyIsolatedSplits(ai) && ai.splitSourceDirs == null) {',
-     'if (applyIsolatedSplits(ai) && ai.splitSourceDirs == null) {'),
+    ('call site: negation dropped', 'block', 'if (!applyIsolatedSplits(ai, freshSplits) && ai.splitSourceDirs == null) {',
+     'if (applyIsolatedSplits(ai, freshSplits) && ai.splitSourceDirs == null) {'),
     ('call site: non-isolated attach also after B', 'block',
-     'if (!applyIsolatedSplits(ai) && ai.splitSourceDirs == null) {', 'if (ai.splitSourceDirs == null) { applyIsolatedSplits(ai);'),
+     'if (!applyIsolatedSplits(ai, freshSplits) && ai.splitSourceDirs == null) {', 'if (ai.splitSourceDirs == null) { applyIsolatedSplits(ai, freshSplits);'),
     ('call site: a torn copy trusted as wired', 'block',
-     'if (!applyIsolatedSplits(ai) && ai.splitSourceDirs == null) {', 'if (ai.splitSourceDirs == null && !applyIsolatedSplits(ai)) {'),
+     'if (!applyIsolatedSplits(ai, freshSplits) && ai.splitSourceDirs == null) {', 'if (ai.splitSourceDirs == null && !applyIsolatedSplits(ai, freshSplits)) {'),
     ('call site: legacy idempotence guard dropped', 'block', ' && ai.splitSourceDirs == null', ''),
     ('call site: no monitor', 'block', 'synchronized (ai) {', '{'),
     ('query boundary: failure not caught', 'build', '} catch (IsolatedSplitsFailure e) {', '} catch (UnsupportedOperationException e) {'),

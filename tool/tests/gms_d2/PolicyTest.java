@@ -44,6 +44,26 @@ public final class PolicyTest {
         check(D2ServiceRouter.route(true, null, "one", "toy.client", "one")
                 == Route.UNAVAILABLE, "missing caller package cannot route");
 
+        // PR-M1-a: OH hosts every GMS Chimera process label in GMS's one D2 process.
+        String gms = "com.google.android.gms";
+        check(gms.equals(D2ServiceRouter.hostProcess(true, gms, gms + ".persistent")),
+                "a GMS Chimera process label is hosted by GMS's D2 process");
+        check((gms + ".persistent").equals(D2ServiceRouter.hostProcess(false, gms, gms + ".persistent")),
+                "the host mapping needs D2");
+        check("com.android.vending:background".equals(D2ServiceRouter.hostProcess(true,
+                "com.android.vending", "com.android.vending:background")),
+                "Vending :background keeps its own verified process");
+        check(D2ServiceRouter.route(true, gms, gms, gms, D2ServiceRouter.hostProcess(true, gms, gms + ".ui"))
+                == Route.LOCAL, "a GMS self-bind to a Chimera process stays in process");
+        check(D2ServiceRouter.route(true, "com.android.vending", "com.android.vending", gms,
+                D2ServiceRouter.hostProcess(true, gms, gms + ".unstable")) == Route.REMOTE,
+                "another package reaches a GMS Chimera service remotely");
+        check(D2ServiceRouter.route(true, "com.android.vending", "com.android.vending", "com.android.vending",
+                D2ServiceRouter.hostProcess(true, "com.android.vending", "com.android.vending:background"))
+                == Route.REMOTE, "Vending main does not host its :background services");
+        check(gms.equals(D2ServiceRouter.hostProcess(true, gms, gms + ".host")),
+                "an application android:process label is hosted by GMS's registered process too");
+
         check(D2ServiceRouter.authorize(caller, client, open, allows) == caller, "caller passed intact");
         check(D2ServiceRouter.authorize(owner, server, closed, allows) == owner, "owner may bind private");
         denied(() -> D2ServiceRouter.authorize(null, client, open, allows), "missing kernel creds");

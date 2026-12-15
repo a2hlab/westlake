@@ -12,6 +12,9 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.IdentityHashMap;
+import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
@@ -85,29 +88,46 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
         this.ownerCheck = ownerCheck;
     }
 
-    private static final class Authority {
-        // Binder calls into the platform may ignore thread interruption. Bound
-        // the number that can still be running after the handshake times out.
-        static final ThreadPoolExecutor WORKERS = new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
+    private static ThreadPoolExecutor authorityWorkers(String name) {
+        return new ThreadPoolExecutor(4, 4, 0, TimeUnit.SECONDS,
                 new ArrayBlockingQueue<>(8), action -> {
-                    Thread thread = new Thread(action, "D2 handshake authority");
+                    Thread thread = new Thread(action, name);
                     thread.setDaemon(true);
                     return thread;
                 });
     }
 
+    private static final class Authority {
+        // Platform IPC may continue after cancellation. Keep the residual work bounded.
+        static final ThreadPoolExecutor WORKERS = authorityWorkers("D2 handshake authority");
+    }
+
+    private static final class DispatchAuthority {
+        static final ThreadPoolExecutor WORKERS = authorityWorkers("D2 dispatch authority");
+    }
+
+    static <T> T checkAuthority(Callable<T> check, long deadline) throws IOException {
+        return beforeDeadline(check, unused -> {}, deadline, DispatchAuthority.WORKERS);
+    }
+
     /** A failed handshake hands cleanup off without retaining its socket or admission slot. */
     private static final class Cleanup implements AutoCloseable {
-        private static final int CAPACITY = 32;
+        static final int CAPACITY = 128; // 2 * D2RemoteServiceBindings.MAX_SERVER_SESSIONS (verified by host test)
         private static final Semaphore SLOTS = new Semaphore(CAPACITY);
         private static final ThreadPoolExecutor WORKERS = new ThreadPoolExecutor(
-                4, 4, 0, TimeUnit.SECONDS, new ArrayBlockingQueue<>(CAPACITY), action -> {
+                4, 4, 10, TimeUnit.SECONDS, new ArrayBlockingQueue<>(CAPACITY), action -> {
                     Thread thread = new Thread(action, "D2 abandoned binding cleanup");
                     thread.setDaemon(true);
                     return thread;
                 });
 
+        static {
+            WORKERS.allowCoreThreadTimeOut(true);
+        }
+
         private Runnable action;
+        private final java.util.concurrent.atomic.AtomicBoolean closed =
+                new java.util.concurrent.atomic.AtomicBoolean();
 
         Cleanup() throws IOException {
             if (!SLOTS.tryAcquire()) throw new IOException("D2 binding cleanup is busy");
@@ -123,17 +143,32 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
 
         @Override
         public void close() {
+            closeWith(WORKERS);
+        }
+
+        void closeWith(java.util.concurrent.Executor executor) {
+            if (!closed.compareAndSet(false, true)) return;
             if (action == null) {
                 release();
                 return;
             }
-            WORKERS.execute(() -> {
+            try {
+                executor.execute(() -> {
+                    try {
+                        action.run();
+                    } finally {
+                        release();
+                    }
+                });
+            } catch (RuntimeException busy) {
                 try {
                     action.run();
+                } catch (RuntimeException ignored) {
+                    // Inline fallback must never mask the caller's exception or leak SLOTS.
                 } finally {
                     release();
                 }
-            });
+            }
         }
     }
 
@@ -147,13 +182,18 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
 
     private record Published(D2Channel.Dispatcher dispatcher, boolean nullBinding) {}
 
-    private static <T> T beforeDeadline(Callable<T> operation, Consumer<T> dispose, long deadline)
+    static <T> T beforeDeadline(Callable<T> operation, Consumer<T> dispose, long deadline)
             throws IOException {
+        return beforeDeadline(operation, dispose, deadline, Authority.WORKERS);
+    }
+
+    static <T> T beforeDeadline(Callable<T> operation, Consumer<T> dispose, long deadline,
+            ThreadPoolExecutor workers) throws IOException {
         D2UnixSocket.remainingMillis(deadline);
         CompletableFuture<T> result = new CompletableFuture<>();
         Future<?> job;
         try {
-            job = Authority.WORKERS.submit(() -> {
+            job = workers.submit(() -> {
                 try {
                     D2UnixSocket.remainingMillis(deadline);
                     T value = operation.call();
@@ -188,7 +228,7 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
                     dispose.accept(result.getNow(null));
                 }
                 job.cancel(true);
-                Authority.WORKERS.purge();
+                workers.purge();
             }
         }
     }
@@ -212,18 +252,94 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
     record Opened(D2Channel channel, boolean nullBinding) {}
 
     private static final int CONNECTED = 0, NULL = 1, ACCEPTED = 2;
+    private record HandshakeReply(int outcome, UUID nonce) {}
+    private static final Map<D2UnixSocket, ConnectionProof> connectionProofs =
+            new IdentityHashMap<>();
 
-    private static int readReply(D2UnixSocket socket, Kind kind, Verification owner,
+    private static boolean trustedClass(Class<?> candidate, String name) {
+        return candidate.getClassLoader() == D2SocketTransport.class.getClassLoader()
+                && candidate.getName().equals(name);
+    }
+
+    private static final class ConnectionProof {
+        private final D2UnixSocket socket;
+        private final Peer peer;
+        private final D2Channel.Dispatcher dispatcher;
+        private final UUID localNonce;
+        private final UUID remoteNonce;
+        private D2Channel owner;
+
+        private ConnectionProof(D2UnixSocket socket, Peer peer, D2Channel.Dispatcher dispatcher,
+                UUID localNonce, UUID remoteNonce) {
+            Class<?> issuer = StackWalker.getInstance(
+                    StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass();
+            if (issuer != D2SocketTransport.class && issuer != ClientHandshake.class) {
+                throw new SecurityException("D2 connection proof requires the framework handshake");
+            }
+            this.socket = socket;
+            this.peer = peer;
+            this.dispatcher = dispatcher;
+            this.localNonce = java.util.Objects.requireNonNull(localNonce);
+            this.remoteNonce = java.util.Objects.requireNonNull(remoteNonce);
+            synchronized (connectionProofs) {
+                if (connectionProofs.putIfAbsent(socket, this) != null) {
+                    throw new SecurityException("D2 socket already has a connection proof");
+                }
+            }
+        }
+
+    }
+
+    record ConnectionNonces(UUID local, UUID remote) {}
+
+    static ConnectionNonces claimConnectionProof(Object credential, D2Channel channel,
+            D2UnixSocket socket, Peer peer, D2Channel.Dispatcher dispatcher) throws IOException {
+        synchronized (connectionProofs) {
+            ConnectionProof proof = connectionProofs.get(socket);
+            if (proof == null || proof != credential || proof.owner != null
+                    || proof.socket != socket || proof.peer != peer || proof.dispatcher != dispatcher
+                    || StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE)
+                            .getCallerClass() != D2Channel.class) {
+                throw new IOException("D2 connection proof does not belong to this channel");
+            }
+            proof.owner = channel;
+            return new ConnectionNonces(proof.localNonce, proof.remoteNonce);
+        }
+    }
+
+    static boolean ownsConnectionProof(D2UnixSocket socket, Object credential, D2Channel channel) {
+        synchronized (connectionProofs) {
+            ConnectionProof proof = connectionProofs.get(socket);
+            return proof != null && proof == credential && proof.owner == channel;
+        }
+    }
+
+    static void retireConnectionProof(D2UnixSocket socket, Object credential, D2Channel channel) {
+        synchronized (connectionProofs) {
+            if (ownsConnectionProof(socket, credential, channel)) connectionProofs.remove(socket);
+        }
+    }
+
+    private static HandshakeReply readReply(D2UnixSocket socket, Kind kind, Verification owner,
             long deadline, boolean first) throws IOException {
         int outcome;
+        UUID nonce = null;
+        boolean scoped = adapter.core.GmsD2Feature.enabled();
         try (D2Frame reply = socket.receiveHandshake(deadline)) {
             if (reply == null) throw new IOException("D2 service closed during authentication");
             if (reply.type == D2Frame.ERROR && reply.payload.length == 0) {
                 outcome = -1;
-            } else if (reply.type == D2Frame.HELLO_ACK && reply.payload.length == 0) {
+            } else if (scoped && reply.type == D2Frame.HELLO_ACK && reply.payload.length == 17
+                    && (reply.payload[0] == CONNECTED
+                            || (kind == Kind.SERVICE && reply.payload[0] == NULL))) {
+                outcome = reply.payload[0];
+                nonce = D2Frame.readNonce(new DataInputStream(
+                        new ByteArrayInputStream(reply.payload, 1, 16)));
+            } else if (!scoped && reply.type == D2Frame.HELLO_ACK && reply.payload.length == 0) {
                 outcome = CONNECTED;
             } else if (kind == Kind.SERVICE && reply.type == D2Frame.HELLO_ACK
-                    && reply.payload.length == 1 && (reply.payload[0] == NULL || reply.payload[0] == ACCEPTED)) {
+                    && reply.payload.length == 1
+                    && ((!scoped && reply.payload[0] == NULL) || reply.payload[0] == ACCEPTED)) {
                 outcome = reply.payload[0];
             } else {
                 throw new IOException("Invalid D2 bind reply");
@@ -241,7 +357,7 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
             throw unavailable;
         }
         if (outcome < 0) throw new SecurityException("D2 service denied binding");
-        return outcome;
+        return new HandshakeReply(outcome, nonce);
     }
 
     private static long publicationDeadline() {
@@ -252,27 +368,37 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
         private final D2UnixSocket socket;
         private final Peer peer;
         private final Verification owner;
-        private final int admission;
+        private final HandshakeReply admission;
+        private final UUID localNonce;
         private final long deadline;
         private boolean consumed;
 
-        ClientHandshake(D2UnixSocket socket, Peer peer, Verification owner, int admission, long deadline) {
+        private ClientHandshake(D2UnixSocket socket, Peer peer, Verification owner, HandshakeReply admission,
+                UUID localNonce, long deadline) {
+            if (localNonce != null && StackWalker.getInstance(
+                    StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass() != D2SocketTransport.class) {
+                throw new SecurityException("D2 client proof requires the framework handshake");
+            }
             this.socket = socket;
             this.peer = peer;
             this.owner = owner;
             this.admission = admission;
+            this.localNonce = localNonce;
             this.deadline = deadline;
         }
 
         Opened finish() throws IOException {
-            int outcome = admission == ACCEPTED ? readReply(socket, kind, owner, deadline, false) : admission;
-            if (outcome == ACCEPTED) throw new IOException("Duplicate D2 admission reply");
+            HandshakeReply reply = admission.outcome() == ACCEPTED
+                    ? readReply(socket, kind, owner, deadline, false) : admission;
+            if (reply.outcome() == ACCEPTED) throw new IOException("Duplicate D2 admission reply");
             synchronized (this) {
                 if (consumed) throw new IOException("D2 handshake already closed");
                 D2UnixSocket.remainingMillis(deadline);
-                D2Channel channel = new D2Channel(socket, peer, dispatch);
+                ConnectionProof proof = localNonce == null ? null
+                        : new ConnectionProof(socket, peer, dispatch, localNonce, reply.nonce());
+                D2Channel channel = new D2Channel(socket, peer, dispatch, null, null, proof);
                 consumed = true;
-                return new Opened(channel, outcome == NULL);
+                return new Opened(channel, reply.outcome() == NULL);
             }
         }
 
@@ -305,23 +431,39 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
     }
 
     ClientHandshake begin(App caller, Target target, long deadline) throws IOException {
-        D2UnixSocket socket = D2UnixSocket.connect(address.apply(target), deadline);
+        return begin(caller, target, deadline, false, false);
+    }
+
+    ClientHandshake begin(App caller, Target target, long deadline, boolean reportUnavailable,
+            boolean boundPublication) throws IOException {
+        if (adapter.core.GmsD2Feature.enabled() && !trustedClass(StackWalker.getInstance(
+                StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass(),
+                "adapter.activity.D2AndroidHandleTransport")) {
+            throw new IOException("D2 client handshake has no framework authority");
+        }
+        D2UnixSocket socket = D2UnixSocket.connect(address.apply(target), deadline, reportUnavailable);
         try {
             Peer peer = socket.peer();
-            D2ServiceRouter.requireOwner(peer, target);
+            try {
+                D2ServiceRouter.requireOwner(peer, target);
+            } catch (SecurityException mismatch) {
+                throw new IOException("D2 service socket owner unverified", mismatch);
+            }
             Verification owner = beforeDeadline(() -> ownerCheck.verify(socket, peer, target),
                     unused -> {}, deadline);
+            UUID localNonce = adapter.core.GmsD2Feature.enabled() ? UUID.randomUUID() : null;
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (DataOutputStream out = new DataOutputStream(bytes)) {
                 out.writeByte(kind.ordinal());
                 out.writeUTF(caller.packageName);
                 out.writeUTF(target.component);
                 out.writeUTF(action);
+                if (localNonce != null) D2Frame.writeNonce(out, localNonce);
             }
             socket.sendHandshake(new D2Frame(D2Frame.HELLO, 0, 0, 0, bytes.toByteArray()), deadline);
-            int reply = readReply(socket, kind, owner, deadline, true);
-            return new ClientHandshake(socket, peer, owner, reply,
-                    reply == ACCEPTED ? publicationDeadline() : deadline);
+            HandshakeReply reply = readReply(socket, kind, owner, deadline, true);
+            return new ClientHandshake(socket, peer, owner, reply, localNonce,
+                    reply.outcome() == ACCEPTED && !boundPublication ? publicationDeadline() : deadline);
         } catch (IOException | RuntimeException | Error e) {
             socket.close();
             throw e;
@@ -341,13 +483,29 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
 
     static D2Channel accept(D2UnixSocket socket, App owner, String process, Services services,
             long deadline, Runnable retired, Executor publications) throws IOException {
+        return accept(socket, owner, process, services, deadline, retired, publications, null);
+    }
+
+    static D2Channel accept(D2UnixSocket socket, App owner, String process, Services services,
+            long deadline, Runnable retired, Executor publications, Consumer<D2Channel> onActivated)
+            throws IOException {
         Admission admission = null;
         try {
+            if (adapter.core.GmsD2Feature.enabled()) {
+                Class<?> callerClass = StackWalker.getInstance(
+                        StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass();
+                if (!trustedClass(callerClass, "adapter.activity.D2RemoteServiceBindings")
+                        || !trustedClass(services.getClass(),
+                                "adapter.activity.D2RemoteServiceBindings$RuntimeServices")) {
+                    throw new IOException("D2 server handshake has no framework authority");
+                }
+            }
             Peer peer = socket.peer();
             Kind kind;
             String callerPackage;
             String component;
             String action;
+            UUID remoteNonce;
             try (D2Frame hello = socket.receiveHandshake(deadline)) {
                 if (hello == null) throw new IOException("D2 client closed during authentication");
                 if (hello.type != D2Frame.HELLO) throw new IOException("Expected D2 HELLO");
@@ -359,6 +517,7 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
                 callerPackage = in.readUTF();
                 component = in.readUTF();
                 action = in.readUTF();
+                remoteNonce = adapter.core.GmsD2Feature.enabled() ? D2Frame.readNonce(in) : null;
                 if (in.read() != -1) throw new IOException("Extra D2 HELLO data");
             }
             admission = beforeDeadline(() -> {
@@ -404,7 +563,8 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
                 // Queue before acknowledging acceptance. The worker cannot publish until
                 // this thread has sent the intermediate reply.
                 CompletableFuture<Long> acknowledged = new CompletableFuture<>();
-                publications.execute(() -> finishPublication(socket, accepted, acknowledged, retired));
+                publications.execute(() -> finishPublication(
+                        socket, accepted, acknowledged, retired, onActivated, remoteNonce));
                 admission = null;
                 try {
                     socket.sendHandshake(new D2Frame(D2Frame.HELLO_ACK, 0, 0, 0, BIND_ACCEPTED), deadline);
@@ -417,7 +577,8 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
                 return null;
             }
             D2Channel channel = activate(socket, peer, admission.dispatcher,
-                    admission.nullBinding, deadline, retired, admission.cleanup);
+                    admission.nullBinding, deadline, retired, admission.cleanup, remoteNonce);
+            if (onActivated != null) onActivated.accept(channel);
             admission = null;
             return channel;
         } catch (SecurityException failure) {
@@ -449,7 +610,12 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
     }
 
     private static void finishPublication(D2UnixSocket socket, Admission accepted,
-            CompletableFuture<Long> acknowledged, Runnable retired) {
+            CompletableFuture<Long> acknowledged, Runnable retired, Consumer<D2Channel> onActivated,
+            UUID remoteNonce) {
+        if (remoteNonce != null && StackWalker.getInstance(
+                StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass() != D2SocketTransport.class) {
+            throw new SecurityException("D2 publication requires the framework handshake");
+        }
         boolean active = false;
         long deadline = acknowledged.join();
         try {
@@ -462,8 +628,9 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
                 accepted.identity.validate();
                 return null;
             }, unused -> {}, deadline);
-            activate(socket, peer, result.dispatcher, result.nullBinding, deadline, retired,
-                    accepted.cleanup);
+            D2Channel channel = activate(socket, peer, result.dispatcher, result.nullBinding, deadline, retired,
+                    accepted.cleanup, remoteNonce);
+            if (onActivated != null) onActivated.accept(channel);
             active = true;
         } catch (SecurityException denied) {
             reject(socket, deadline);
@@ -482,10 +649,27 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
     }
 
     private static D2Channel activate(D2UnixSocket socket, Peer peer, D2Channel.Dispatcher dispatcher,
-            boolean nullBinding, long deadline, Runnable retired, Cleanup cleanup) throws IOException {
-        socket.sendHandshake(new D2Frame(D2Frame.HELLO_ACK, 0, 0, 0,
-                nullBinding ? NULL_BINDING : EMPTY), deadline);
-        return new D2Channel(socket, peer, dispatcher, retired, cleanup::close);
+            boolean nullBinding, long deadline, Runnable retired, Cleanup cleanup, UUID remoteNonce)
+            throws IOException {
+        UUID localNonce = null;
+        byte[] reply = nullBinding ? NULL_BINDING : EMPTY;
+        if (remoteNonce != null) {
+            if (StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass()
+                    != D2SocketTransport.class) {
+                throw new SecurityException("D2 server proof requires the framework handshake");
+            }
+            localNonce = UUID.randomUUID();
+            var payload = new ByteArrayOutputStream(17);
+            try (var out = new DataOutputStream(payload)) {
+                out.writeByte(nullBinding ? NULL : CONNECTED);
+                D2Frame.writeNonce(out, localNonce);
+            }
+            reply = payload.toByteArray();
+        }
+        socket.sendHandshake(new D2Frame(D2Frame.HELLO_ACK, 0, 0, 0, reply), deadline);
+        ConnectionProof proof = localNonce == null ? null
+                : new ConnectionProof(socket, peer, dispatcher, localNonce, remoteNonce);
+        return new D2Channel(socket, peer, dispatcher, retired, cleanup::close, proof);
     }
 
     private static void reject(D2UnixSocket socket, long deadline) {

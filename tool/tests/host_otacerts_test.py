@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of the otacerts group (R-AOSP-011): build/build_aosp_fwk.sh --group=otacerts and
 build/inner/aosp_fwk/compile_fw_otacerts.sh, run for real in a fixture tree (2026-11-19, Master #153 B1).
 
@@ -16,7 +17,7 @@ helper with NO_APPLY=1.
 3. A real group build: m otacerts runs once, out/aosp_fwk/otacerts/otacerts.zip is the module's zip, the check passes.
 4. The content guard: an extra zip entry, or a certificate that differs from the source, fails the build.
 5. The default-certificate guard: a PRODUCT_DEFAULT_DEV_CERTIFICATE assignment in the repo product file or in the copy
-   installed in the AOSP tree fails the preflight; a comment naming the variable does not (CI preflight).
+   installed in the AOSP tree fails the preflight; a comment naming the variable does not (CI host run ota2).
 --selftest-mutations: each mutation of the group helper or Phase 0 copy must make the test fail.
 Needs bash >= 4 (build/config.sh uses declare -A): TEST_BASH, else bash on PATH; without it the test SKIPs (rc 77,
 hostreq.py), and a TEST_BASH that is not bash >= 4 FAILS (T63).
@@ -42,8 +43,8 @@ PATCH_SOURCE = 'src/framework/zygote-x/java/OhZygoteConnection.java'
 FIXTURE_SOURCE = b'// Phase 0 source copy fixture\n'
 PHASE0_MARKER = 'aosp/.adapter_applied/aosp_fwk'
 PATCH_TARGET = 'frameworks/base/core/java/com/android/internal/os/OhZygoteConnection.java'
-PHASE0_MANIFEST = 'build/inner/aosp_fwk/aosp-fwk-6b34a8d4.sha256'
-PHASE0_SIGNATURE = '6b34a8d4ef319662477ee538a6e29c26'
+PHASE0_MANIFEST = 'build/inner/aosp_fwk/aosp-fwk-fb6bbb9e.sha256'
+PHASE0_SIGNATURE = 'fb6bbb9e6c1d3b99685afa24cba91a7e'
 PHASE0_DRY_RUN_GATE = '        if [ "${DRY_RUN:-0}" = 1 ]; then\n            return 0\n        fi'
 DARWIN_GNUBIN = '/opt/homebrew/opt/coreutils/libexec/gnubin'
 BASH = os.environ.get('TEST_BASH') or shutil.which('bash')
@@ -81,12 +82,12 @@ def pin_phase0_fixture(td, source, wrong_target_digest):
                                   script, flags=re.M | re.S)
         if matches != 1:
             raise ValueError(f'expected one Phase 0 fixture roster for {name}')
-    if script.count(PHASE0_SIGNATURE) != 1 or script.count('local -r manifest_count=15') != 1:
+    if script.count(PHASE0_SIGNATURE) != 1 or script.count('local -r manifest_count=19') != 1:
         raise ValueError('Phase 0 fixture pins no longer match the real helper')
     target_digest = '0' * 64 if wrong_target_digest else hashlib.sha256(source).hexdigest()
     (td / PHASE0_MANIFEST).write_text(f'{target_digest}  {PATCH_TARGET}  -\n')
     helper.write_text(script.replace(PHASE0_SIGNATURE, hashlib.md5(source, usedforsecurity=False).hexdigest())
-                      .replace('local -r manifest_count=15', 'local -r manifest_count=1'))
+                      .replace('local -r manifest_count=19', 'local -r manifest_count=1'))
 
 
 def fixture(root, td, installed_mk=None, repo_mk_extra='', apply_phase0=False, corrupt_phase0=False,

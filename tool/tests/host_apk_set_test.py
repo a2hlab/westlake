@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# host-suite: darwin-safe
 """Host test of the APK-set check in libbms (#131 AdapterCheckApkSet; GMS part A: the isolated-split switch,
 AdapterCheckIsolatedSet) and of libapk_installer's isolated-split facts reader (apk_isolated_facts.cpp).
 No device, no OH build.  The libbms functions are taken verbatim from the + lines of
@@ -142,15 +143,6 @@ inline int unzReadCurrentFile(unzFile, void *, unsigned) { return -1; }
 inline int unzCloseCurrentFile(unzFile) { return 0; }
 inline int unzClose(unzFile) { return 0; }
 '''
-# libbms reads its switch through OH's parameter API; the host stands in for it
-PARAM_STUB = r'''#include <string>
-static bool g_isolatedSwitch = false;
-namespace OHOS { namespace system {
-inline bool GetBoolParameter(const std::string &key, bool def) {
-    return key == "persist.nanhaiplus.bms.isolated_splits" ? g_isolatedSwitch : def;
-}
-} }
-'''
 
 OLD131 = open(Path(__file__).with_name("host_apk_set_131_cases.inc")).read() \
     if Path(__file__).with_name("host_apk_set_131_cases.inc").exists() else None
@@ -164,7 +156,7 @@ CHECKSET_MAIN = r'''#include <cctype>
 #include <vector>
 #include "nlohmann/json.hpp"
 #include "oh_adapter_log.h"
-#include "param_stub.h"
+#include <optional>
 #define BMS_TAG_INSTALLER 0
 #include "checkset_extract.inc"
 using json = nlohmann::json;
@@ -211,8 +203,7 @@ static void expect(const std::string &what, std::vector<json> ms, bool want, con
     for (auto &m : ms) members.emplace_back("/t/m" + std::to_string(i++) + ".apk", m);
     std::vector<const AdapterApkMember *> splits; std::string abi = "unset";
     std::fprintf(stderr, "--- %s\n", what.c_str());
-    g_isolatedSwitch = false;
-    bool got = AdapterCheckApkSet(members, splits, abi, nullptr);
+    bool got = AdapterCheckApkSet(members, splits, abi, nullptr, false);
     bool ok = got == want && (!got || abi == wantAbi);
     n++; if (!ok) fails++;
     std::printf("%s  %s\n", ok ? "PASS" : "FAIL", what.c_str());
@@ -230,8 +221,7 @@ static bool runSet(const std::string &what, std::vector<M> ms, bool on, bool wit
     }
     std::vector<const AdapterApkMember *> splits; std::string abi;
     std::fprintf(stderr, "--- %s\n", what.c_str());
-    g_isolatedSwitch = on;
-    return AdapterCheckApkSet(members, splits, abi, withFn ? factsFn : nullptr);
+    return AdapterCheckApkSet(members, splits, abi, withFn ? factsFn : nullptr, on);
 }
 static void iso(const std::string &what, std::vector<M> ms, bool want, bool on = true, bool withFn = true) {
     bool got = runSet(what, ms, on, withFn);
@@ -315,8 +305,7 @@ static json CF(const char *cfg) { json j = json::object(); j["configForSplit"] =
         {[] { M m = B(); m.facts = json{{"__error", -3}}; return m; }(), C("config.en")}, true);
     // ---- native libraries (review r2): strict only with the switch on and the facts entry present; off = main ----
     auto libs = [](const char *what, bool sw, bool haveFacts, bool wantStrict) {
-        g_isolatedSwitch = sw;
-        const bool s = AdapterStrictLibs(haveFacts ? factsFn : nullptr);
+        const bool s = AdapterStrictLibs(haveFacts ? factsFn : nullptr, sw);
         const bool ok = s == wantStrict && AdapterLibsAbiArg("arm64-v8a", s) == (wantStrict ? "strict:arm64-v8a" : "arm64-v8a");
         n++; if (!ok) fails++;
         std::printf("%s  %s\n", ok ? "PASS" : "FAIL", what);
@@ -457,7 +446,7 @@ ENTRY_MAIN = r'''// AXML members -> the real C entry -> main's set check and thi
 #include <vector>
 #include "nlohmann/json.hpp"
 #include "oh_adapter_log.h"
-#include "param_stub.h"
+#include <optional>
 #include "apk_isolated_facts.h"
 #define BMS_TAG_INSTALLER 0
 namespace oldv {
@@ -508,8 +497,8 @@ int main(int argc, char **argv) {
         }
         std::fprintf(stderr, "--- %s %s\n", mode.c_str(), name.c_str());
         auto oldCheck = [](auto &m, auto &s, auto &a) { return oldv::AdapterCheckApkSet(m, s, a); };
-        auto newOff = [](auto &m, auto &s, auto &a) { g_isolatedSwitch = false; return newv::AdapterCheckApkSet(m, s, a, hostFacts); };
-        auto newOn = [](auto &m, auto &s, auto &a) { g_isolatedSwitch = true; return newv::AdapterCheckApkSet(m, s, a, hostFacts); };
+        auto newOff = [](auto &m, auto &s, auto &a) { return newv::AdapterCheckApkSet(m, s, a, hostFacts, false); };
+        auto newOn = [](auto &m, auto &s, auto &a) { return newv::AdapterCheckApkSet(m, s, a, hostFacts, true); };
         if (corpus) {
             if (!entryOk) { std::printf("FAIL  CORPUS entry failed for %s\n", name.c_str()); fails++; n++; continue; }
             const std::string o = decide<oldv::AdapterApkMember>(ms, oldCheck);
@@ -838,7 +827,7 @@ ENTRY_SETS = [  # (name, accept?, [(split or None, [extra manifest attrs], child
      [(None, [("isolatedSplits", "bool", "true"), ("isSplitRequired", "bool", "true")], [])]),
 ]
 
-CHECKSET_CASES = 38 + 40 + 3
+CHECKSET_CASES = 38 + 43
 FACTS_CASES_N = len(FACTS_CASES) + 2
 
 
@@ -1169,7 +1158,6 @@ def run(tree, corpus):
         (td / "stubs/oh_adapter_log.h").write_text(LOG_STUB)
         (td / "stubs/hilog/log.h").write_text("#pragma once\n")
         (td / "stubs/unzip.h").write_text(UNZIP_STUB)
-        (td / "param_stub.h").write_text(PARAM_STUB)
         jni = tree / JNI
         inc = ["-I", str(td), "-I", str(td / "stubs"), "-I", str(jni), "-I", str(tree / JSON_INC)]
         base = ["-std=c++17", "-O0", "-w"]
@@ -1372,7 +1360,7 @@ def run(tree, corpus):
         lines = [l.strip() for l in added.splitlines()]
         block = ['AdapterFactsFn adapterFactsFn = reinterpret_cast<AdapterFactsFn>(dlsym(handle, "oh_adapter_apk_isolated_facts"));',
                  "std::vector<const AdapterApkMember *> adapterSplits;", "std::string adapterPackageAbi;",
-                 "if (!AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn)) {",
+                 "if (!AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, gmsSwitch)) {",
                  "return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;", "}"]
         at = [k for k in range(len(lines)) if lines[k:k + len(block)] == block]
         writes = [k for k, l in enumerate(lines) if "installd->CreateBundleDir(" in l]
@@ -1392,10 +1380,12 @@ def run(tree, corpus):
                 not any(l.startswith("return") and l != "return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;"
                         for l in first_check) and \
                 sum("AdapterCheckApkSet(adapterMembers" in l for l in lines) == 3 and \
+                sum("AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, gmsSwitch)" in l
+                    for l in lines) == 3 and \
                 len(rechecks) == 2 and binding in between and rechecks[0] < between.index(binding) < rechecks[1]
         res["ORDER the set check runs before the first CreateBundleDir"] = ok
         # native libraries (review r2): both extractions pass the strict-or-plain ABI; a strict base failure refuses
-        want = ["const bool adapterStrictLibs = AdapterStrictLibs(adapterFactsFn);",
+        want = ["const bool adapterStrictLibs = AdapterStrictLibs(adapterFactsFn, gmsSwitch);",
                 "epLibs.cpuAbi = AdapterLibsAbiArg(primaryAbi, adapterStrictLibs);",
                 "epSplitLibs.cpuAbi = AdapterLibsAbiArg(splitAbi, adapterStrictLibs);"]
         k = next((i for i, l in enumerate(lines) if l == "if (ec != ERR_OK && adapterStrictLibs) {"), -1)
@@ -1555,9 +1545,9 @@ MUTATIONS = [
     ("extract: strict ignored", INST, "    if (strict && !complete) {", "    if (false) {", "EXTRACT a read error inside a library -> failure [strict]"),
     ("extract: strict always (switch off not as main)", INST, 'const bool strict = primaryAbiArg.rfind("strict:", 0) == 0;',
      "const bool strict = !primaryAbiArg.empty();", "EXTRACT a read error inside a library -> failure [switch off: as main]"),
-    ("libbms: strict ignored when the switch is on", PATCH, "+    return AdapterIsolatedSplitsEnabled() && factsFn != nullptr;", "+    return false;",
+    ("libbms: strict ignored when the switch is on", PATCH, "+    return isolatedOn && factsFn != nullptr;", "+    return false;",
      "LIBS switch on: libraries extracted strictly (strict:<abi>)"),
-    ("libbms: strict applied when the switch is off", PATCH, "+    return AdapterIsolatedSplitsEnabled() && factsFn != nullptr;", "+    return factsFn != nullptr;",
+    ("libbms: strict applied when the switch is off", PATCH, "+    return isolatedOn && factsFn != nullptr;", "+    return factsFn != nullptr;",
      "LIBS switch off: libraries extracted as on main (plain ABI)"),
     ("libbms: a strict base failure only warns", PATCH, "+                        if (ec != ERR_OK && adapterStrictLibs) {", "+                        if (false) {",
      "SOURCE strict native libraries: both extractions pass AdapterLibsAbiArg, a strict base failure refuses"),
@@ -1571,8 +1561,6 @@ MUTATIONS = [
      "        if (!rootDone) return ApkFactsError::MALFORMED_AXML;", "FACTS no </manifest> end tag is MALFORMED_AXML"),
     ("facts: a truncated document read up to its end", FACTS, "        if (Rd32(data_ + 4) < 8 || Rd32(data_ + 4) > size_) return ApkFactsError::MALFORMED_AXML;\n        const size_t end = Rd32(data_ + 4);",
      "        const size_t end = std::min<size_t>(Rd32(data_ + 4), size_);", "TRUNC every prefix and corrupted field of an isolated split's manifest"),
-    ("switch on by default", PATCH, "+    return OHOS::system::GetBoolParameter(ADAPTER_ISOLATED_SPLITS_PARAM, false);",
-     "+    return true;", "SWITCHOFF isolated base + valid config split refused as #131"),
     ("switch-off refusal dropped", PATCH, "+    if (!isolatedOn && !splits.empty() && base->value(\"isolatedSplits\", false)) {",
      "+    if (false) {", "SWITCHOFF isolated base + valid config split refused as #131"),
     ("missing facts entry tolerated", PATCH, "+            if (declared || !splits.empty()) {\n+                LOG_E(BMS_TAG_INSTALLER, \"apk set: %{public}s: isolated-split support is on",
@@ -1606,8 +1594,8 @@ MUTATIONS = [
     ("trailing empty entries kept", PATCH, "+    while (!value.empty() && !entries.empty() && entries.back().empty()) {", "+    while (false) {",
      "ISO trailing comma in a type list (Java split drops it) -> accepted"),
     ("set check wrapped in a dead branch", PATCH,
-     "+            if (!AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn)) {\n+                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;\n+            }",
-     "+            if (false) {\n+            if (!AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn)) {\n+                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;\n+            }\n+            }",
+     "+            if (!AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, gmsSwitch)) {\n+                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;\n+            }",
+     "+            if (false) {\n+            if (!AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi, adapterFactsFn, gmsSwitch)) {\n+                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;\n+            }\n+            }",
      "ORDER the set check runs before the first CreateBundleDir"),
     ("early success before the set check", PATCH, "+            std::vector<const AdapterApkMember *> adapterSplits;",
      "+            return ERR_OK;\n+            std::vector<const AdapterApkMember *> adapterSplits;", "ORDER the set check runs before the first CreateBundleDir"),

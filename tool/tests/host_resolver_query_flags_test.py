@@ -83,20 +83,28 @@ PARSE_SUPPORT = [
 SLICES = PARSE_SUPPORT + [
     'public static PackageParser.Package parseApk(String apkPath)',
     'static void markSystemPartition(ApplicationInfo ai, String apk)',
+    'static boolean isSystemPartition(String apk)',
     'private static PackageParser.Package getParsedPackage(String pkgName)',
+    'private static PackageParser.Package getParsedPackage(String pkgName,',
     'public static ServiceInfo getServiceInfo(ComponentName cn, int flags)',
+    'static ServiceInfo getServiceInfo(ComponentName cn, int flags, PackageManagerAdapter.PackageReadRoute route)',
     'private static int adjustFlags(int flags)',
     'private static int matchFilter(IntentFilter filter, Intent intent, String resolvedType)',
-    'private static List<PackageParser.Package> candidatePackages(Intent intent)',
+    'private static List<PackageParser.Package> candidatePackages(Intent intent,',
     'static String targetPackage(Intent intent)',
-    'private static List<PackageParser.Package> implicitCandidates()',
+    'private static List<PackageParser.Package> implicitCandidates(PackageManagerAdapter.PackageReadRoute route)',
     'public static List<ResolveInfo> queryActivities(',
+    'static List<ResolveInfo> queryActivities(',
     'public static List<ResolveInfo> queryReceivers(',
+    'static List<ResolveInfo> queryReceivers(',
     'public static List<ResolveInfo> queryServices(',
+    'static List<ResolveInfo> queryServices(',
     'public static List<ResolveInfo> queryProviders(',
+    'static List<ResolveInfo> queryProviders(',
     'private static <II extends IntentFilter> void collectComponentMatch(',
     'private static ResolveInfo buildResolveInfo(',
-    'private static void normalize(android.content.pm.ComponentInfo ci)',
+    'private static void normalize(android.content.pm.ComponentInfo ci, PackageManagerAdapter.PackageReadRoute route)',
+    'private static void applyComponentProcess(android.content.pm.ComponentInfo ci)',
     'static boolean enabledFor(android.content.pm.ComponentInfo ci, long flags)',
 ]
 
@@ -181,19 +189,42 @@ public final class AndroidPackageResolver {
     static final PackageParser.Callback sCallback = new PackageParser.Callback() {
         public boolean hasFeature(String feature) { return false; }
     };
+    static class AdmittedPackageInfo { ServiceInfo[] services; }
+    static boolean admittedComponentRead(String name) { return false; }
+    static boolean admittedComponentRead(String name, PackageManagerAdapter.PackageReadRoute route) { return false; }
+    static <T extends android.content.pm.ComponentInfo> T getAdmittedComponent(ComponentName name, int flags, int componentFlag,
+            java.util.function.Function<AdmittedPackageInfo, T[]> select) {
+        throw new AssertionError("admitted component reached in the OFF fixture");
+    }
+    static <T extends android.content.pm.ComponentInfo> T getAdmittedComponent(ComponentName name, int flags, int componentFlag,
+            java.util.function.Function<AdmittedPackageInfo, T[]> select,
+            PackageManagerAdapter.PackageReadRoute route) {
+        throw new AssertionError("admitted component reached in the OFF fixture");
+    }
     /** packageName -> APK path (locateApk asks BMS / the preinstalled registry). */
     static final Map<String, String> APK = new LinkedHashMap<>();
     // These shared resolver fixtures exercise the ordinary parse path with M4-03 off.
     // The ON preinstalled proof is compiled and exercised by host_p27_m403b_unverified_query_test.
     static Object sVerifiedPreinstalled;
+    static final Set<String> sWarmPackagesBeforeFlip = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    private record ForeignCandidate(PackageParser.Package pkg, BmsMinimalPackageRecord record, Object clusterStamp) {}
+    static final ThreadLocal<Map<PackageParser.Package, ForeignCandidate>> sForeignBeforeScope = new ThreadLocal<>();
+    static ForeignCandidate parseAdmittedForeignCandidate(BmsMinimalPackageRecord r, PackageManagerAdapter.PackageReadRoute rt) { return null; }
+    static boolean foreignSplitSnapshotCurrent(ForeignCandidate fc) { return true; }
     static PackageParser.Package preinstalledPackage(String name) {
         throw new AssertionError("Preinstalled proof reached in the OFF fixture: " + name);
     }
     static String locateApk(String pkgName) { return APK.get(pkgName); }
+    static String locateApk(String pkgName, PackageManagerAdapter.PackageReadRoute route) { return locateApk(pkgName); }
+    static String resolveBaseApkPath(String codePath, String pkgName) { return codePath; }
+
     // applyDevicePaths also writes uid / dataDir / nativeLibraryDir / abi from BMS; nothing here reads them.
     static void applyDevicePaths(ApplicationInfo ai) {
+        applyDevicePaths(ai, PackageManagerAdapter.packageReadRoute());
+    }
+    static void applyDevicePaths(ApplicationInfo ai, PackageManagerAdapter.PackageReadRoute route) {
         if (ai == null || ai.packageName == null) return;
-        String apk = locateApk(ai.packageName);
+        String apk = locateApk(ai.packageName, route);
         if (apk == null) return;
         markSystemPartition(ai, apk);
     }
@@ -217,6 +248,37 @@ public class ApkLiteParseUtils {
     public record Lite(boolean isSplitRequired) {}
 }
 ''',
+    'adapter/packagemanager/PackageManagerAdapter.java': """package adapter.packagemanager;
+final class PackageManagerAdapter {
+    record PackageReadRoute(boolean admitted,boolean visibility,boolean content,boolean m403,boolean d2) {
+        PackageReadRoute(boolean admitted, boolean visibility) { this(admitted, visibility, false, false, false); }
+    }
+    static PackageReadRoute packageReadRoute() {
+        return new PackageReadRoute(false,adapter.core.GmsM403Flags.visibility());
+    }
+    static boolean isM403Visible(String name, PackageReadRoute route) { return true; }
+    static boolean isCrossUserQuery(PackageReadRoute route) { return false; }
+    static String currentSelfPackageName() { return null; }
+    static android.content.pm.ApplicationInfo redactApplicationInfoForRoute(android.content.pm.ApplicationInfo info, PackageReadRoute route) { return info; }
+    static BmsMinimalPackageRecord readAdmittedPackageMinimalRecord(String name, PackageReadRoute route) {
+        throw new AssertionError("OFF fixture");
+    }
+}
+class BmsMinimalPackageRecord {
+    enum Status { PRESENT, ABSENT, DENIED, READ_FAILED, DISABLED }
+    Status status() { return Status.ABSENT; }
+    BmsInstallationIdentity identity() { return null; }
+    void requireSame(BmsMinimalPackageRecord other) {}
+}
+class BmsInstallationIdentity { String packageName, codePath; int uid; }
+final class GmsPackageQueries {
+    static boolean foreignCoreCandidate(String n, PackageManagerAdapter.PackageReadRoute r) { return false; }
+    static BmsMinimalPackageRecord admittedForeignRecord(String n, PackageManagerAdapter.PackageReadRoute r) { return new BmsMinimalPackageRecord(); }
+    static java.util.List<BmsMinimalPackageRecord> admittedForeignCoreRecords(PackageManagerAdapter.PackageReadRoute r) { return java.util.Collections.emptyList(); }
+    static java.util.List<String> visibleCoreCataloguePackages(PackageManagerAdapter.PackageReadRoute r) { return java.util.Collections.emptyList(); }
+    static <T> T foreignCoreRead(java.util.function.Supplier<T> read, T notFound) { return read.get(); }
+}
+""",
     'adapter/core/GmsM403Flags.java': '''package adapter.core;
 public final class GmsM403Flags { public static boolean visibility() { return false; } }
 ''',
@@ -252,6 +314,7 @@ public class ComponentName {
 ''',
     'android/content/Intent.java': '''package android.content;
 public class Intent {
+    public static final String CATEGORY_DEFAULT = "android.intent.category.DEFAULT";
     String action, pkg; ComponentName cn;
     public Intent(String action) { this.action = action; }
     public Intent setPackage(String p) { pkg = p; return this; }
@@ -272,10 +335,12 @@ public class IntentFilter {
         return action.equals(a) ? 0x108000 : -3;
     }
     public final int getPriority() { return priority; }
+    public final boolean hasCategory(String c) { return false; }
 }
 ''',
     'android/content/pm/PackageManager.java': '''package android.content.pm;
 public abstract class PackageManager {   // AOSP 17 PackageManager.java:1141-1401
+    public static final int GET_SERVICES = 0x00000004;
     public static final int GET_RESOLVED_FILTER = 0x00000040;
     public static final int GET_META_DATA = 0x00000080;
     public static final int MATCH_DISABLED_COMPONENTS = 0x00000200;
@@ -332,7 +397,7 @@ public class ProviderInfo extends ComponentInfo {
     'android/content/pm/ResolveInfo.java': '''package android.content.pm;
 public class ResolveInfo {
     public ActivityInfo activityInfo; public ServiceInfo serviceInfo; public ProviderInfo providerInfo;
-    public android.content.IntentFilter filter; public int match, priority;
+    public android.content.IntentFilter filter; public int match, priority; public boolean isDefault;
 }
 ''',
     # generate*Info / copyNeeded / generateApplicationInfo: AOSP 17 core/java/android/content/pm/PackageParser.java
@@ -705,10 +770,10 @@ public class ResolverQueryFlagsTest {
 
 # PackageManagerAdapter's four query faces hand the caller's flags to the resolver.
 ADAPTER_CALLS = [
-    'AndroidPackageResolver.queryActivities(intent, resolvedType, flags)',
-    'AndroidPackageResolver.queryReceivers(arg0, arg1, arg2)',
-    'AndroidPackageResolver.queryServices(arg0, arg1, arg2)',
-    'AndroidPackageResolver.queryProviders(arg0, arg1, arg2)',
+    'AndroidPackageResolver.queryActivities(intent, resolvedType, flags, route)',
+    'AndroidPackageResolver.queryReceivers(arg0, arg1, arg2, route)',
+    'AndroidPackageResolver.queryServices(arg0, arg1, arg2, route)',
+    'AndroidPackageResolver.queryProviders(arg0, arg1, arg2, route)',
 ]
 
 
@@ -750,7 +815,7 @@ def run(root):
             (td / rel).write_text(text)
             files.append(td / rel)
         pk = td / 'adapter/packagemanager'
-        pk.mkdir(parents=True)
+        pk.mkdir(parents=True, exist_ok=True)
         shutil.copy(root / POLICY, pk / 'ComponentEnabledPolicy.java')
         # implicitCandidates leaves framework-res out of implicit lookups (R-ADP-062): its path constant
         fw = re.search(r'    public static final String FRAMEWORK_RES = "[^"]+";\n', rs).group(0)
@@ -774,8 +839,8 @@ MUTATIONS = [
     ('activity info generated with flags 0', RESOLVER, 'act, f, FrameworkPackageUserState.DEFAULT, 0);', 'act, 0, FrameworkPackageUserState.DEFAULT, 0);'),
     ('service info generated with flags 0', RESOLVER, 'svc, f, FrameworkPackageUserState.DEFAULT, 0);', 'svc, 0, FrameworkPackageUserState.DEFAULT, 0);'),
     ('provider info generated with flags 0', RESOLVER, 'prov, f, FrameworkPackageUserState.DEFAULT, 0);', 'prov, 0, FrameworkPackageUserState.DEFAULT, 0);'),
-    ('explicit component: flags dropped', RESOLVER, 'buildResolveInfo(act, svc, prov, null, 0, flags);', 'buildResolveInfo(act, svc, prov, null, 0, 0);'),
-    ('filter match: flags dropped', RESOLVER, 'buildResolveInfo(act, svc, prov, f, match, flags);', 'buildResolveInfo(act, svc, prov, f, match, 0);'),
+    ('explicit component: flags dropped', RESOLVER, 'buildResolveInfo(act, svc, prov, null, 0, flags, route);', 'buildResolveInfo(act, svc, prov, null, 0, 0, route);'),
+    ('filter match: flags dropped', RESOLVER, 'buildResolveInfo(act, svc, prov, f, match, flags, route);', 'buildResolveInfo(act, svc, prov, f, match, 0, route);'),
     ('GET_META_DATA always (flags 0 changed)', RESOLVER, 'int f = adjustFlags((int) flags);', 'int f = adjustFlags((int) flags | PackageManager.GET_META_DATA);'),
     # (the DIRECT_BOOT padding changes nothing generate*Info computes for state DEFAULT -- isMatch looks at
     # MATCH_SYSTEM_ONLY only -- so the padding and long -> int mutants are caught by the flags the stand-in records.)
@@ -790,27 +855,27 @@ MUTATIONS = [
     ('priority from the match value', RESOLVER, 'ri.priority = filter.getPriority();', 'ri.priority = match >> 16;'),
     ('R-ADP-056: no system mark at parse time', RESOLVER, '                markSystemPartition(parsed.applicationInfo, apkPath);\n', ''),
     ('R-ADP-056: system mark sets nothing', RESOLVER, 'ai.flags |= ApplicationInfo.FLAG_SYSTEM;', 'ai.flags |= 0;'),
-    ('R-ADP-056: any path containing "system"', RESOLVER, 'apk.startsWith("/system/")) {', 'apk.contains("system")) {'),
-    ('R-ADP-056: /system without the trailing slash', RESOLVER, 'apk.startsWith("/system/")) {', 'apk.startsWith("/system")) {'),
+    ('R-ADP-056: any path containing "system"', RESOLVER, 'apk.startsWith("/system/");', 'apk.contains("system");'),
+    ('R-ADP-056: /system without the trailing slash', RESOLVER, 'apk.startsWith("/system/");', 'apk.startsWith("/system");'),
     ('R-ADP-056: flags overwritten, not ORed', RESOLVER, 'ai.flags |= ApplicationInfo.FLAG_SYSTEM;', 'ai.flags = ApplicationInfo.FLAG_SYSTEM;'),
-    ('R-ADP-056: every APK marked system', RESOLVER, 'if (ai != null && apk != null && apk.startsWith("/system/")) {', 'if (ai != null && apk != null) {'),
+    ('R-ADP-056: every APK marked system', RESOLVER, 'if (ai != null && isSystemPartition(apk)) {', 'if (ai != null && apk != null) {'),
     ('no ApplicationInfo still a result', RESOLVER, '        if (ci == null || ci.applicationInfo == null) return null;\n',
      '        if (ci == null) return null;\n'),
     ('explicit: null result added', RESOLVER,
-     'ResolveInfo ri = buildResolveInfo(act, svc, prov, null, 0, flags);\n                if (ri != null) out.add(ri);',
-     'out.add(buildResolveInfo(act, svc, prov, null, 0, flags));'),
+     'ResolveInfo ri = buildResolveInfo(act, svc, prov, null, 0, flags, route);\n                if (ri != null) out.add(ri);',
+     'out.add(buildResolveInfo(act, svc, prov, null, 0, flags, route));'),
     ('filter match: null result added', RESOLVER,
-     'ResolveInfo ri = buildResolveInfo(act, svc, prov, f, match, flags);\n                if (ri != null) out.add(ri);',
-     'out.add(buildResolveInfo(act, svc, prov, f, match, flags));'),
-    ('generated info not normalized', RESOLVER, '        try {\n            normalize(ci);\n        } catch', '        try {\n        } catch'),
-    ('adapter: queryIntentServices drops the flags', ADAPTER, 'AndroidPackageResolver.queryServices(arg0, arg1, arg2)',
-     'AndroidPackageResolver.queryServices(arg0, arg1, 0)'),
-    ('adapter: queryIntentActivities drops the flags', ADAPTER, 'AndroidPackageResolver.queryActivities(intent, resolvedType, flags)',
-     'AndroidPackageResolver.queryActivities(intent, resolvedType, 0)'),
-    ('adapter: queryIntentReceivers drops the flags', ADAPTER, 'AndroidPackageResolver.queryReceivers(arg0, arg1, arg2)',
-     'AndroidPackageResolver.queryReceivers(arg0, arg1, 0)'),
-    ('adapter: queryIntentContentProviders drops the flags', ADAPTER, 'AndroidPackageResolver.queryProviders(arg0, arg1, arg2)',
-     'AndroidPackageResolver.queryProviders(arg0, arg1, 0)'),
+     'ResolveInfo ri = buildResolveInfo(act, svc, prov, f, match, flags, route);\n                if (ri != null) out.add(ri);',
+     'out.add(buildResolveInfo(act, svc, prov, f, match, flags, route));'),
+    ('generated info not normalized', RESOLVER, '        try {\n            normalize(ci, route);\n            if (route.d2() && (flags & PackageManager.MATCH_SYSTEM_ONLY) != 0', '        try {\n            if (route.d2() && (flags & PackageManager.MATCH_SYSTEM_ONLY) != 0'),
+    ('adapter: queryIntentServices drops the flags', ADAPTER, 'AndroidPackageResolver.queryServices(arg0, arg1, arg2, route)',
+     'AndroidPackageResolver.queryServices(arg0, arg1, 0, route)'),
+    ('adapter: queryIntentActivities drops the flags', ADAPTER, 'AndroidPackageResolver.queryActivities(intent, resolvedType, flags, route)',
+     'AndroidPackageResolver.queryActivities(intent, resolvedType, 0, route)'),
+    ('adapter: queryIntentReceivers drops the flags', ADAPTER, 'AndroidPackageResolver.queryReceivers(arg0, arg1, arg2, route)',
+     'AndroidPackageResolver.queryReceivers(arg0, arg1, 0, route)'),
+    ('adapter: queryIntentContentProviders drops the flags', ADAPTER, 'AndroidPackageResolver.queryProviders(arg0, arg1, arg2, route)',
+     'AndroidPackageResolver.queryProviders(arg0, arg1, 0, route)'),
 ]
 
 

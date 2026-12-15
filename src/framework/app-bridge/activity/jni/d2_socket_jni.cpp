@@ -6,6 +6,7 @@
 #include <climits>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <jni.h>
@@ -23,22 +24,26 @@ constexpr size_t HEADER = 24;
 constexpr size_t MAX_BYTES = 1024 * 1024;
 constexpr size_t MAX_FDS = 32;
 constexpr auto IO_TIMEOUT = std::chrono::seconds(30);
+// Linux UAPI asm-generic/socket.h. Older bundled headers omit the symbol.
+#if defined(__linux__)
+constexpr int PEER_PID_FD = 77;
+#endif
 #ifdef MSG_NOSIGNAL
 constexpr int NO_SIGPIPE = MSG_NOSIGNAL;
 #else
 constexpr int NO_SIGPIPE = 0;
 #endif
 
-void Fail(JNIEnv* env, int error)
+void Fail(JNIEnv* env, int error, const char* type = "java/io/IOException")
 {
-    jclass exception = env->FindClass("java/io/IOException");
+    jclass exception = env->FindClass(type);
     if (exception) env->ThrowNew(exception, strerror(error));
 }
 
-jint CloseAndFail(JNIEnv* env, int fd, int error)
+jint CloseAndFail(JNIEnv* env, int fd, int error, const char* type = "java/io/IOException")
 {
     close(fd);
-    Fail(env, error);
+    Fail(env, error, type);
     return -1;
 }
 
@@ -69,6 +74,12 @@ enum class ConfigureResult { Ready, Failed, PeerDisconnected };
 
 ConfigureResult Configure(int fd, [[maybe_unused]] bool accepted = false)
 {
+#if defined(__linux__)
+    const int enabled = 1;
+    if (setsockopt(fd, SOL_SOCKET, SO_PASSCRED, &enabled, sizeof(enabled)) < 0) {
+        return ConfigureResult::Failed;
+    }
+#endif
 #if defined(__APPLE__)
     const int enabled = 1;
     if (fcntl(fd, F_SETFD, FD_CLOEXEC) < 0) return ConfigureResult::Failed;
@@ -118,10 +129,27 @@ public:
         for (size_t i = 0; i < count; i++) close(values[i]);
     }
 
-    bool Read(msghdr& message)
+    bool Read(msghdr& message, [[maybe_unused]] const adapter::d2::PeerCredentials& peer)
     {
         bool valid = (message.msg_flags & MSG_CTRUNC) == 0;
+#if defined(__linux__)
+        bool senderVerified = false;
+#endif
         for (cmsghdr* c = CMSG_FIRSTHDR(&message); c; c = CMSG_NXTHDR(&message, c)) {
+#if defined(__linux__)
+            if (c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_CREDENTIALS) {
+                if (senderVerified || c->cmsg_len != CMSG_LEN(sizeof(ucred))) {
+                    valid = false;
+                    continue;
+                }
+                ucred sender{};
+                memcpy(&sender, CMSG_DATA(c), sizeof(sender));
+                senderVerified = adapter::d2::MatchesFrameSender(
+                        {sender.uid, sender.gid, sender.pid}, peer);
+                valid = valid && senderVerified;
+                continue;
+            }
+#endif
             if (c->cmsg_level != SOL_SOCKET || c->cmsg_type != SCM_RIGHTS
                     || c->cmsg_len < CMSG_LEN(0) || (c->cmsg_len - CMSG_LEN(0)) % sizeof(int)) {
                 valid = false;
@@ -142,6 +170,9 @@ public:
 #endif
             }
         }
+#if defined(__linux__)
+        valid = valid && senderVerified;
+#endif
         if (!valid) errno = EPROTO;
         return valid;
     }
@@ -150,12 +181,18 @@ public:
     size_t count = 0;
 };
 
-ssize_t ReadBytes(int fd, uint8_t* write, size_t size, ReceivedFds& fds, Clock::time_point end)
+ssize_t ReadBytes(int fd, uint8_t* write, size_t size, ReceivedFds& fds,
+        const adapter::d2::PeerCredentials& peer, Clock::time_point end)
 {
     size_t done = 0;
     while (done < size) {
         if (!Wait(fd, POLLIN, end)) return -1;
-        alignas(cmsghdr) char control[CMSG_SPACE(MAX_FDS * sizeof(int))]{};
+        constexpr size_t controlSize = CMSG_SPACE(MAX_FDS * sizeof(int))
+#if defined(__linux__)
+                + CMSG_SPACE(sizeof(ucred))
+#endif
+                ;
+        alignas(cmsghdr) char control[controlSize]{};
         iovec buffer{write + done, size - done};
         msghdr message{};
         message.msg_iov = &buffer;
@@ -170,7 +207,7 @@ ssize_t ReadBytes(int fd, uint8_t* write, size_t size, ReceivedFds& fds, Clock::
         ssize_t n = recvmsg(fd, &message, flags);
         if (n < 0 && (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK)) continue;
         if (n <= 0) return n < 0 ? n : static_cast<ssize_t>(done);
-        if (!fds.Read(message)) return -1;
+        if (!fds.Read(message, peer)) return -1;
         done += n;
     }
     return done;
@@ -182,10 +219,7 @@ uint32_t LittleEndianInt(const uint8_t* in)
             | (uint32_t(in[3]) << 24);
 }
 
-} // namespace
-
-extern "C" JNIEXPORT jint JNICALL
-Java_adapter_activity_D2UnixSocket_open(JNIEnv* env, jclass, jstring name, jboolean listener, jint timeoutMillis)
+jint Open(JNIEnv* env, jstring name, bool listener, jint timeoutMillis, bool reportUnavailable)
 {
     const char* chars = env->GetStringUTFChars(name, nullptr);
     if (!chars) return -1;
@@ -219,19 +253,45 @@ Java_adapter_activity_D2UnixSocket_open(JNIEnv* env, jclass, jstring name, jbool
     auto* socketAddress = reinterpret_cast<const sockaddr*>(&address);
     const socklen_t size = offsetof(sockaddr_un, sun_path) + length + (abstract ? 0 : 1);
     if (listener) {
-        if (bind(fd, socketAddress, size) < 0 || listen(fd, 16) < 0) {
-            return CloseAndFail(env, fd, errno);
+        if (bind(fd, socketAddress, size) < 0) {
+            return CloseAndFail(env, fd, errno, errno == EADDRINUSE
+                    ? "java/net/BindException" : "java/io/IOException");
         }
+        if (listen(fd, 16) < 0) return CloseAndFail(env, fd, errno);
     } else if (!Connect(fd, socketAddress, size, timeoutMillis)) {
-        return CloseAndFail(env, fd, errno);
+        const int error = errno;
+        if (error == ECONNREFUSED || error == ENOENT) {
+            return CloseAndFail(env, fd, error, reportUnavailable
+                    ? "adapter/activity/D2UnixSocket$EndpointUnavailable" : "java/net/ConnectException");
+        }
+        return CloseAndFail(env, fd, error);
     }
     return fd;
+}
+
+} // namespace
+
+extern "C" JNIEXPORT jint JNICALL
+Java_adapter_activity_D2UnixSocket_open(JNIEnv* env, jclass, jstring name, jboolean listener, jint timeoutMillis)
+{
+    return Open(env, name, listener, timeoutMillis, false);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_adapter_activity_D2UnixSocket_openReportingUnavailable(JNIEnv* env, jclass, jstring name, jint timeoutMillis)
+{
+    return Open(env, name, false, timeoutMillis, true);
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_adapter_activity_D2UnixSocket_accept(JNIEnv* env, jclass, jint listener)
 {
     while (Wait(listener, POLLIN, Clock::time_point::max())) {
+        pollfd state{listener, POLLIN, 0};
+        if (poll(&state, 1, 0) > 0 && (state.revents & (POLLHUP | POLLERR | POLLNVAL))) {
+            errno = ECONNABORTED;
+            break;
+        }
 #if defined(__linux__)
         int fd = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
 #else
@@ -274,12 +334,9 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_adapter_activity_D2UnixSocket_peerProcessAlive(JNIEnv* env, jclass, jint fd)
 {
 #if defined(__linux__)
-    // Linux UAPI asm-generic/socket.h. Older headers may omit the name even
-    // on a kernel that supports checking the socket's original peer process.
-    constexpr int kPeerPidFd = 77;
     int pidFd = -1;
     socklen_t count = sizeof(pidFd);
-    if (getsockopt(fd, SOL_SOCKET, kPeerPidFd, &pidFd, &count) != 0) {
+    if (getsockopt(fd, SOL_SOCKET, PEER_PID_FD, &pidFd, &count) != 0) {
         int error = errno;
         // Kernels may report EINVAL or ESRCH when the original task has gone.
         // Kernels without the option also cannot attest a live peer.
@@ -309,6 +366,69 @@ Java_adapter_activity_D2UnixSocket_peerProcessAlive(JNIEnv* env, jclass, jint fd
 #endif
 }
 
+extern "C" JNIEXPORT jint JNICALL
+Java_adapter_activity_D2UnixSocket_openPeerPidFd(JNIEnv* env, jclass, jint socket)
+{
+#if defined(__linux__)
+    int pidFd = -1;
+    socklen_t count = sizeof(pidFd);
+    if (getsockopt(socket, SOL_SOCKET, PEER_PID_FD, &pidFd, &count) != 0) {
+        Fail(env, errno);
+        return -1;
+    }
+    if (pidFd < 0 || count != sizeof(pidFd)) {
+        if (pidFd >= 0) close(pidFd);
+        Fail(env, EPROTO);
+        return -1;
+    }
+    return pidFd;
+#else
+    (void)socket;
+    Fail(env, ENOTSUP);
+    return -1;
+#endif
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_adapter_activity_D2UnixSocket_pidFdMatchesLiveProcess(JNIEnv*, jclass, jint fd, jint expected)
+{
+#if defined(__linux__)
+    if (fd < 0 || expected <= 0) return JNI_FALSE;
+    char path[64]{};
+    std::snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    constexpr char pidFdName[] = "anon_inode:[pidfd]";
+    char kind[sizeof(pidFdName) + 1]{};
+    if (readlink(path, kind, sizeof(kind)) != static_cast<ssize_t>(sizeof(pidFdName) - 1)
+            || std::memcmp(kind, pidFdName, sizeof(pidFdName) - 1) != 0) {
+        return JNI_FALSE;
+    }
+    std::snprintf(path, sizeof(path), "/proc/self/fdinfo/%d", fd);
+    auto* info = std::fopen(path, "re");
+    if (!info) return JNI_FALSE;
+    bool matched = false;
+    char line[128]{};
+    while (std::fgets(line, sizeof(line), info)) {
+        if (std::strncmp(line, "Pid:", 4) != 0) continue;
+        int pid = -1;
+        char extra;
+        matched = std::sscanf(line + 4, " %d %c", &pid, &extra) == 1 && pid == expected;
+        break;
+    }
+    std::fclose(info);
+    if (!matched) return JNI_FALSE;
+    pollfd ready{fd, POLLIN, 0};
+    int result;
+    do {
+        result = poll(&ready, 1, 0);
+    } while (result < 0 && errno == EINTR);
+    return result == 0;
+#else
+    (void)fd;
+    (void)expected;
+    return JNI_FALSE;
+#endif
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_adapter_activity_D2UnixSocket_requireIdlePeer(JNIEnv* env, jclass, jint fd)
 {
@@ -328,7 +448,14 @@ Java_adapter_activity_D2UnixSocket_receive(JNIEnv* env, jclass, jint fd, jboolea
     uint8_t header[HEADER]{};
     ReceivedFds fds;
     const auto end = Deadline(timeoutMillis);
-    ssize_t n = ReadBytes(fd, header, HEADER, fds, end);
+    adapter::d2::PeerCredentials peer{};
+#if defined(__linux__)
+    if (!adapter::d2::ReadPeerCredentials(fd, peer)) {
+        Fail(env, errno);
+        return nullptr;
+    }
+#endif
+    ssize_t n = ReadBytes(fd, header, HEADER, fds, peer, end);
     if (n == 0) return nullptr;
     if (n != HEADER) {
         Fail(env, n < 0 ? errno : EPROTO);
@@ -347,7 +474,7 @@ Java_adapter_activity_D2UnixSocket_receive(JNIEnv* env, jclass, jint fd, jboolea
     }
     memcpy(bytes.get(), header, HEADER);
     const size_t attached = fds.count;
-    n = ReadBytes(fd, bytes.get() + HEADER, length, fds, end);
+    n = ReadBytes(fd, bytes.get() + HEADER, length, fds, peer, end);
     if (n != static_cast<ssize_t>(length) || fds.count != attached) {
         Fail(env, n < 0 ? errno : EPROTO);
         return nullptr;

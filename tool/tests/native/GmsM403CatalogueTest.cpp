@@ -24,11 +24,11 @@ struct ApplicationInfo { std::string bundleName,codePath,secret; int uid=-1,appI
     bool enabled=true; uint64_t accessTokenId=0; BundleType bundleType=BundleType::APP; };
 struct BundleInfo { std::string name,secret; int uid=-1,appIndex=0; int64_t installTime=0,updateTime=0;
     uint32_t versionCode=0; ApplicationInfo applicationInfo; struct { std::string fingerprint,other; } signatureInfo; };
-static bool m403=false,d2=false,systemApp=false,permission=false;
+static bool m403=false,d2=false,d2Set=false,systemApp=false,permission=false;
 static int uid=20010001,pid=10;
 namespace OHOS::system { bool GetBoolParameter(const std::string& name,bool fallback) {
     if(name=="persist.oh.adapter.gms_m403")return m403;
-    if(name=="persist.oh.adapter.gms_d2")return true;
+    if(name=="persist.oh.adapter.gms_d2")return d2Set ? d2 : fallback;
     return fallback;
 } }
 [[maybe_unused]] static bool IsGmsD2Enabled() { return d2; }
@@ -89,7 +89,7 @@ static BundleInfo record(std::string name,int id=20010001) {
     b.secret="hidden";b.applicationInfo.secret="hidden";b.signatureInfo.fingerprint=name=="com.google.android.gms"?"5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402":"7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053";b.signatureInfo.other="hidden";return b;
 }
 static void reset() {
-    data=std::make_shared<DataMgr>();uid=20010001;systemApp=false;permission=false;m403=false;d2=false;
+    data=std::make_shared<DataMgr>();uid=20010001;systemApp=false;permission=false;m403=false;d2=false;d2Set=false;
     data->installed["com.google.android.gms"]=record("com.google.android.gms");
     data->rows={record("com.google.android.gms"),record("disabled",20010002)};
     data->rows.back().applicationInfo.enabled=false;
@@ -101,13 +101,14 @@ int main(){
 #ifndef OH_ADAPTER_ANDROID
     m403=true;d2=true;check(host.GetBundleInfosV9(0x81,out,100)==-1,"compiled off stock deny");
 #else
-    m403=true;check(host.GetBundleInfosV9(0x81,out,100)==0,"m403 on admits installed core");
+    m403=true;check(host.GetBundleInfosV9(0x81,out,100)==-1,"legacy gms_m403 alone denied when gms_d2 is off");check(data->calls==0,"legacy m403 no enumeration");
+    m403=false;d2=true;d2Set=true;check(host.GetBundleInfosV9(0x81,out,100)==0,"d2 on admits installed core");
     check(snapshotLastFlags==0x40c1,"internal flags exact");check(out.size()==2,"disabled package retained");
     check(!out[1].applicationInfo.enabled,"disabled status preserved");
     check(out[0].applicationInfo.accessTokenId==0,"batch token redacted");
     check(out[0].secret.empty()&&out[0].applicationInfo.secret.empty()&&out[0].signatureInfo.other.empty(),"minimal fields");
     check(out[0].signatureInfo.fingerprint=="5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402"&&out[0].installTime==100&&out[0].updateTime==101,"allowed fields retained");
-    out.clear();d2=true;m403=false;check(host.GetBundleInfosV9(1,out,100)==0,"d2 gate independently admits");
+    out.clear();d2=true;d2Set=true;m403=false;check(host.GetBundleInfosV9(1,out,100)==0,"d2 gate independently admits");
     check(out[0].signatureInfo.fingerprint.empty(),"signature omitted without flag");
     for(int flags:{0,0x40,0x4000,0x41,0x4081,0x91,-1})check(host.GetBundleInfosV9(flags,out,100)==-1,"external flags rejected");
     check(host.GetBundleInfosV9(1,out,101)==-2,"cross user denied");uid=-1;check(host.GetBundleInfosV9(1,out,100)==-2,"invalid uid denied");

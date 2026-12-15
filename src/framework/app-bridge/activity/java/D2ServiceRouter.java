@@ -9,6 +9,20 @@ public final class D2ServiceRouter {
 
     public enum Route { LOCAL, REMOTE, UNAVAILABLE }
 
+    static final String GMS = "com.google.android.gms";
+
+    /**
+     * The process that hosts a service under D2. OH runs one process per GMS installation and registers
+     * it under the package name (AppMgr names an APK's process after its bundle), which is the process
+     * GMS's D2 listener is bound to and verified against. So every GMS service process label
+     * (.persistent, .unstable, .ui, an application android:process, ...) is served by that endpoint,
+     * for in-package and cross-package binds alike. Every other package keeps its declared label: the
+     * online Vending :background process has its own verified listener (T148).
+     */
+    public static String hostProcess(boolean enabled, String servicePackage, String declaredProcess) {
+        return enabled && GMS.equals(servicePackage) ? GMS : declaredProcess;
+    }
+
     /** Identity from the package resolver, never from an IPC request. */
     public static final class App {
         public final String packageName;
