@@ -37,8 +37,12 @@ public class TrampolineTest {
     }
 
     static class Intent {
+        static final String ACTION_MAIN = "android.intent.action.MAIN";
+        static final String CATEGORY_LAUNCHER = "android.intent.category.LAUNCHER";
+        static final String CATEGORY_HOME = "android.intent.category.HOME";
         static final int FLAG_ACTIVITY_NEW_TASK = 0x10000000, FLAG_ACTIVITY_CLEAR_TASK = 0x00008000;
         static final int FLAG_ACTIVITY_SINGLE_TOP = 0x20000000;
+        static final int FLAG_ACTIVITY_RESET_TASK_IF_NEEDED = 0x00200000;
         static final int FLAG_GRANT_READ_URI_PERMISSION = 1, FLAG_GRANT_WRITE_URI_PERMISSION = 2;
         static final int FLAG_GRANT_PERSISTABLE_URI_PERMISSION = 64, FLAG_GRANT_PREFIX_URI_PERMISSION = 128;
         ComponentName component;
@@ -48,10 +52,14 @@ public class TrampolineTest {
         Intent(String bundle) { if (bundle != null) component = new ComponentName(bundle, "Target"); }
         int getFlags() { return flags; }
         void setFlags(int value) { flags = value; }
+        void addFlags(int value) { flags |= value; }
         ComponentName getComponent() { return component; }
         void setComponent(ComponentName value) { component = value; }
         String bundle() { return component == null ? null : component.pkg(); }
         String getAction() { return "view"; }
+        String getType() { return null; }
+        boolean hasCategory(String value) { return false; }
+        void removeCategory(String value) {}
         void setAction(String value) { throw new AssertionError(value); }
         void addCategory(String value) { throw new AssertionError(value); }
         void setData(android.net.Uri value) { throw new AssertionError(value); }
@@ -334,6 +342,7 @@ public class TrampolineTest {
         void sendForegroundAck(TaskRecord task, String reason) {}
         boolean startPendingIfForeground(TaskRecord task, String reason) { return false; }
         void showRecord(TaskRecord task, TaskActivityRecord rec, boolean resume) { calls.add("resume"); }
+        void drainPendingOnResume(TaskRecord task, TaskActivityRecord rec) {}
         void occludeBelow(TaskRecord task, TaskActivityRecord rec) {}
         void requestForegroundAck(TaskRecord task, boolean already) {}
     }
@@ -356,6 +365,8 @@ public class TrampolineTest {
         static final int OH_ABILITY_STATE_INITIAL = 0, OH_ABILITY_STATE_INACTIVE = 1,
                 OH_ABILITY_STATE_FOREGROUND_NEW = 5, OH_ABILITY_STATE_BACKGROUND_NEW = 6;
         static String mapLifecycleStateToItem(int wireState) { return "" + wireState; }
+        static void armFgWatchdog(long tokenAddr) {}
+        static void cancelFgWatchdog(long tokenAddr) {}
         void logBridged(String source, String destination) {}
 
         /* OH_TRANSACTION */

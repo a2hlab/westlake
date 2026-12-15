@@ -657,6 +657,32 @@ NAME_SOURCES = [
      '                NsdManager.class,\n'
      '                (context, serviceBinder) -> {\n'
      '                    INsdManager service = INsdManager.Stub.asInterface(serviceBinder);'),
+    (SSR,
+     'return new TetheringManager(\n'
+     '                        ctx, () -> ServiceManager.getService(Context.TETHERING_SERVICE));',
+     'packages/modules/Connectivity/Tethering/common/TetheringLib/src/android/net/TetheringManager.java',
+     'public TetheringManager(@NonNull final Context context,\n'
+     '            @NonNull Supplier<IBinder> connectorSupplier) {\n'
+     '        mContext = context;\n'
+     '        mCallback = new TetheringCallbackInternal(this);\n'
+     '        mConnectorSupplier = connectorSupplier;\n'
+     '\n'
+     '        final String pkgName = mContext.getOpPackageName();\n'
+     '\n'
+     '        final IBinder connector = mConnectorSupplier.get();\n'
+     '        // If the connector is available on start, do not start a polling thread. This introduces\n'
+     '        // differences in the thread that sends the oneway binder calls to the service between the\n'
+     '        // first few seconds after boot and later, but it avoids always having differences between\n'
+     '        // the first usage of TetheringManager from a process and subsequent usages (so the\n'
+     '        // difference is only on boot). On boot binder calls may be queued until the service comes\n'
+     '        // up and be sent from a worker thread; later, they are always sent from the caller thread.\n'
+     '        // Considering that it\'s just oneway binder calls, and ordering is preserved, this seems\n'
+     '        // better than inconsistent behavior persisting after boot.\n'
+     '        // If system server restarted, mConnectorSupplier might temporarily return a stale (i.e.\n'
+     '        // dead) version of TetheringService.\n'
+     '        if (connector != null && connector.isBinderAlive()) {\n'
+     '            mConnector = ITetheringConnector.Stub.asInterface(connector);',
+     'TetheringManager('),
 ]
 AS_INTERFACE = re.compile(r'\b(\w+)\.Stub\s*\.asInterface\(')
 NAME_CALL = re.compile(r'\b(?:getService|getServiceOrThrow|checkService|ServiceRegisterer|registerContextAwareService)\(\s*'
@@ -1655,10 +1681,10 @@ public class Main {
         });
         final String checker = "permission_checker";
         final android.os.IServiceManager manager = (android.os.IServiceManager) sm;
-        for (boolean d2 : new boolean[] {false, true}) {
-            adapter.core.GmsD2Feature.active = d2;
-            android.os.SystemProperties.gmsContent = !d2;
-            String where = d2 ? "content OFF" : "D2 OFF with content property ON";
+        for (boolean legacyContent : new boolean[] {false, true}) {
+            adapter.core.GmsD2Feature.active = false;
+            android.os.SystemProperties.gmsContent = legacyContent;
+            String where = legacyContent ? "D2 OFF with legacy content property ON" : "D2 OFF";
             probe("permission checker before opt-in: " + where, () -> {
                 notFound(checker, where);
                 check(!manager.checkServiceAccess(null, checker, "find"), where + " denies find");
@@ -1718,12 +1744,13 @@ public class Main {
             });
         }
         probe("permission checker after opt-out", () -> {
-            check(manager.checkServiceAccess(null, checker, "find"), "content ON allows find");
-            android.os.SystemProperties.gmsContent = false;
-            notFound(checker, "content OFF after ON");
-            check(!manager.checkServiceAccess(null, checker, "find"), "content OFF after ON denies find");
+            check(manager.checkServiceAccess(null, checker, "find"), "D2 ON allows find");
+            adapter.core.GmsD2Feature.active = false;
+            android.os.SystemProperties.gmsContent = true;
+            notFound(checker, "D2 OFF after ON");
+            check(!manager.checkServiceAccess(null, checker, "find"), "D2 OFF after ON denies find");
             check(OHEnvironment.permissionCheckerConstructions == 1,
-                    "content OFF after ON does not construct another adapter");
+                    "D2 OFF after ON does not construct another adapter");
             System.out.println("PROBE permission checker ON to OFF");
         });
         for (String name : NO_ROUTE) {
@@ -1865,8 +1892,8 @@ def evidence(stdout, routes, no_route):
     if sorted(got) != sorted(want) or len(set(got)) != len(got):
         return 'route lines %d (distinct %d), expected the %d routes' % (len(got), len(set(got)), len(want))
     probes = sorted(l for l in lines if l.startswith('PROBE '))
-    want_probes = sorted(['PROBE install', 'PROBE bootstrap display', 'PROBE permission checker D2 OFF with content property ON',
-                          'PROBE permission checker content OFF',
+    want_probes = sorted(['PROBE install', 'PROBE bootstrap display', 'PROBE permission checker D2 OFF with legacy content property ON',
+                          'PROBE permission checker D2 OFF',
                           'PROBE permission checker ON to OFF'] + ['PROBE no-route "%s"' % n for n in no_route])
     if probes != want_probes:
         return 'probe lines %s, expected %s' % (probes[:4], want_probes[:4])

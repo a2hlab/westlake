@@ -45,12 +45,13 @@ OH_INC = ROOT / "src/framework/oh-kit/surface/pristine/foundation/graphic/graphi
 SLOTS = r'''
 #ifndef GLUE_SLOTS_H
 #define GLUE_SLOTS_H
-#define GLUE_SLOT_COUNT 4
+#define GLUE_SLOT_COUNT 5
 extern void *g_mali_slots[GLUE_SLOT_COUNT];
 #define GLUE_SLOT_eglCreateWindowSurface 0
 #define GLUE_SLOT_eglDestroySurface 1
 #define GLUE_SLOT_eglCreatePixmapSurface 2
 #define GLUE_SLOT_eglGetError 3
+#define GLUE_SLOT_eglGetConfigAttrib 4
 #endif
 '''
 
@@ -131,7 +132,9 @@ static EGLBoolean blob_destroy(EGLDisplay d, EGLSurface s) { (void)d; (void)s; r
 static __thread EGLint blob_error = EGL_SUCCESS;      /* per thread, as the blob's EGL error is */
 static __thread int blob_get_error_calls;
 static EGLint blob_get_error(void) { EGLint e = blob_error; blob_error = EGL_SUCCESS; blob_get_error_calls++; return e; }
-void *g_mali_slots[4] = { (void *)blob_create, (void *)blob_destroy, 0, (void *)blob_get_error };
+static EGLBoolean blob_get_config_attrib(EGLDisplay d, EGLConfig c, EGLint a, EGLint *v)
+{ (void)d; (void)c; (void)a; if (v) *v = 8; return EGL_TRUE; }
+void *g_mali_slots[5] = { (void *)blob_create, (void *)blob_destroy, 0, (void *)blob_get_error, (void *)blob_get_config_attrib };
 
 /* ---- OH NativeWindowHandleOpt: geometry and usage already set ---- */
 int32_t NativeWindowHandleOpt(OHNativeWindow *w, int code, ...)

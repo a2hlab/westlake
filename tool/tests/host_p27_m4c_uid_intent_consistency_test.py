@@ -1667,6 +1667,8 @@ def build_resolver_harness(res_src: str) -> str:
         '    private static final String TAG = "AndroidPackageResolver";\n'
         '    static final String PLATFORM_PACKAGE = "android";\n'
         '    static final String FRAMEWORK_RES = "/system/framework/framework-res.apk";\n'
+        '    public static void applyNativeServiceFlag(ServiceInfo si) {}\n'
+        '    static void invalidateAuxiliary(String pkgName) {}\n'
         "    static final class IsolatedSplitsFailure extends RuntimeException { IsolatedSplitsFailure(String m){super(m);} }\n"
         "    public static final class StaleProviderDeclaration extends IllegalStateException { private StaleProviderDeclaration(){super(\"stale\");} }\n"
         "    static final class ApkMemberStamp { final String s; ApkMemberStamp(String s){this.s=s;} String name(){return s;} @Override public boolean equals(Object o){return o instanceof ApkMemberStamp a && Objects.equals(s,a.s);} @Override public int hashCode(){return Objects.hashCode(s);} }\n"

@@ -175,6 +175,11 @@ STUBS = {
         public class Uri {
             public static Uri parse(String uri) { throw new AssertionError(uri); }
         }""",
+    "android.content.Intent": """package android.content;
+        public class Intent {
+            public Intent() {}
+            public Intent(Intent other) {}
+        }""",
     "android.os.Bundle": """package android.os;
         public class Bundle {
             public int size() { return 0; }
@@ -266,6 +271,7 @@ STUBS = {
             public static final Map<IBinder, Object> destroying = new HashMap<>();
             public static final Map<IBinder, Integer> lifecycle = new HashMap<>();
             public static String currentPackageName() { return "test.app"; }
+            public static android.content.pm.IPackageManager getPackageManager() { return null; }
             public static ActivityThread currentActivityThread() { return MAIN; }
             public Activity getActivity(IBinder token) {
                 Activity activity = new Activity();
@@ -289,6 +295,12 @@ STUBS = {
         public record ComponentName(String pkg, String name) {
             public String flattenToShortString() { return pkg + "/" + name; }
             public String getClassName() { return name; }
+        }""",
+    "adapter.packagemanager.AndroidPackageResolver": """package adapter.packagemanager;
+        public class AndroidPackageResolver {
+            public static final int LAUNCHER_FLAG_MAIN_LAUNCHER = 1;
+            public static final int LAUNCHER_FLAG_HOME = 2;
+            public static int queryActivityLauncherFlags(String pkg, String cls) { return 0; }
         }""",
     "adapter.core.OhTokenRegistry": """package adapter.core;
         import android.os.IBinder;
@@ -343,8 +355,20 @@ STUBS = {
             public static void w(String t, String m, Object... error) {}
             public static void e(String t, String m, Object... error) {}
         }""",
+    "android.content.pm.ActivityInfo": """package android.content.pm;
+        public class ActivityInfo {
+            public String packageName;
+            public String name;
+        }""",
+    "android.content.pm.ResolveInfo": """package android.content.pm;
+        public class ResolveInfo {
+            public ActivityInfo activityInfo;
+        }""",
+    "android.content.pm.IPackageManager": """package android.content.pm;
+        public interface IPackageManager {
+            ResolveInfo resolveIntent(Object intent, String resolvedType, long flags, int userId);
+        }""",
     "adapter.activity.CrossProcessResultBridge": """package adapter.activity;
-        import android.content.Intent;
         import android.os.IBinder;
         public final class CrossProcessResultBridge {
             public static final String WANT_PARAM_OH_REQUEST_CODE = "__android_oh_request_code";
@@ -353,28 +377,27 @@ STUBS = {
                 public final String resultWho = null;
                 public final int requestCode = -1;
             }
-            public static void attachStartRequest(Intent i, IBinder t, String w, int r) {}
-            public static PendingStart consumeStartRequest(Intent i) { return null; }
+            public static void attachStartRequest(Object i, IBinder t, String w, int r) {}
+            public static PendingStart consumeStartRequest(Object i) { return null; }
             public static void registerPendingResult(long a, int r, IBinder t, String w) {}
             public static void cancelPendingResult(long a, int r) {}
-            public static void stashFinishResult(IBinder t, Intent d) {}
-            public static Intent takeFinishResult(IBinder t) { return null; }
+            public static void stashFinishResult(IBinder t, Object d) {}
+            public static TrampolineTest.Intent takeFinishResult(IBinder t) { return null; }
             public static void onSendResult(long a, int r, int c, String j) {}
         }""",
     "adapter.window.WindowSessionAdapter": """package adapter.window;
-        import android.content.Intent;
         public final class WindowSessionAdapter {
             public static int terminateSession(int sessionId, int result) {
                 return adapter.activity.TrampolineTest.terminateSession(sessionId, result);
             }
-            public static int terminateSessionWithResult(int sessionId, int result, Intent data) {
+            public static int terminateSessionWithResult(int sessionId, int result, Object data) {
                 return adapter.activity.TrampolineTest.terminateSession(sessionId, result);
             }
             public static int terminateUnconnectedSession(long ohAddr, String pkg, String ab, int code) {
                 return Integer.MIN_VALUE;
             }
             public static int terminateUnconnectedSessionWithResult(long ohAddr, String pkg, String ab,
-                    int code, Intent data) {
+                    int code, Object data) {
                 return Integer.MIN_VALUE;
             }
         }""",

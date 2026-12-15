@@ -619,6 +619,16 @@ def framework_sources(aosp, pm_patch_text, work_dir):
              'app/ApplicationPackageManager.java']
     originals = {path: (base / path).read_text(encoding='utf-8') for path in paths}
     cache, pm_orig, client = originals.values()
+    if 'sD2CacheRwLock' in pm_orig:
+        # AOSP tree already has PackageManager.java.patch applied (e.g. post-build gate);
+        # read the unpatched baseline from git HEAD so patch-application & mutation tests run cleanly.
+        clean = subprocess.run(
+            ['git', '-C', str(aosp / 'frameworks/base'), 'show',
+             'HEAD:core/java/android/content/pm/PackageManager.java'],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        if clean.returncode == 0:
+            pm_orig = clean.stdout.decode('utf-8')
     pm = apply_pm_patch(pm_orig, pm_patch_text, work_dir)
     cache_methods = methods(
         cache, 'public final void clear()', 'public void disableInstance()',
@@ -766,6 +776,7 @@ def sources(original, framework):
         + real_device_paths + '\n'
         + real_invalidate + '\n'
         + 'static void invalidate(String name) { CacheProbe.resolverEvictions++; realInvalidate(name); }\n'
+        + 'static void invalidateAuxiliary(String name) {}\n'
     )
     apr_body = stubs[key]
     apr_body = apr_body.replace(
