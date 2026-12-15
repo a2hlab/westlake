@@ -37,6 +37,7 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
+#include <pthread.h>
 #include <string.h>
 
 #include "glue_slots.h"
@@ -57,7 +58,10 @@ typedef EGLBoolean (*fn_chooseConfig_t)(EGLDisplay, const EGLint *, EGLConfig *,
 typedef EGLBoolean (*fn_getConfigs_t)(EGLDisplay, EGLConfig *, EGLint, EGLint *);
 typedef EGLBoolean (*fn_getConfigAttrib_t)(EGLDisplay, EGLConfig, EGLint, EGLint *);
 typedef EGLContext (*fn_createContext_t)(EGLDisplay, EGLConfig, EGLContext, const EGLint *);
+typedef EGLBoolean (*fn_destroyContext_t)(EGLDisplay, EGLContext);
+typedef EGLBoolean (*fn_queryContext_t)(EGLDisplay, EGLContext, EGLint, EGLint *);
 typedef EGLSurface (*fn_createPbufferSurface_t)(EGLDisplay, EGLConfig, const EGLint *);
+typedef EGLBoolean (*fn_querySurface_t)(EGLDisplay, EGLSurface, EGLint, EGLint *);
 
 // ---------------------------------------------------------------------------
 // eglGetDisplay -- the one real display path.
@@ -325,13 +329,142 @@ EGLAPI EGLBoolean EGLAPIENTRY eglGetConfigs(EGLDisplay dpy, EGLConfig *configs,
     return glue_reorder_configs_out(dpy, all, total, configs, config_size, num_config);
 }
 
+// ---------------------------------------------------------------------------
+// RC-53b: Preserve caller's requested EGL_CONFIG_ID on promoted contexts and
+// surfaces so eglQueryContext(..., EGL_CONFIG_ID) and eglQuerySurface(...,
+// EGL_CONFIG_ID) return the exact config ID the caller passed (fixes Khronos
+// dEQP-EGL.functional.query_context.query_context.rgb565_{pbuffer,window}).
+// ---------------------------------------------------------------------------
+#define GLUE_MAX_PROMOTED_HANDLES 64
+
+struct glue_promoted_handle {
+    EGLDisplay dpy;
+    void *handle;
+    int is_ctx;
+    EGLint orig_config_id;
+};
+
+static struct glue_promoted_handle g_promoted_handles[GLUE_MAX_PROMOTED_HANDLES];
+static pthread_mutex_t g_promoted_lock = PTHREAD_MUTEX_INITIALIZER;
+
+__attribute__((visibility("hidden")))
+void glue_record_promoted_config_id(EGLDisplay dpy, void *handle, int is_ctx,
+                                    EGLConfig orig_cfg, EGLConfig use_cfg)
+{
+    fn_getConfigAttrib_t get_attr =
+            (fn_getConfigAttrib_t)g_mali_slots[GLUE_SLOT_eglGetConfigAttrib];
+    EGLint orig_id = 0;
+    int i, free_slot = -1;
+
+    if (handle == NULL || orig_cfg == use_cfg || get_attr == NULL) {
+        return;
+    }
+    if (!get_attr(dpy, orig_cfg, EGL_CONFIG_ID, &orig_id) || orig_id <= 0) {
+        return;
+    }
+    pthread_mutex_lock(&g_promoted_lock);
+    for (i = 0; i < GLUE_MAX_PROMOTED_HANDLES; i++) {
+        if (g_promoted_handles[i].handle == handle &&
+            g_promoted_handles[i].dpy == dpy &&
+            g_promoted_handles[i].is_ctx == is_ctx) {
+            g_promoted_handles[i].orig_config_id = orig_id;
+            pthread_mutex_unlock(&g_promoted_lock);
+            return;
+        }
+        if (free_slot < 0 && g_promoted_handles[i].handle == NULL) {
+            free_slot = i;
+        }
+    }
+    if (free_slot >= 0) {
+        g_promoted_handles[free_slot].dpy = dpy;
+        g_promoted_handles[free_slot].handle = handle;
+        g_promoted_handles[free_slot].is_ctx = is_ctx;
+        g_promoted_handles[free_slot].orig_config_id = orig_id;
+    }
+    pthread_mutex_unlock(&g_promoted_lock);
+}
+
+static int glue_lookup_promoted_config_id(EGLDisplay dpy, void *handle, int is_ctx,
+                                          EGLint *out_id)
+{
+    int i;
+    if (handle == NULL || out_id == NULL) {
+        return 0;
+    }
+    pthread_mutex_lock(&g_promoted_lock);
+    for (i = 0; i < GLUE_MAX_PROMOTED_HANDLES; i++) {
+        if (g_promoted_handles[i].handle == handle &&
+            g_promoted_handles[i].dpy == dpy &&
+            g_promoted_handles[i].is_ctx == is_ctx) {
+            *out_id = g_promoted_handles[i].orig_config_id;
+            pthread_mutex_unlock(&g_promoted_lock);
+            return 1;
+        }
+    }
+    pthread_mutex_unlock(&g_promoted_lock);
+    return 0;
+}
+
+__attribute__((visibility("hidden")))
+void glue_forget_promoted_handle(EGLDisplay dpy, void *handle, int is_ctx)
+{
+    int i;
+    if (handle == NULL) {
+        return;
+    }
+    pthread_mutex_lock(&g_promoted_lock);
+    for (i = 0; i < GLUE_MAX_PROMOTED_HANDLES; i++) {
+        if (g_promoted_handles[i].handle == handle &&
+            g_promoted_handles[i].dpy == dpy &&
+            g_promoted_handles[i].is_ctx == is_ctx) {
+            g_promoted_handles[i].dpy = EGL_NO_DISPLAY;
+            g_promoted_handles[i].handle = NULL;
+            g_promoted_handles[i].is_ctx = 0;
+            g_promoted_handles[i].orig_config_id = 0;
+        }
+    }
+    pthread_mutex_unlock(&g_promoted_lock);
+}
+
 EGLAPI EGLContext EGLAPIENTRY eglCreateContext(EGLDisplay dpy, EGLConfig config,
                                                EGLContext share_context,
                                                const EGLint *attrib_list)
 {
     fn_createContext_t fn = (fn_createContext_t)g_mali_slots[GLUE_SLOT_eglCreateContext];
     EGLConfig use_cfg = glue_promote_config(dpy, config);
-    return fn(dpy, use_cfg, share_context, attrib_list);
+    EGLContext ctx = fn(dpy, use_cfg, share_context, attrib_list);
+    if (ctx != EGL_NO_CONTEXT) {
+        if (use_cfg != config) {
+            glue_record_promoted_config_id(dpy, ctx, 1, config, use_cfg);
+        } else {
+            glue_forget_promoted_handle(dpy, ctx, 1);
+        }
+    }
+    return ctx;
+}
+
+EGLAPI EGLBoolean EGLAPIENTRY eglDestroyContext(EGLDisplay dpy, EGLContext ctx)
+{
+    fn_destroyContext_t fn = (fn_destroyContext_t)g_mali_slots[GLUE_SLOT_eglDestroyContext];
+    EGLBoolean ok = fn(dpy, ctx);
+    if (ok) {
+        glue_forget_promoted_handle(dpy, ctx, 1);
+    }
+    return ok;
+}
+
+EGLAPI EGLBoolean EGLAPIENTRY eglQueryContext(EGLDisplay dpy, EGLContext ctx,
+                                              EGLint attribute, EGLint *value)
+{
+    fn_queryContext_t fn = (fn_queryContext_t)g_mali_slots[GLUE_SLOT_eglQueryContext];
+    EGLBoolean ok = fn(dpy, ctx, attribute, value);
+    if (ok && attribute == EGL_CONFIG_ID && value != NULL) {
+        EGLint orig_id = 0;
+        if (glue_lookup_promoted_config_id(dpy, ctx, 1, &orig_id)) {
+            *value = orig_id;
+        }
+    }
+    return ok;
 }
 
 EGLAPI EGLSurface EGLAPIENTRY eglCreatePbufferSurface(EGLDisplay dpy, EGLConfig config,
@@ -340,7 +473,29 @@ EGLAPI EGLSurface EGLAPIENTRY eglCreatePbufferSurface(EGLDisplay dpy, EGLConfig 
     fn_createPbufferSurface_t fn =
             (fn_createPbufferSurface_t)g_mali_slots[GLUE_SLOT_eglCreatePbufferSurface];
     EGLConfig use_cfg = glue_promote_config(dpy, config);
-    return fn(dpy, use_cfg, attrib_list);
+    EGLSurface surf = fn(dpy, use_cfg, attrib_list);
+    if (surf != EGL_NO_SURFACE) {
+        if (use_cfg != config) {
+            glue_record_promoted_config_id(dpy, surf, 0, config, use_cfg);
+        } else {
+            glue_forget_promoted_handle(dpy, surf, 0);
+        }
+    }
+    return surf;
+}
+
+EGLAPI EGLBoolean EGLAPIENTRY eglQuerySurface(EGLDisplay dpy, EGLSurface surface,
+                                              EGLint attribute, EGLint *value)
+{
+    fn_querySurface_t fn = (fn_querySurface_t)g_mali_slots[GLUE_SLOT_eglQuerySurface];
+    EGLBoolean ok = fn(dpy, surface, attribute, value);
+    if (ok && attribute == EGL_CONFIG_ID && value != NULL) {
+        EGLint orig_id = 0;
+        if (glue_lookup_promoted_config_id(dpy, surface, 0, &orig_id)) {
+            *value = orig_id;
+        }
+    }
+    return ok;
 }
 
 // ---------------------------------------------------------------------------
@@ -383,8 +538,11 @@ static const struct glue_named_entry k_glue_entries[] = {
     { "eglChooseConfig",                  (__eglMustCastToProperFunctionPointerType)eglChooseConfig },
     { "eglGetConfigs",                    (__eglMustCastToProperFunctionPointerType)eglGetConfigs },
     { "eglCreateContext",                 (__eglMustCastToProperFunctionPointerType)eglCreateContext },
+    { "eglDestroyContext",                (__eglMustCastToProperFunctionPointerType)eglDestroyContext },
+    { "eglQueryContext",                  (__eglMustCastToProperFunctionPointerType)eglQueryContext },
     { "eglCreateWindowSurface",           (__eglMustCastToProperFunctionPointerType)eglCreateWindowSurface },
     { "eglCreatePbufferSurface",          (__eglMustCastToProperFunctionPointerType)eglCreatePbufferSurface },
+    { "eglQuerySurface",                  (__eglMustCastToProperFunctionPointerType)eglQuerySurface },
     { "eglDestroySurface",                (__eglMustCastToProperFunctionPointerType)eglDestroySurface },
     { "eglGetError",                      (__eglMustCastToProperFunctionPointerType)eglGetError },
     // synthesised: not exported by the blob at all

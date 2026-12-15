@@ -72,6 +72,10 @@ typedef EGLBoolean (*fn_destroySurface_t)(EGLDisplay, EGLSurface);
 typedef EGLint (*fn_getError_t)(void);
 typedef EGLBoolean (*fn_getConfigAttrib_t)(EGLDisplay, EGLConfig, EGLint, EGLint *);
 __attribute__((visibility("hidden"))) extern EGLConfig glue_promote_config(EGLDisplay dpy, EGLConfig cfg);
+__attribute__((visibility("hidden"))) extern void glue_record_promoted_config_id(
+        EGLDisplay dpy, void *handle, int is_ctx, EGLConfig orig_cfg, EGLConfig use_cfg);
+__attribute__((visibility("hidden"))) extern void glue_forget_promoted_handle(
+        EGLDisplay dpy, void *handle, int is_ctx);
 
 // The glue's own EGL error, per thread (T37; see eglGetError below).  ELF TLS: every thread starts from the
 // initialiser, EGL_SUCCESS, whether or not the glue ever ran on it, so a thread with no refusal is transparent.  The
@@ -490,6 +494,7 @@ EGLAPI EGLBoolean EGLAPIENTRY eglDestroySurface(EGLDisplay dpy, EGLSurface surfa
         void *claimed[GLUE_MAX_WIN_BINDINGS];
         int i, n = glue_clear_binding_by_surface(surface, claimed);
         for (i = 0; i < n; i++) glue_owner_release(claimed[i]);
+        glue_forget_promoted_handle(dpy, surface, 0);
     }
     return ok;
 }
@@ -574,6 +579,7 @@ EGLAPI EGLSurface EGLAPIENTRY eglCreateWindowSurface(EGLDisplay dpy, EGLConfig c
     void *pass;
 
     g_glue_error = EGL_SUCCESS;                  // a new glue call: an older refusal is no longer the last error
+    EGLConfig orig_config = config;
     config = glue_promote_config(dpy, config);
     if (get_oh != NULL && aospwin != NULL) {
         ohwin = get_oh(aospwin);
@@ -621,6 +627,13 @@ EGLAPI EGLSurface EGLAPIENTRY eglCreateWindowSurface(EGLDisplay dpy, EGLConfig c
     EGLSurface created =
             ((fn_createWindowSurface_t)g_mali_slots[GLUE_SLOT_eglCreateWindowSurface])(
                     dpy, config, pass, attrib_list);
+    if (created != EGL_NO_SURFACE) {
+        if (config != orig_config) {
+            glue_record_promoted_config_id(dpy, created, 0, orig_config, config);
+        } else {
+            glue_forget_promoted_handle(dpy, created, 0);
+        }
+    }
     GLUE_LOGI("eglCreateWindowSurface: win=%p -> surface=%p", pass, (void *)created);
     if (ohwin != NULL) {
         // The claim belongs to this surface: kept if the surface exists and is tracked, given back otherwise (a

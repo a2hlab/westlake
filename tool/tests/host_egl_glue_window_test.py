@@ -109,6 +109,13 @@ void glue_log(int level, const char *fmt, ...)
     printf("  log[%d] %s\n", level, last_log);
 }
 
+/* ---- RC-53 / RC-53b display glue stubs (tested in host_egl_query_config_id_test.py) ---- */
+EGLConfig glue_promote_config(EGLDisplay d, EGLConfig c) { (void)d; return c; }
+void glue_record_promoted_config_id(EGLDisplay d, void *h, int is_ctx, EGLConfig o, EGLConfig u)
+{ (void)d; (void)h; (void)is_ctx; (void)o; (void)u; }
+void glue_forget_promoted_handle(EGLDisplay d, void *h, int is_ctx)
+{ (void)d; (void)h; (void)is_ctx; }
+
 /* ---- the blob ---- */
 static void *blob_win;
 static int blob_calls;
