@@ -563,6 +563,24 @@ int32_t OHAbilityManagerClient::abilityTransitionDoneByTokenAddr(jlong ohTokenAd
     return result;
 }
 
+int32_t OHAbilityManagerClient::dumpAbilityInfoDoneByTokenAddr(
+        jlong ohTokenAddr, std::vector<std::string>& infos) {
+    if (!connected_ || proxy_ == nullptr) {
+        LOGE("DumpAbilityInfoDone: Not connected to AbilityManagerService");
+        return -1;
+    }
+    if (ohTokenAddr == 0) {
+        LOGE("DumpAbilityInfoDone: null token addr");
+        return -2;
+    }
+    OHOS::IRemoteObject* raw = reinterpret_cast<OHOS::IRemoteObject*>(ohTokenAddr);
+    OHOS::sptr<OHOS::IRemoteObject> token(raw);
+    int result = proxy_->DumpAbilityInfoDone(infos, token);
+    LOGI("DumpAbilityInfoDone(token=0x%{public}llx, lines=%{public}zu) returned %{public}d",
+         static_cast<unsigned long long>(ohTokenAddr), infos.size(), result);
+    return result;
+}
+
 }  // namespace oh_adapter
 
 extern "C" {

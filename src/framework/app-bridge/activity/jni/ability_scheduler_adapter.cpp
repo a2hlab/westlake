@@ -17,6 +17,7 @@
  */
 
 #include "ability_scheduler_adapter.h"
+#include "oh_ability_manager_client.h"
 #include "oh_session_registry.h"   // P1.3: SCB main-session record (SceneBoard_Window_Bridge_design 5.1)
 #include "session_info.h"          // AAFwk::SessionInfo body (only forward-declared by the scheduler interface)
 
@@ -839,15 +840,55 @@ void AbilitySchedulerAdapter::NotifyContinuationResult(int32_t result)
 // ============================================================
 
 void AbilitySchedulerAdapter::DumpAbilityInfo(
-    const std::vector<std::string>& params,
+    const std::vector<std::string>& /*params*/,
     std::vector<std::string>& info)
 {
-    // [PARTIAL] DumpAbilityInfo -> IApplicationThread.dumpActivity
-    ALOGI("[PARTIAL] DumpAbilityInfo");
+    // [BRIDGED] DumpAbilityInfo -> ViewTreeDumper.dumpActiveWindows() + DumpAbilityInfoDone
+    // Privileged OH AMS dump path (`aa dump -c -i <id>`): ADR-0012 compliant (no world-writable
+    // control file, no cross-app socket/broker).
+    ALOGI("[BRIDGED] DumpAbilityInfo(tokenAddr=0x%{public}llx)",
+          static_cast<unsigned long long>(tokenAddr_));
 
-    callJavaVoidMethod("onDumpAbilityInfo", "()V");
+    {
+        std::lock_guard<std::mutex> lock(jniMutex_);
+        ScopedJniAttach attach(jvm_);
+        JNIEnv* env = attach.env();
+        if (env && bridgeObj_ && bridgeClass_) {
+            jmethodID mid = env->GetMethodID(bridgeClass_, "onDumpAbilityInfoLines",
+                                             "()[Ljava/lang/String;");
+            if (mid) {
+                jobjectArray arr = static_cast<jobjectArray>(
+                        env->CallObjectMethod(bridgeObj_, mid));
+                if (env->ExceptionCheck()) {
+                    ALOGE("Java exception in onDumpAbilityInfoLines");
+                    env->ExceptionClear();
+                } else if (arr != nullptr) {
+                    jsize n = env->GetArrayLength(arr);
+                    for (jsize i = 0; i < n; i++) {
+                        jstring js = static_cast<jstring>(env->GetObjectArrayElement(arr, i));
+                        if (js != nullptr) {
+                            const char* utf = env->GetStringUTFChars(js, nullptr);
+                            if (utf != nullptr) {
+                                info.emplace_back(utf);
+                                env->ReleaseStringUTFChars(js, utf);
+                            }
+                            env->DeleteLocalRef(js);
+                        }
+                    }
+                    env->DeleteLocalRef(arr);
+                }
+            } else {
+                env->ExceptionClear();
+            }
+        }
+    }
 
-    info.push_back("AbilitySchedulerAdapter: bridge active");
+    if (info.empty()) {
+        info.push_back("AbilitySchedulerAdapter: bridge active");
+    }
+    if (tokenAddr_ != 0) {
+        OHAbilityManagerClient::getInstance().dumpAbilityInfoDoneByTokenAddr(tokenAddr_, info);
+    }
 }
 
 int AbilitySchedulerAdapter::CreateModalUIExtension(const OHOS::AAFwk::Want& want)

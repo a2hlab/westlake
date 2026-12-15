@@ -12,6 +12,7 @@
 #include "intent_want_converter.h"
 #include <jni.h>
 #include <string>
+#include <vector>
 
 // Pull in the full IAbilityManager definition so callers that destruct an
 // OHAbilityManagerClient (which holds sptr<IAbilityManager> proxy_) don't hit
@@ -190,6 +191,7 @@ public:
      * @return 0 on OH success, non-zero on error
      */
     int32_t abilityTransitionDoneByTokenAddr(jlong ohTokenAddr, int32_t ohState);
+    int32_t dumpAbilityInfoDoneByTokenAddr(jlong ohTokenAddr, std::vector<std::string>& infos);
 
     /**
      * Get the IPC proxy for direct access (used by advanced operations).

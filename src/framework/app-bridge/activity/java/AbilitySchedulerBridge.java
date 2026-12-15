@@ -585,7 +585,12 @@ public class AbilitySchedulerBridge {
      * [PARTIAL] DumpAbilityInfo -> IApplicationThread.dumpActivity
      */
     public void onDumpAbilityInfo() {
-        logPartial("DumpAbilityInfo", "-> IApplicationThread.dumpActivity");
+        logPartial("DumpAbilityInfo", "-> ViewTreeDumper.dumpActiveWindows()");
+    }
+
+    public String[] onDumpAbilityInfoLines() {
+        logBridged("DumpAbilityInfo", "-> ViewTreeDumper.dumpActiveWindows()");
+        return ViewTreeDumper.dumpActiveWindows();
     }
 
     /**
