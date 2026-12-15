@@ -50,6 +50,7 @@
 
 // Real OH NDK headers (oh_include/, copied by apply_aosp_native_patches.sh).
 #include "native_avcapability.h"
+#include "native_avcodec_videodecoder.h"
 
 namespace android {
 
@@ -78,6 +79,8 @@ struct OhCapApi {
 #define OH_DECL(name) decltype(&name) name = nullptr;
     OH_CAP_FN_LIST(OH_DECL)
 #undef OH_DECL
+    decltype(&::OH_VideoDecoder_CreateByName) OH_VideoDecoder_CreateByName = nullptr;
+    decltype(&::OH_VideoDecoder_Destroy) OH_VideoDecoder_Destroy = nullptr;
     bool ok = false;
 };
 
@@ -99,9 +102,58 @@ OhCapApi& ohCapApi() {
         }
         OH_CAP_FN_LIST(OH_BIND)
 #undef OH_BIND
+        api.OH_VideoDecoder_CreateByName =
+            reinterpret_cast<decltype(&OH_VideoDecoder_CreateByName)>(
+                dlsym(h, "OH_VideoDecoder_CreateByName"));
+        api.OH_VideoDecoder_Destroy =
+            reinterpret_cast<decltype(&OH_VideoDecoder_Destroy)>(
+                dlsym(h, "OH_VideoDecoder_Destroy"));
+        if (api.OH_VideoDecoder_CreateByName == nullptr ||
+            api.OH_VideoDecoder_Destroy == nullptr) {
+            ALOGW("HW decoder probe symbols unavailable in %s; omitting HW decoders", kOhKitAvcodec);
+        }
         api.ok = complete;
     });
     return api;
+}
+
+// Probe each advertised OH hardware video decoder before listing it so phantom
+// vendor HDF entries (e.g. OMX.rk.video_decoder.* on SDM845) do not shadow
+// working OH software decoders.  The probe runs lock-free without permanent
+// positive or negative caching: AOSP MediaCodecList caches the built list in
+// MediaCodecList::getLocalInstance(), while an explicit rebuild re-probes live
+// OH state.  To mitigate transient OOM/IPC/slot misses during initial list
+// construction, a null CreateByName is retried once immediately (no sleep, no
+// timer) and omitted only if both attempts fail.  If CreateByName succeeds,
+// the codec is usable and kept listed even if Destroy returns an error (logged).
+// If OH_VideoDecoder_CreateByName or OH_VideoDecoder_Destroy is absent, fail
+// closed (return false) because oh_codec.cpp requires both symbols.  Software
+// decoders (hw == false) never enter this path.
+bool probeHardwareDecoderCreatable(const OhCapApi& oh, const char* name) {
+    if (name == nullptr || name[0] == '\0') {
+        return false;
+    }
+    if (oh.OH_VideoDecoder_CreateByName == nullptr ||
+        oh.OH_VideoDecoder_Destroy == nullptr) {
+        return false;
+    }
+    OH_AVCodec* probe = oh.OH_VideoDecoder_CreateByName(name);
+    if (probe == nullptr) {
+        probe = oh.OH_VideoDecoder_CreateByName(name);
+    }
+    if (probe == nullptr) {
+        ALOGW("OH hardware decoder '%s' probe failed twice (CreateByName returned null); omitting",
+              name);
+        return false;
+    }
+    OH_AVErrCode destroyRc = oh.OH_VideoDecoder_Destroy(probe);
+    if (destroyRc != AV_ERR_OK) {
+        ALOGW("OH hardware decoder '%s' probe passed but Destroy returned %d; keeping listed",
+              name, static_cast<int>(destroyRc));
+    } else {
+        ALOGI("OH hardware decoder '%s' probe passed", name);
+    }
+    return true;
 }
 
 // OH profile / level enums -> android MediaCodecInfo.CodecProfileLevel values
@@ -208,6 +260,9 @@ status_t OhInfoBuilder::buildMediaCodecList(MediaCodecListWriter* writer) {
         if (name == nullptr || mimeC == nullptr || name[0] == '\0') continue;
         std::string mime(mimeC);
         bool hw = oh.OH_AVCapability_IsHardware(cap);
+        if (hw && !probeHardwareDecoderCreatable(oh, name)) {
+            continue;
+        }
 
         std::unique_ptr<MediaCodecInfoWriter> info = writer->addMediaCodecInfo();
         info->setName(name);
