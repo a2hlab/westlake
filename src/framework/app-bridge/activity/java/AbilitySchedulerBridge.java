@@ -234,9 +234,15 @@ public class AbilitySchedulerBridge {
      * OH sends result back to caller ability.
      * Android delivers via ActivityResultItem in ClientTransaction.
      */
-    public void onSendResult(int requestCode, int resultCode, String resultWantJson) {
-        logBridged("SendResult",
+    public void onSendResult(long tokenAddr, int requestCode, int resultCode, String resultWantJson) {
+        logBridged("SendResult(tokenAddr=0x" + Long.toHexString(tokenAddr)
+                + " req=" + requestCode + " res=" + resultCode + ")",
                 "-> IApplicationThread.scheduleTransaction(ActivityResultItem)");
+        CrossProcessResultBridge.onSendResult(tokenAddr, requestCode, resultCode, resultWantJson);
+    }
+
+    public void onSendResult(int requestCode, int resultCode, String resultWantJson) {
+        onSendResult(0L, requestCode, resultCode, resultWantJson);
     }
 
     /**

@@ -238,6 +238,7 @@ STUBS = {
             public static final int DONT_FINISH_TASK_WITH_ACTIVITY = 0;
             public boolean isFinishing() { return finishing; }
             public boolean isDestroyed() { return false; }
+            public android.content.ComponentName getComponentName() { return null; }
             public android.view.Window getWindow() { return null; }
         }""",
     "android.view.Window": """package android.view;
@@ -287,6 +288,7 @@ STUBS = {
     "android.content.ComponentName": """package android.content;
         public record ComponentName(String pkg, String name) {
             public String flattenToShortString() { return pkg + "/" + name; }
+            public String getClassName() { return name; }
         }""",
     "adapter.core.OhTokenRegistry": """package adapter.core;
         import android.os.IBinder;
@@ -341,6 +343,41 @@ STUBS = {
             public static void w(String t, String m, Object... error) {}
             public static void e(String t, String m, Object... error) {}
         }""",
+    "adapter.activity.CrossProcessResultBridge": """package adapter.activity;
+        import android.content.Intent;
+        import android.os.IBinder;
+        public final class CrossProcessResultBridge {
+            public static final String WANT_PARAM_OH_REQUEST_CODE = "__android_oh_request_code";
+            public static final class PendingStart {
+                public final IBinder resultTo = null;
+                public final String resultWho = null;
+                public final int requestCode = -1;
+            }
+            public static void attachStartRequest(Intent i, IBinder t, String w, int r) {}
+            public static PendingStart consumeStartRequest(Intent i) { return null; }
+            public static void registerPendingResult(long a, int r, IBinder t, String w) {}
+            public static void cancelPendingResult(long a, int r) {}
+            public static void stashFinishResult(IBinder t, Intent d) {}
+            public static Intent takeFinishResult(IBinder t) { return null; }
+            public static void onSendResult(long a, int r, int c, String j) {}
+        }""",
+    "adapter.window.WindowSessionAdapter": """package adapter.window;
+        import android.content.Intent;
+        public final class WindowSessionAdapter {
+            public static int terminateSession(int sessionId, int result) {
+                return adapter.activity.TrampolineTest.terminateSession(sessionId, result);
+            }
+            public static int terminateSessionWithResult(int sessionId, int result, Intent data) {
+                return adapter.activity.TrampolineTest.terminateSession(sessionId, result);
+            }
+            public static int terminateUnconnectedSession(long ohAddr, String pkg, String ab, int code) {
+                return Integer.MIN_VALUE;
+            }
+            public static int terminateUnconnectedSessionWithResult(long ohAddr, String pkg, String ab,
+                    int code, Intent data) {
+                return Integer.MIN_VALUE;
+            }
+        }""",
 }
 CASES = ("P1", "P2", "P3", "P4", "P5", "N1", "N2", "N3", "N4", "EDGES", "DIRECT_REFUSAL",
          "OH_NATIVE_FLAGS", "ADAPTER_FLAGS", "START_REPLIES", "MULTIPLE_STARTS", "V12_INITIAL", "STALE_FINISH",
@@ -374,6 +411,8 @@ def materialize(directory, sources):
     fixture = fixture.replace("/* LAUNCH_RECEIPTS */", queue.group())
     for label, (name, anchor) in METHODS.items():
         code = method(sources[name], anchor)
+        code = code.replace("adapter.window.WindowSessionAdapter.terminateSessionWithResult",
+                            "terminateSessionWithResult")
         code = code.replace("adapter.window.WindowSessionAdapter.terminateSession", "terminateSession")
         code = code.replace("adapter.activity.IntentWantConverter", "IntentWantConverter")
         fixture = fixture.replace(f"/* {label} */", code)

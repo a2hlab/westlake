@@ -170,7 +170,7 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
         // token; the Android launch flags are read from the Intent inside
         // bridgeStartAbility and threaded to OH, which decides task grouping
         // server-side (mirrors AOSP ATMS ActivityStarter).
-        return startViaOh("startActivity", intent, resultTo);
+        return startViaOhForResult("startActivity", intent, resultTo, resultWho, requestCode);
     }
 
     /**
@@ -245,7 +245,7 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
                                         launch.getType(), resultTo, resultWho, requestCode,
                                         options);
                                 if (inProc != InProcessActivityStarter.NOT_HANDLED) return inProc;
-                                return startViaOh("chooser", launch, resultTo);
+                                return startViaOhForResult("chooser", launch, resultTo, resultWho, requestCode);
                             }
                         }
                     }
@@ -382,7 +382,15 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
                 resultWho, requestCode, options);
         if (inProc != InProcessActivityStarter.NOT_HANDLED) return inProc;
         logBridged("startActivityAsUser", "-> OH IAbilityManager.StartAbility");
-        return startViaOh("startActivityAsUser", intent, resultTo);
+        return startViaOhForResult("startActivityAsUser", intent, resultTo, resultWho, requestCode);
+    }
+
+    private int startViaOhForResult(final String what, final Intent intent,
+            final IBinder resultTo, final String resultWho, final int requestCode) {
+        if (requestCode >= 0 && resultTo != null && intent != null) {
+            CrossProcessResultBridge.attachStartRequest(intent, resultTo, resultWho, requestCode);
+        }
+        return startViaOh(what, intent, resultTo);
     }
 
     /**
@@ -1406,10 +1414,28 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
                 AdapterLog.w(TAG, "bridgeStartAbility: foreground-token fallback threw: " + t, t);
             }
         }
+        CrossProcessResultBridge.PendingStart pendingResultStart =
+                CrossProcessResultBridge.consumeStartRequest(intent);
+        if (pendingResultStart != null && callerOhTokenAddr != 0L) {
+            String[] orig = want.ohParams;
+            int n = orig != null ? orig.length : 0;
+            String[] merged = new String[n + 2];
+            if (n > 0) System.arraycopy(orig, 0, merged, 0, n);
+            merged[n] = CrossProcessResultBridge.WANT_PARAM_OH_REQUEST_CODE;
+            merged[n + 1] = Integer.toString(pendingResultStart.requestCode);
+            want.ohParams = merged;
+            CrossProcessResultBridge.registerPendingResult(
+                    callerOhTokenAddr, pendingResultStart.requestCode,
+                    pendingResultStart.resultTo, pendingResultStart.resultWho);
+        }
         // Launch flags: what InProcessActivityStarter computed when it handed
         // this Intent to OH (e.g. NEW_TASK for singleInstance), else the
         // Intent's own.  ohParams: OH-facing top-level Want parameters.
         int rc = startFromWant(want, callerOhTokenAddr, launchFlags);
+        if (rc != 0 && pendingResultStart != null && callerOhTokenAddr != 0L) {
+            CrossProcessResultBridge.cancelPendingResult(
+                    callerOhTokenAddr, pendingResultStart.requestCode);
+        }
         return mapStartResult(rc, explicit, intent);
     }
 

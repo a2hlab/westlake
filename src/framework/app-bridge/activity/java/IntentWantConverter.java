@@ -540,6 +540,11 @@ public class IntentWantConverter {
      * getLongExtra("group_id", 0) returned 0.  Exposed so the launch path can
      * unpack it without growing a third copy of this logic.
      */
+    public static String encodeExtrasJson(Bundle bundle) {
+        if (bundle == null) return null;
+        return bundleToJson(bundle);
+    }
+
     public static Bundle decodeExtrasJson(String jsonStr) {
         return jsonToBundle(jsonStr);
     }

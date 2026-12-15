@@ -14,6 +14,7 @@
 #include "oh_app_mgr_client.h"  // G2.14i: ApplicationForegrounded reverse IPC
 #include "oh_callback_handler.h"
 #include <android/log.h>
+#include <cstdlib>
 #include <dlfcn.h>
 #include <new>
 
@@ -150,7 +151,15 @@ int OHAbilityManagerClient::startAbilityWithCaller(const WantParams& want,
     }
     // OH-facing parameters (e.g. Settings app detail pushParams) are top-level
     // Want parameters, read by the OH target from want.parameters.
+    // Internal adapter key "__android_oh_request_code" carries startActivityForResult's
+    // requestCode so OH AMS binds a caller record for SendResult delivery (RC-52).
+    int32_t requestCode = OHOS::AAFwk::DEFAULT_INVAL_VALUE;
     for (size_t i = 0; i + 1 < want.ohParams.size(); i += 2) {
+        if (want.ohParams[i] == "__android_oh_request_code") {
+            requestCode = static_cast<int32_t>(std::strtol(want.ohParams[i + 1].c_str(), nullptr, 10));
+            LOGI("StartAbility: requestCode=%{public}d", requestCode);
+            continue;
+        }
         ohWant.SetParam(want.ohParams[i], want.ohParams[i + 1]);
         LOGI("StartAbility: oh param %{public}s=%{public}s",
              want.ohParams[i].c_str(), want.ohParams[i + 1].c_str());
@@ -177,7 +186,12 @@ int OHAbilityManagerClient::startAbilityWithCaller(const WantParams& want,
         OHOS::IRemoteObject* raw =
             reinterpret_cast<OHOS::IRemoteObject*>(callerOhTokenAddr);
         OHOS::sptr<OHOS::IRemoteObject> callerToken(raw);
-        result = proxy_->StartAbility(ohWant, callerToken);
+        if (requestCode >= 0) {
+            result = proxy_->StartAbility(ohWant, callerToken,
+                    OHOS::AAFwk::DEFAULT_INVAL_VALUE, requestCode);
+        } else {
+            result = proxy_->StartAbility(ohWant, callerToken);
+        }
     } else {
         result = proxy_->StartAbility(ohWant);
     }
@@ -433,6 +447,13 @@ int32_t OHAbilityManagerClient::getMissionIdForBundle(const std::string& bundleN
 // when ActivityClientControllerAdapter.finishActivity gets Android IBinder, it
 // looks up the OH token addr and calls this entry to drive OH AbilityMS::TerminateAbility.
 int32_t OHAbilityManagerClient::terminateAbilityByTokenAddr(jlong ohTokenAddr, int32_t resultCode) {
+    return terminateAbilityWithResultByTokenAddr(ohTokenAddr, resultCode, "", "", "", "", false);
+}
+
+int32_t OHAbilityManagerClient::terminateAbilityWithResultByTokenAddr(
+        jlong ohTokenAddr, int32_t resultCode,
+        const std::string& action, const std::string& uri, const std::string& type,
+        const std::string& extrasJson, bool hasData) {
     if (!connected_ || proxy_ == nullptr) {
         LOGE("terminateAbility: Not connected to AbilityManagerService");
         return -1;
@@ -441,16 +462,28 @@ int32_t OHAbilityManagerClient::terminateAbilityByTokenAddr(jlong ohTokenAddr, i
         LOGE("terminateAbility: null token addr");
         return -2;
     }
-    // Reconstruct sptr<IRemoteObject> from raw ptr that we stored at launch.
-    // Safety: Java side MUST hold the original OH ScheduleLaunchAbility token via
-    // OhTokenRegistry; the IRemoteObject stays alive at least until OH itself
-    // releases it via OnProcessDied/OnAbilityDied. After TerminateAbility OH side
-    // will release; subsequent finish() calls with same addr are no-ops.
     OHOS::IRemoteObject* raw = reinterpret_cast<OHOS::IRemoteObject*>(ohTokenAddr);
     OHOS::sptr<OHOS::IRemoteObject> token(raw);
-    int result = proxy_->TerminateAbility(token, resultCode, nullptr);
-    LOGI("TerminateAbility(token=0x%{public}llx, code=%{public}d) returned %{public}d",
-         static_cast<unsigned long long>(ohTokenAddr), resultCode, result);
+    OHOS::AAFwk::Want resultWant;
+    resultWant.SetParam("__android_adapter_app", true);
+    resultWant.SetParam("__android_result_code", resultCode);
+    resultWant.SetParam("__android_result_has_data", hasData);
+    if (!action.empty()) {
+        resultWant.SetAction(action);
+        resultWant.SetParam("__android_action", action);
+    }
+    if (!uri.empty()) {
+        resultWant.SetUri(uri);
+    }
+    if (!type.empty()) {
+        resultWant.SetType(type);
+    }
+    if (!extrasJson.empty()) {
+        resultWant.SetParam("android_extras_json", extrasJson);
+    }
+    int result = proxy_->TerminateAbility(token, resultCode, &resultWant);
+    LOGI("TerminateAbility(token=0x%{public}llx, code=%{public}d, hasData=%{public}d) returned %{public}d",
+         static_cast<unsigned long long>(ohTokenAddr), resultCode, hasData ? 1 : 0, result);
     return result;
 }
 
@@ -541,6 +574,24 @@ Java_adapter_activity_ActivityClientControllerAdapter_nativeTerminateAbilityByTo
         JNIEnv* /*env*/, jclass /*clazz*/, jlong ohTokenAddr, jint resultCode) {
     return oh_adapter::OHAbilityManagerClient::getInstance()
         .terminateAbilityByTokenAddr(ohTokenAddr, resultCode);
+}
+
+JNIEXPORT jint JNICALL
+Java_adapter_activity_ActivityClientControllerAdapter_nativeTerminateAbilityWithResult(
+        JNIEnv* env, jclass /*clazz*/, jlong ohTokenAddr, jint resultCode,
+        jstring jAction, jstring jUri, jstring jType, jstring jExtrasJson, jboolean jHasData) {
+    auto toStr = [env](jstring s) -> std::string {
+        if (!s) return {};
+        const char* p = env->GetStringUTFChars(s, nullptr);
+        std::string out = p ? p : "";
+        if (p) env->ReleaseStringUTFChars(s, p);
+        return out;
+    };
+    return oh_adapter::OHAbilityManagerClient::getInstance()
+        .terminateAbilityWithResultByTokenAddr(
+            ohTokenAddr, resultCode,
+            toStr(jAction), toStr(jUri), toStr(jType), toStr(jExtrasJson),
+            jHasData == JNI_TRUE);
 }
 
 // 2026-06-01 (back-key blocker fix, option B): JNI entry for

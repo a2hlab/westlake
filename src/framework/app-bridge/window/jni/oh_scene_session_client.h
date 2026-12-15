@@ -287,6 +287,9 @@ public:
     // transition and then closes the ability through AMS.  An alias id
     // resolves to its session.
     int32_t terminateSession(int32_t persistentId, int32_t resultCode);
+    int32_t terminateSessionWithResult(int32_t persistentId, int32_t resultCode,
+            const std::string& action, const std::string& uri, const std::string& type,
+            const std::string& extrasJson, bool hasData);
     int32_t requestFocusByOhToken(uint64_t ohTokenAddr);
     // First drawn frame, once per SESSION whichever of its windows (root id or
     // alias) reports it first: root node frame, layout report

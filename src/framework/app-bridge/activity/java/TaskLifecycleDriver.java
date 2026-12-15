@@ -872,6 +872,9 @@ final class TaskLifecycleDriver {
         // goes to resultTo before anything else happens.
         sendFinishResult(task, rec, resultCode, data);
         if (task.requestFinishIfLast(rec)) {
+            if (data != null && task.originalRootToken != null) {
+                CrossProcessResultBridge.stashFinishResult(task.originalRootToken, data);
+            }
             // C: the last Activity of the task -> the OH ability ends; OH then
             // sends INITIAL for the root, which destroys the record.  From here
             // the task is not a reuse target (isUsable), before INITIAL arrives:
@@ -995,8 +998,12 @@ final class TaskLifecycleDriver {
      * @return whether OH accepted the terminate or the original OH target is already gone
      */
     private boolean terminateTask(TaskRecord task, int resultCode, String why) {
+        Intent resultData = CrossProcessResultBridge.takeFinishResult(task.originalRootToken);
         int sessionId = task.sessionId;
-        int rc = adapter.window.WindowSessionAdapter.terminateSession(sessionId, resultCode);
+        int rc = resultData != null
+                ? adapter.window.WindowSessionAdapter.terminateSessionWithResult(
+                        sessionId, resultCode, resultData)
+                : adapter.window.WindowSessionAdapter.terminateSession(sessionId, resultCode);
         if (rc == 0) {
             AdapterLog.i(TAG, why + " -> ISession::TerminateSession(session " + sessionId
                     + ", code=" + resultCode + ") rc=0");
@@ -1006,7 +1013,10 @@ final class TaskLifecycleDriver {
                 + ") unavailable rc=" + rc);
         if (task.rootOhToken != 0L
                 && !PendingOhLaunchGate.canSendAmsFallback(task.originalRootToken, task.rootOhToken)) return true;
-        int amsRc = ActivityClientControllerAdapter.terminateForTask(task.rootOhToken, resultCode);
+        int amsRc = resultData != null
+                ? ActivityClientControllerAdapter.terminateForTaskWithResult(
+                        task.rootOhToken, resultCode, resultData)
+                : ActivityClientControllerAdapter.terminateForTask(task.rootOhToken, resultCode);
         AdapterLog.i(TAG, why + " -> OH TerminateAbility(root 0x" + Long.toHexString(task.rootOhToken)
                 + ", code=" + resultCode + ") rc=" + amsRc);
         return amsRc == 0;

@@ -200,6 +200,8 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
     private static native int nativeRequestSessionBack(int sessionId, boolean moveToBackground);
     // OH-native terminateSelf under SceneBoard: ISession::TerminateSession.
     private static native int nativeTerminateSession(int sessionId, int resultCode);
+    private static native int nativeTerminateSessionWithResult(int sessionId, int resultCode,
+            String action, String uri, String type, String extrasJson, boolean hasData);
     // Runtime orientation change for an existing main window: WindowProperty
     // .SetRequestedOrientation + UpdateProperty(ACTION_UPDATE_ORIENTATION)
     // (orientation_adapter_design_v2 ch.5 / R4).
@@ -1567,6 +1569,21 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
         }
     }
 
+    public static int terminateSessionWithResult(int sessionId, int resultCode,
+            android.content.Intent resultData) {
+        if (sessionId <= 0) return Integer.MIN_VALUE;
+        if (resultData == null) return terminateSession(sessionId, resultCode);
+        try {
+            adapter.activity.CrossProcessResultBridge.PackedResult packed =
+                    adapter.activity.CrossProcessResultBridge.packResultIntent(resultData);
+            return nativeTerminateSessionWithResult(sessionId, resultCode,
+                    packed.action, packed.uri, packed.type, packed.extrasJson, packed.hasData);
+        } catch (UnsatisfiedLinkError e) {
+            AdapterLog.e(TAG, "nativeTerminateSessionWithResult unavailable", e);
+            return terminateSession(sessionId, resultCode);
+        }
+    }
+
     /**
      * RC-47: Terminate a SceneBoard main session allocated by OH AMS (present in
      * OhSessionRegistry) for a root Activity that called finish() before adding
@@ -1578,6 +1595,12 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
      */
     public static int terminateUnconnectedSession(long ohTokenAddr, String bundleName,
             String abilityName, int resultCode) {
+        return terminateUnconnectedSessionWithResult(ohTokenAddr, bundleName, abilityName,
+                resultCode, null);
+    }
+
+    public static int terminateUnconnectedSessionWithResult(long ohTokenAddr, String bundleName,
+            String abilityName, int resultCode, android.content.Intent resultData) {
         if (ohTokenAddr == 0L) return Integer.MIN_VALUE;
         int pid = persistentIdForOhToken(ohTokenAddr);
         if (pid <= 0) return Integer.MIN_VALUE;
@@ -1594,9 +1617,12 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                 return Integer.MIN_VALUE;
             }
             int sessionId = info[0];
-            int rc = nativeTerminateSession(sessionId, resultCode);
+            int rc = resultData != null
+                    ? terminateSessionWithResult(sessionId, resultCode, resultData)
+                    : nativeTerminateSession(sessionId, resultCode);
             AdapterLog.i(TAG, "terminateUnconnectedSession: connected & terminated persistentId="
-                    + sessionId + " code=" + resultCode + " rc=" + rc);
+                    + sessionId + " code=" + resultCode + " hasData=" + (resultData != null)
+                    + " rc=" + rc);
             return rc;
         } catch (Throwable t) {
             AdapterLog.e(TAG, "terminateUnconnectedSession failed for ohToken=0x"

@@ -382,7 +382,8 @@ void AbilitySchedulerAdapter::SendResult(int requestCode, int resultCode,
     if (!env) return;
 
     jstring jWantJson = env->NewStringUTF(wantJson.c_str());
-    callJavaVoidMethod("onSendResult", "(IILjava/lang/String;)V",
+    callJavaVoidMethod("onSendResult", "(JIILjava/lang/String;)V",
+                       static_cast<jlong>(tokenAddr_),
                        static_cast<jint>(requestCode),
                        static_cast<jint>(resultCode),
                        jWantJson);

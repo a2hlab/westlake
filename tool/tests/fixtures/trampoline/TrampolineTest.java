@@ -186,7 +186,13 @@ public class TrampolineTest {
             require(!Thread.holdsLock(PendingOhLaunchGate.class), "OH under gate lock");
             return nativeRc;
         }
+        static int terminateAbilityWithResult(long address, int result, Intent data) {
+            return nativeTerminateAbilityByTokenAddr(address, result);
+        }
         static int terminateForTask(long address, int result) {
+            return nativeTerminateAbilityByTokenAddr(address, result);
+        }
+        static int terminateForTaskWithResult(long address, int result, Intent data) {
             return nativeTerminateAbilityByTokenAddr(address, result);
         }
     }
@@ -859,6 +865,10 @@ public class TrampolineTest {
     }
 
     public static int terminateSession(int sessionId, int result) {
+        return Session.terminate(sessionId, result);
+    }
+
+    public static int terminateSessionWithResult(int sessionId, int result, Intent data) {
         return Session.terminate(sessionId, result);
     }
 

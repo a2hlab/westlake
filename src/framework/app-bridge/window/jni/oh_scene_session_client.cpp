@@ -2024,19 +2024,46 @@ int32_t OhSceneSessionClient::requestSessionBack(int32_t persistentId, bool move
 
 int32_t OhSceneSessionClient::terminateSession(int32_t persistentId, int32_t resultCode)
 {
+    return terminateSessionWithResult(persistentId, resultCode, "", "", "", "", false);
+}
+
+int32_t OhSceneSessionClient::terminateSessionWithResult(
+        int32_t persistentId, int32_t resultCode,
+        const std::string& action, const std::string& uri, const std::string& type,
+        const std::string& extrasJson, bool hasData)
+{
     RecordPtr rec = find(persistentId);
     if (rec == nullptr || rec->session == nullptr) {
         LOGE("terminateSession: unknown persistentId=%{public}d", persistentId);
         return static_cast<int32_t>(WSError::WS_ERROR_INVALID_SESSION);
     }
-    // Same shape as AbilityContextImpl::TerminateSelf: empty Want, the result
-    // code travels in SessionInfo::resultCode.
+    // Same shape as AbilityContextImpl::TerminateSelfWithResult: result code
+    // and Android result Intent payload travel in SessionInfo::{resultCode,want}
+    // so OH AMS delivers them via AbilitySchedulerAdapter::SendResult (RC-52).
     OHOS::sptr<OHOS::AAFwk::SessionInfo> info = OHOS::sptr<OHOS::AAFwk::SessionInfo>::MakeSptr();
-    info->want = OHOS::AAFwk::Want();
+    OHOS::AAFwk::Want resultWant;
+    resultWant.SetParam("__android_adapter_app", true);
+    resultWant.SetParam("__android_result_code", resultCode);
+    resultWant.SetParam("__android_result_has_data", hasData);
+    if (!action.empty()) {
+        resultWant.SetAction(action);
+        resultWant.SetParam("__android_action", action);
+    }
+    if (!uri.empty()) {
+        resultWant.SetUri(uri);
+    }
+    if (!type.empty()) {
+        resultWant.SetType(type);
+    }
+    if (!extrasJson.empty()) {
+        resultWant.SetParam("android_extras_json", extrasJson);
+    }
+    info->want = resultWant;
     info->resultCode = resultCode;
     WSError ret = rec->session->TerminateSession(info);
     LOGI("terminateSession: persistentId=%{public}d (session %{public}d) resultCode=%{public}d "
-         "ret=%{public}d", persistentId, rec->persistentId, resultCode, static_cast<int32_t>(ret));
+         "hasData=%{public}d ret=%{public}d", persistentId, rec->persistentId, resultCode,
+         hasData ? 1 : 0, static_cast<int32_t>(ret));
     return static_cast<int32_t>(ret);
 }
 

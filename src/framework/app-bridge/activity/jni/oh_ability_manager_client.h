@@ -148,6 +148,9 @@ public:
      * @return 0 on OH success, non-zero on error
      */
     int32_t terminateAbilityByTokenAddr(jlong ohTokenAddr, int32_t resultCode);
+    int32_t terminateAbilityWithResultByTokenAddr(jlong ohTokenAddr, int32_t resultCode,
+            const std::string& action, const std::string& uri, const std::string& type,
+            const std::string& extrasJson, bool hasData);
 
     /**
      * 2026-06-01 (back-key blocker fix, option B):

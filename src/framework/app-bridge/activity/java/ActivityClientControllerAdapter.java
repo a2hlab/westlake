@@ -235,6 +235,17 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
     }
 
     /** Package-visible OH TerminateAbility of a task root (TaskLifecycleDriver, last Activity). */
+    static int terminateForTaskWithResult(long rootOhTokenAddr, int resultCode, Intent data) {
+        if (rootOhTokenAddr == 0L) return -1;
+        if (data == null) return terminateForTask(rootOhTokenAddr, resultCode);
+        try {
+            return terminateAbilityWithResult(rootOhTokenAddr, resultCode, data);
+        } catch (Throwable t) {
+            AdapterLog.e(TAG, "terminateForTaskWithResult failed", t);
+            return -1;
+        }
+    }
+
     static int terminateForTask(long rootOhTokenAddr, int resultCode) {
         if (rootOhTokenAddr == 0L) return -1;
         try {
@@ -655,6 +666,15 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
      * failure should not unwind App's onDestroy chain.
      */
     private static native int nativeTerminateAbilityByTokenAddr(long ohTokenAddr, int resultCode);
+    private static native int nativeTerminateAbilityWithResult(long ohTokenAddr, int resultCode,
+            String action, String uri, String type, String extrasJson, boolean hasData);
+
+    private static int terminateAbilityWithResult(long ohTokenAddr, int resultCode, Intent data) {
+        CrossProcessResultBridge.PackedResult packed =
+                CrossProcessResultBridge.packResultIntent(data);
+        return nativeTerminateAbilityWithResult(ohTokenAddr, resultCode,
+                packed.action, packed.uri, packed.type, packed.extrasJson, packed.hasData);
+    }
 
     // 2026-06-01 (back-key blocker fix, option B): drive OH AbilityMS::MinimizeAbility
     // for a task-root back press (back to home, keep process alive). See onBackPressed.
@@ -686,6 +706,7 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
         } else {
             revealBackStack(token);
         }
+        CrossProcessResultBridge.stashFinishResult(token, data);
         AdapterTaskManager tasks = AdapterTaskManager.getInstance();
         TaskRecord task = tasks.taskOf(token);
         if (task != null && !task.inProcess && task.originalRootToken == token) {
@@ -731,11 +752,15 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
             // (ISession::TerminateSession) so SceneBoard runs its exit
             // transition; a direct AMS TerminateAbility leaves SceneBoard
             // mid-transition (blurred wallpaper, nothing focused).
+            Intent resultData = CrossProcessResultBridge.takeFinishResult(token);
             TaskRecord ownTask = AdapterTaskManager.getInstance().taskOf(token);
             if (ownTask != null && ownTask.sessionId > 0 && ohAddr != null
                     && ohAddr == ownTask.rootOhToken) {
-                int src = adapter.window.WindowSessionAdapter.terminateSession(
-                        ownTask.sessionId, code);
+                int src = resultData != null
+                        ? adapter.window.WindowSessionAdapter.terminateSessionWithResult(
+                                ownTask.sessionId, code, resultData)
+                        : adapter.window.WindowSessionAdapter.terminateSession(
+                                ownTask.sessionId, code);
                 if (src == 0) {
                     AdapterLog.i(TAG, "finishActivity: task root -> ISession::TerminateSession(session "
                             + ownTask.sessionId + ", code=" + code + ") rc=0");
@@ -757,8 +782,11 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
                         abName = act.getComponentName().getClassName();
                     }
                 }
-                int hrc = adapter.window.WindowSessionAdapter.terminateUnconnectedSession(
-                        ohAddr, pkg, abName, code);
+                int hrc = resultData != null
+                        ? adapter.window.WindowSessionAdapter.terminateUnconnectedSessionWithResult(
+                                ohAddr, pkg, abName, code, resultData)
+                        : adapter.window.WindowSessionAdapter.terminateUnconnectedSession(
+                                ohAddr, pkg, abName, code);
                 if (hrc == 0) {
                     AdapterLog.i(TAG, "finishActivity: RC-47 headless root -> terminateUnconnectedSession(0x"
                             + Long.toHexString(ohAddr) + ", code=" + code + ") rc=0");
@@ -766,7 +794,9 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
                 }
             }
             if (ohAddr != null && ohAddr != 0L) {
-                int rc = nativeTerminateAbilityByTokenAddr(ohAddr, code);
+                int rc = resultData != null
+                        ? terminateAbilityWithResult(ohAddr, code, resultData)
+                        : nativeTerminateAbilityByTokenAddr(ohAddr, code);
                 AdapterLog.i(TAG, "finishActivity: OH TerminateAbility(token=0x"
                         + Long.toHexString(ohAddr) + ", code=" + code + ") rc=" + rc);
                 return rc == 0;

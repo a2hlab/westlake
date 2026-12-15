@@ -261,6 +261,21 @@ jint nativeTerminateSession_impl(JNIEnv*, jclass, jint sessionId, jint resultCod
     return OhSceneSessionClient::getInstance().terminateSession(sessionId, resultCode);
 }
 
+jint nativeTerminateSessionWithResult_impl(JNIEnv* env, jclass, jint sessionId, jint resultCode,
+        jstring jAction, jstring jUri, jstring jType, jstring jExtrasJson, jboolean jHasData) {
+    auto toStr = [env](jstring s) -> std::string {
+        if (!s) return {};
+        const char* p = env->GetStringUTFChars(s, nullptr);
+        std::string out = p ? p : "";
+        if (p) env->ReleaseStringUTFChars(s, p);
+        return out;
+    };
+    return OhSceneSessionClient::getInstance().terminateSessionWithResult(
+            sessionId, resultCode,
+            toStr(jAction), toStr(jUri), toStr(jType), toStr(jExtrasJson),
+            jHasData == JNI_TRUE);
+}
+
 jint nativeRequestFocusByOhToken_impl(JNIEnv*, jclass, jlong ohTokenAddr) {
     return OhSceneSessionClient::getInstance().requestFocusByOhToken(
             static_cast<uint64_t>(ohTokenAddr));
@@ -486,6 +501,9 @@ const JNINativeMethod kMethods[] = {
     {"nativeRequestFocusByOhToken",    "(J)I",       (void*)nativeRequestFocusByOhToken_impl},
     {"nativeRequestSessionBack",       "(IZ)I",      (void*)nativeRequestSessionBack_impl},
     {"nativeTerminateSession",         "(II)I",      (void*)nativeTerminateSession_impl},
+    {"nativeTerminateSessionWithResult",
+        "(IILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)I",
+        (void*)nativeTerminateSessionWithResult_impl},
     {"nativeUpdateSessionOrientation", "(II)I",      (void*)ws_update_orientation},
     {"nativeSetSystemBarEnable",       "(IZZ)I",     (void*)ws_set_system_bar},
     {"nativeGetSurfaceNodeId",         "(I)J",       (void*)nativeGetSurfaceNodeId_impl},
