@@ -153,6 +153,12 @@ public class AbilitySchedulerBridge {
         // so the AMS load watchdog is satisfied (no LIFECYCLE_TIMEOUT → kill → relaunch loop).
         final long fTokenAddr = tokenAddr;
         final int fTargetState = targetState;
+        // RC-47/RC-52: OhSessionRegistry was just populated on this IPC thread.
+        // Flush any headless root Activity that called finish() inside onCreate()
+        // before SessionInfo arrived, so ISession::TerminateSession dismisses the
+        // SceneBoard session cleanly and restores foreground focus to the caller.
+        adapter.window.WindowSessionAdapter.flushPendingHeadlessTerminate(
+                tokenAddr, targetState == OH_ABILITY_STATE_INITIAL);
         // isNewWant (OH started the ability again while alive) is passed on: an
         // in-process task fans it out (Android_Task_InProcess_design 5.5); the
         // per-Activity path ignores it as before.

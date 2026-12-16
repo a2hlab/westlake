@@ -1593,6 +1593,29 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
      * connecting and immediately issuing ISession::TerminateSession lets
      * SceneBoard dismiss the session cleanly and restore focus to the caller.
      */
+    private static final long HEADLESS_SESSION_WAIT_MS = 300L;
+
+    private static final class PendingHeadlessTerminate {
+        final long ohTokenAddr;
+        final String bundleName;
+        final String abilityName;
+        final int resultCode;
+        final android.content.Intent resultData;
+        Runnable fallbackTask;
+
+        PendingHeadlessTerminate(long ohTokenAddr, String bundleName, String abilityName,
+                int resultCode, android.content.Intent resultData) {
+            this.ohTokenAddr = ohTokenAddr;
+            this.bundleName = bundleName;
+            this.abilityName = abilityName;
+            this.resultCode = resultCode;
+            this.resultData = resultData;
+        }
+    }
+
+    private static final java.util.concurrent.ConcurrentHashMap<Long, PendingHeadlessTerminate>
+            sPendingHeadlessTerminates = new java.util.concurrent.ConcurrentHashMap<>();
+
     public static int terminateUnconnectedSession(long ohTokenAddr, String bundleName,
             String abilityName, int resultCode) {
         return terminateUnconnectedSessionWithResult(ohTokenAddr, bundleName, abilityName,
@@ -1602,10 +1625,80 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
     public static int terminateUnconnectedSessionWithResult(long ohTokenAddr, String bundleName,
             String abilityName, int resultCode, android.content.Intent resultData) {
         if (ohTokenAddr == 0L) return Integer.MIN_VALUE;
-        int pid = persistentIdForOhToken(ohTokenAddr);
-        if (pid <= 0) return Integer.MIN_VALUE;
         String b = (bundleName != null && !bundleName.isEmpty()) ? bundleName : "android";
         String a = (abilityName != null && !abilityName.isEmpty()) ? abilityName : "MainAbility";
+        int pid = persistentIdForOhToken(ohTokenAddr);
+        if (pid <= 0) {
+            // RC-47/RC-52: A Theme.NoDisplay Activity calling finish() inside onCreate()
+            // can beat OH AMS's first ScheduleAbilityTransaction (which delivers SessionInfo
+            // to OhSessionRegistry). Falling back immediately to bare AMS TerminateAbility
+            // leaves SceneBoard stuck without returning foreground focus to the caller.
+            // Park until onScheduleAbilityTransaction registers SessionInfo, with a bounded
+            // fallback to AMS TerminateAbility if SessionInfo never arrives.
+            PendingHeadlessTerminate pending = new PendingHeadlessTerminate(
+                    ohTokenAddr, b, a, resultCode, resultData);
+            PendingHeadlessTerminate prev = sPendingHeadlessTerminates.put(ohTokenAddr, pending);
+            android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+            if (prev != null && prev.fallbackTask != null) {
+                main.removeCallbacks(prev.fallbackTask);
+            }
+            Runnable fallback = () -> {
+                if (sPendingHeadlessTerminates.remove(ohTokenAddr, pending)) {
+                    int latePid = persistentIdForOhToken(ohTokenAddr);
+                    if (latePid > 0 && executeUnconnectedTerminate(ohTokenAddr, latePid, b, a,
+                            resultCode, resultData) == 0) {
+                        return;
+                    }
+                    AdapterLog.w(TAG, "terminateUnconnectedSession: SessionInfo wait timed out"
+                            + " ohToken=0x" + Long.toHexString(ohTokenAddr)
+                            + " -> AMS TerminateAbility fallback");
+                    adapter.activity.ActivityClientControllerAdapter.terminateForTaskWithResult(
+                            ohTokenAddr, resultCode, resultData);
+                }
+            };
+            pending.fallbackTask = fallback;
+            main.postDelayed(fallback, HEADLESS_SESSION_WAIT_MS);
+            AdapterLog.i(TAG, "terminateUnconnectedSession: deferred waiting for SessionInfo"
+                    + " ohToken=0x" + Long.toHexString(ohTokenAddr) + " code=" + resultCode
+                    + " hasData=" + (resultData != null));
+            return 0;
+        }
+        return executeUnconnectedTerminate(ohTokenAddr, pid, b, a, resultCode, resultData);
+    }
+
+    /**
+     * Called from AbilitySchedulerBridge.onScheduleAbilityTransaction right after C++
+     * registers SessionInfo in OhSessionRegistry (or removes it on INITIAL).
+     */
+    public static void flushPendingHeadlessTerminate(long ohTokenAddr, boolean isInitial) {
+        if (ohTokenAddr == 0L || sPendingHeadlessTerminates.isEmpty()) return;
+        PendingHeadlessTerminate pending = sPendingHeadlessTerminates.remove(ohTokenAddr);
+        if (pending == null) return;
+        android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+        if (pending.fallbackTask != null) {
+            main.removeCallbacks(pending.fallbackTask);
+        }
+        if (isInitial) {
+            AdapterLog.i(TAG, "flushPendingHeadlessTerminate: token 0x"
+                    + Long.toHexString(ohTokenAddr) + " already INITIAL; cleared");
+            return;
+        }
+        main.post(() -> {
+            int pid = persistentIdForOhToken(ohTokenAddr);
+            if (pid > 0 && executeUnconnectedTerminate(ohTokenAddr, pid, pending.bundleName,
+                    pending.abilityName, pending.resultCode, pending.resultData) == 0) {
+                return;
+            }
+            AdapterLog.w(TAG, "flushPendingHeadlessTerminate: connect/terminate failed ohToken=0x"
+                    + Long.toHexString(ohTokenAddr) + " pid=" + pid
+                    + " -> AMS TerminateAbility fallback");
+            adapter.activity.ActivityClientControllerAdapter.terminateForTaskWithResult(
+                    ohTokenAddr, pending.resultCode, pending.resultData);
+        });
+    }
+
+    private static int executeUnconnectedTerminate(long ohTokenAddr, int pid, String b, String a,
+            int resultCode, android.content.Intent resultData) {
         try {
             int[] info = nativeCreateSession(null, b, a, "entry", "HeadlessFinish",
                     WindowManager.LayoutParams.TYPE_BASE_APPLICATION, 0, 1, 1,

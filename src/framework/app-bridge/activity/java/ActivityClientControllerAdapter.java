@@ -234,8 +234,8 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
         }
     }
 
-    /** Package-visible OH TerminateAbility of a task root (TaskLifecycleDriver, last Activity). */
-    static int terminateForTaskWithResult(long rootOhTokenAddr, int resultCode, Intent data) {
+    /** Package/window-visible OH TerminateAbility of a task root (TaskLifecycleDriver / headless fallback). */
+    public static int terminateForTaskWithResult(long rootOhTokenAddr, int resultCode, Intent data) {
         if (rootOhTokenAddr == 0L) return -1;
         if (data == null) return terminateForTask(rootOhTokenAddr, resultCode);
         try {

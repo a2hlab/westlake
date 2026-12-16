@@ -452,6 +452,10 @@ def check_jni_wire_contracts():
          '"nativeTerminateSessionWithResult"'),
         ("src/framework/app-bridge/window/jni/window_session_adapter.cpp",
          '"(IILjava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Z)I"'),
+        ("src/framework/app-bridge/window/java/WindowSessionAdapter.java",
+         "public static void flushPendingHeadlessTerminate(long ohTokenAddr, boolean isInitial)"),
+        ("src/framework/app-bridge/activity/java/AbilitySchedulerBridge.java",
+         "adapter.window.WindowSessionAdapter.flushPendingHeadlessTerminate("),
     ]
     for rel, needle in checks:
         text = (ROOT / rel).read_text()
