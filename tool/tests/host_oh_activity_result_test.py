@@ -448,6 +448,8 @@ def check_jni_wire_contracts():
          "Java_adapter_activity_ActivityClientControllerAdapter_nativeTerminateAbilityWithResult("),
         ("src/framework/app-bridge/window/jni/oh_scene_session_client.cpp",
          'resultWant.SetParam("__android_result_code", resultCode);'),
+        ("src/framework/app-bridge/window/jni/oh_scene_session_client.cpp",
+         'info->resultCode = (resultCode == -1) ? 0 : resultCode;'),
         ("src/framework/app-bridge/window/jni/window_session_adapter.cpp",
          '"nativeTerminateSessionWithResult"'),
         ("src/framework/app-bridge/window/jni/window_session_adapter.cpp",

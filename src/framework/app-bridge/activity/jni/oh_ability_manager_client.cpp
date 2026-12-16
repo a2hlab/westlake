@@ -481,7 +481,11 @@ int32_t OHAbilityManagerClient::terminateAbilityWithResultByTokenAddr(
     if (!extrasJson.empty()) {
         resultWant.SetParam("android_extras_json", extrasJson);
     }
-    int result = proxy_->TerminateAbility(token, resultCode, &resultWant);
+    // OH AMS / SceneBoard treats resultCode == -1 as "no result" and discards
+    // resultWant, colliding with Android Activity.RESULT_OK (-1). Preserve the
+    // exact Android resultCode in __android_result_code and send wire code 0.
+    int ohWireResultCode = (resultCode == -1) ? 0 : resultCode;
+    int result = proxy_->TerminateAbility(token, ohWireResultCode, &resultWant);
     LOGI("TerminateAbility(token=0x%{public}llx, code=%{public}d, hasData=%{public}d) returned %{public}d",
          static_cast<unsigned long long>(ohTokenAddr), resultCode, hasData ? 1 : 0, result);
     return result;

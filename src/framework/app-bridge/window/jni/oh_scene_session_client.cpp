@@ -2059,7 +2059,11 @@ int32_t OhSceneSessionClient::terminateSessionWithResult(
         resultWant.SetParam("android_extras_json", extrasJson);
     }
     info->want = resultWant;
-    info->resultCode = resultCode;
+    // OpenHarmony SceneBoard treats resultCode == -1 as "no result" and wipes
+    // SessionInfo::want (scene_session_manager.cpp), which collides with
+    // Android Activity.RESULT_OK (-1). Send wire code 0 when Android resultCode
+    // is -1; the exact Android resultCode is preserved in __android_result_code.
+    info->resultCode = (resultCode == -1) ? 0 : resultCode;
     WSError ret = rec->session->TerminateSession(info);
     LOGI("terminateSession: persistentId=%{public}d (session %{public}d) resultCode=%{public}d "
          "hasData=%{public}d ret=%{public}d", persistentId, rec->persistentId, resultCode,
