@@ -1719,7 +1719,32 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
             List<ContentProviderHolder> providers) throws RemoteException {
         logBridged("publishContentProviders",
                 "count=" + (providers != null ? providers.size() : 0));
-        ContentProviderRegistry.getInstance().publishProviders(providers);
+        boolean batchOpened = false;
+        if (adapter.core.GmsM403Flags.content() && providers != null && !providers.isEmpty()) {
+            java.util.List<String> auths = new java.util.ArrayList<>();
+            for (ContentProviderHolder h : providers) {
+                if (h == null || h.info == null || h.info.authority == null) continue;
+                for (String a : h.info.authority.split(";")) {
+                    a = a.trim();
+                    if (!a.isEmpty()) auths.add(a);
+                }
+            }
+            if (auths.size() > 1) {
+                try {
+                    adapter.packagemanager.GmsProviderDirectory.openPublishBatch(auths);
+                    batchOpened = true;
+                } catch (RuntimeException ignored) {
+                    adapter.packagemanager.GmsProviderDirectory.closePublishBatch();
+                }
+            }
+        }
+        try {
+            ContentProviderRegistry.getInstance().publishProviders(providers);
+        } finally {
+            if (batchOpened) {
+                adapter.packagemanager.GmsProviderDirectory.closePublishBatch();
+            }
+        }
     }
 
     // [PARTIAL] refContentProvider -> no-op, registry does not track ref counts

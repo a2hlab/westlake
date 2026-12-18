@@ -114,7 +114,10 @@ final class GmsPackageQueries {
         }
         void requireEntryCurrent(GmsBmsCatalogue.Entry entry) {
             if(catalogue!=null) {
-                GmsBmsCatalogue.Entry now=GmsBmsCatalogue.current(m403Enabled).get(entry.identity.packageName);
+                // Complete catalogue views already capture a fresh GmsBmsCatalogue.current() snapshot
+                // on construction and re-verify the entire snapshot via requireSnapshotCurrent() after
+                // scanning; avoid O(N^2) GetBundleInfosV9 IPCs per package inside catalogue scans.
+                GmsBmsCatalogue.Entry now=catalogue.get(entry.identity.packageName);
                 if(now==null||now.enabled!=entry.enabled)throw new SecurityException("Catalogue owner/enable changed");
                 entry.identity.requireSame(now.identity);
             } else if (d2Enabled && !self.packageName.equals(entry.identity.packageName) && core(entry.identity.packageName)) {

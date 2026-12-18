@@ -102,8 +102,130 @@ public final class GmsProviderDirectory {
     public static boolean ordinaryAcquisition() {
         return GmsPackageQueries.ordinaryProcess();
     }
+    private static final ThreadLocal<java.util.Map<String, Resolved>> PUBLISH_BATCH = new ThreadLocal<>();
+
+    /**
+     * Pre-resolves a batch of authorities published together in a single
+     * {@code publishContentProviders()} call against one atomic BMS catalogue
+     * snapshot ({@code View} + single catalogue scan + {@code requireSnapshotCurrent()}).
+     * Special GServices/Settings authorities always use the direct path.
+     */
+    public static void openPublishBatch(java.util.Collection<String> authorities) {
+        PUBLISH_BATCH.remove();
+        if (authorities == null || authorities.size() <= 1) return;
+        PackageManagerAdapter.PackageReadRoute route = PackageManagerAdapter.packageReadRoute();
+        GmsPackageQueries.View view = new GmsPackageQueries.View(null, route.m403(), route.d2(), route.targetUser());
+        if (!view.complete || view.targetUser != view.user) return;
+        java.util.Set<String> wanted = new java.util.LinkedHashSet<>();
+        for (String a : authorities) {
+            if (a != null && !a.isEmpty()
+                    && !GservicesProviderPolicy.GSERVICES.equals(a)
+                    && !GservicesProviderPolicy.SETTINGS.equals(a)) {
+                wanted.add(a);
+            }
+        }
+        if (wanted.size() <= 1) return;
+        java.util.Map<String, List<Resolved>> byAuth = new java.util.HashMap<>(wanted.size());
+        for (GmsBmsCatalogue.Entry e : view.entries.values()) {
+            com.android.server.pm.pkg.AndroidPackage parsedPkg = view.parsed(e.identity.packageName);
+            for (ParsedProvider declaration : parsedPkg.getProviders()) {
+                String rawAuth = declaration.getAuthority();
+                if (rawAuth == null || rawAuth.isEmpty()) continue;
+                for (String part : rawAuth.split(";")) {
+                    if (!wanted.contains(part)) continue;
+                    ProviderInfo info = new ProviderInfo();
+                    info.name = declaration.getName();
+                    info.packageName = e.identity.packageName;
+                    info.authority = rawAuth;
+                    info.splitName = declaration.getSplitName();
+                    info.processName = declaration.getProcessName();
+                    if (info.processName == null || info.processName.isEmpty()) info.processName = info.packageName;
+                    info.exported = declaration.isExported();
+                    info.enabled = declaration.isEnabled();
+                    info.directBootAware = declaration.isDirectBootAware();
+                    info.readPermission = declaration.getReadPermission();
+                    info.writePermission = declaration.getWritePermission();
+                    info.grantUriPermissions = declaration.isGrantUriPermissions();
+                    info.forceUriPermissions = declaration.isForceUriPermissions();
+                    info.initOrder = declaration.getInitOrder();
+                    info.multiprocess = declaration.isMultiProcess();
+                    info.pathPermissions = declaration.getPathPermissions().toArray(new android.content.pm.PathPermission[0]);
+                    info.uriPermissionPatterns = declaration.getUriPermissionPatterns().toArray(new android.os.PatternMatcher[0]);
+                    info.metaData = new android.os.Bundle(declaration.getMetaData());
+                    ApplicationInfo app = new ApplicationInfo(
+                            ((com.android.internal.pm.parsing.pkg.AndroidPackageHidden) parsedPkg).toAppInfoWithoutState());
+                    app.uid = e.identity.uid;
+                    app.enabled = e.enabled && app.enabled;
+                    info.applicationInfo = app;
+                    boolean enabled = e.enabled && AndroidPackageResolver.isEnabledNow(info);
+                    Resolved record = new Resolved(info, e.identity, enabled, view.m403Enabled);
+                    record.catalogueBacked = true;
+                    record.foreignCore = false;
+                    record.versionCode = e.versionCode;
+                    record.matchedAuthority = part;
+                    record.route = route;
+                    byAuth.computeIfAbsent(part, k -> new ArrayList<>()).add(record);
+                }
+            }
+        }
+        java.util.Map<String, Resolved> resolvedMap = new java.util.HashMap<>(wanted.size());
+        for (String auth : wanted) {
+            List<Resolved> allRecords = byAuth.get(auth);
+            if (allRecords == null || allRecords.isEmpty()) continue;
+            List<Resolved> visibleRecords = new ArrayList<>();
+            for (Resolved r : allRecords) {
+                if (view.visible(r.info.packageName)) visibleRecords.add(r);
+            }
+            if (visibleRecords.isEmpty()) continue;
+            Resolved selected = null;
+            boolean collision = false;
+            for (Resolved r : visibleRecords) {
+                if (r.enabled) {
+                    if (selected != null) {
+                        collision = true;
+                        break;
+                    }
+                    selected = r;
+                }
+            }
+            if (!collision && selected != null && selected.enabled) {
+                resolvedMap.put(auth, selected);
+            }
+        }
+        view.requireSnapshotCurrent();
+        if (!resolvedMap.isEmpty()) {
+            PUBLISH_BATCH.set(resolvedMap);
+        }
+    }
+
+    public static void closePublishBatch() {
+        PUBLISH_BATCH.remove();
+    }
+
     /** Observer authorization and publication require an enabled owner with current evidence. */
     public static Resolved requireResolved(String authority) {
+        java.util.Map<String, Resolved> batch = PUBLISH_BATCH.get();
+        if (batch != null) {
+            Resolved pre = batch.remove(authority);
+            if (pre != null) {
+                if (!pre.enabled) throw new SecurityException("Provider owner disabled/unproven");
+                String ownPkg = GmsM403Runtime.preparedPackageName();
+                if (ownPkg == null) ownPkg = ActivityThread.currentPackageName();
+                if (pre.identity.uid == android.os.Process.myUid() && pre.identity.packageName.equals(ownPkg)) {
+                    pre.identity.requireSame(PackageManagerAdapter.d2InstalledIdentity(pre.identity.packageName));
+                    if (!PackageManagerAdapter.gmsInstallationEnabled(pre.identity.packageName)) {
+                        throw new SecurityException("Provider owner disabled");
+                    }
+                    pre.identity.requireSame(PackageManagerAdapter.d2InstalledIdentity(pre.identity.packageName));
+                    if (!AndroidPackageResolver.isEnabledNow(pre.info)) {
+                        throw new SecurityException("Provider component disabled");
+                    }
+                } else {
+                    pre.requireEnabledCurrent();
+                }
+                return pre;
+            }
+        }
         try {
             Resolved owner = resolve(authority);
             if (owner == null) throw new SecurityException("Provider owner unavailable");

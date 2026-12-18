@@ -910,13 +910,43 @@ public final class AndroidPackageResolver {
         try {
             File code = new File(path);
             if (!code.isAbsolute() || !code.toPath().normalize().equals(code.toPath())) return null;
-            PackageParser parser = new PackageParser();
-            parser.setCallback(sCallback);
-            PackageParser.Package parsed = parser.parsePackage(code, 0, false);
-            long parsedVersion = fullVersion ? parsed.getLongVersionCode()
-                    : Integer.toUnsignedLong(parsed.mVersionCode);
-            if (!bundle.equals(parsed.packageName) || version != parsedVersion) return null;
-            if (verifySigning) PackageParser.collectCertificates(parsed, false);
+            List<ApkMemberStamp> stamp = null;
+            java.time.Instant t0 = null;
+            D2ManifestCache.Key cacheKey = null;
+            if (fullVersion) {
+                stamp = d2ManifestStamp(code);
+                t0 = D2ManifestCache.clock.get();
+                cacheKey = stamp == null ? null
+                        : new D2ManifestCache.Key(bundle, path, version, verifySigning, stamp);
+                boolean racy = cacheKey != null && D2ManifestCache.racy(stamp, t0);
+                if (racy) {
+                    D2ManifestCache.remove(cacheKey);
+                } else if (cacheKey != null) {
+                    PackageParser.Package cached = D2ManifestCache.get(cacheKey);
+                    if (cached != null && cached.getLongVersionCode() == version) return cached;
+                }
+            }
+            D2ManifestCache.Recording rec = fullVersion ? D2ManifestCache.beginRecording() : null;
+            PackageParser.Package parsed;
+            try {
+                PackageParser parser = new PackageParser();
+                parser.setCallback(sCallback);
+                parsed = parser.parsePackage(code, 0, false);
+                long parsedVersion = fullVersion ? parsed.getLongVersionCode()
+                        : Integer.toUnsignedLong(parsed.mVersionCode);
+                if (!bundle.equals(parsed.packageName) || version != parsedVersion) return null;
+                if (verifySigning) PackageParser.collectCertificates(parsed, false);
+            } finally {
+                if (rec != null) D2ManifestCache.endRecording();
+            }
+            if (fullVersion && cacheKey != null && !rec.conflicted && null == parsed.mOverlayTarget
+                    && stamp.equals(d2ManifestStamp(code))
+                    && !D2ManifestCache.racy(stamp, t0)) {
+                java.time.Instant t1 = D2ManifestCache.clock.get();
+                if (!D2ManifestCache.racy(stamp, t1)) {
+                    D2ManifestCache.put(cacheKey, parsed, rec.answers);
+                }
+            }
             return parsed;
         } catch (PackageParser.PackageParserException | RuntimeException failure) {
             return null;

@@ -622,10 +622,14 @@ bool OHBundleMgrClient::readCommittedSelf(OHOS::AppExecFwk::BundleInfo& info) {
 std::string OHBundleMgrClient::getCommittedInstallation(const std::string& bundleName) {
     OHOS::AppExecFwk::BundleInfo info;
     if (!readCommittedSelf(info) || (!bundleName.empty() && info.name != bundleName)) return "";
+    // OH BundleInfo stores the 32-bit unsigned versionCode; BMS admits versionCodeMajor == 0
+    // so the committed full 64-bit Android longVersionCode equals uint64_t(info.versionCode).
+    const uint64_t longVersionCode = static_cast<uint64_t>(info.versionCode);
     if (info.name == "com.google.android.gsf" || info.name == "com.google.android.gms") {
         const auto &app = info.applicationInfo;
         return nlohmann::json{
             {"name", info.name}, {"uid", info.uid}, {"versionCode", info.versionCode},
+            {"longVersionCode", longVersionCode},
             {"fingerprint", info.signatureInfo.fingerprint},
             {"installTime", info.installTime}, {"updateTime", info.updateTime}, {"codePath", app.codePath},
             {"applicationInfo", {{"uid", app.uid}, {"codePath", app.codePath}, {"enabled", app.enabled},
@@ -636,6 +640,7 @@ std::string OHBundleMgrClient::getCommittedInstallation(const std::string& bundl
     nlohmann::json j = nlohmann::json::parse(BundleInfoToJson(info));
     j["name"] = info.name;
     j["uid"] = info.uid;
+    j["longVersionCode"] = longVersionCode;
     j["installTime"] = info.installTime;
     j["updateTime"] = info.updateTime;
     j["codePath"] = info.applicationInfo.codePath;

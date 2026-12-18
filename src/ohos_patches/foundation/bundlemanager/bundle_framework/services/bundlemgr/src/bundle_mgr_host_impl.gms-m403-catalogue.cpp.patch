@@ -94,7 +94,7 @@
 +        // OH GetBundlesForUid returns only one indexed name, not every shared-UID member.
 +        // Enumerate the protected inventory and materialize every Android member for this user/UID.
 +        std::vector<std::string> members;
-+        const auto callerInventory = lockedInfos;
++        const auto &callerInventory = lockedInfos;
 +        const bool membersRead = !callerInventory.empty();
 +        for (const auto &item : callerInventory) {
 +            const auto &inner = item.second;
@@ -156,7 +156,7 @@
 +            }
 +            // Bulk ERR_OK alone is not completeness: OH can skip a row materialization error.
 +            // Independently cover every eligible member of BMS's protected inventory snapshot.
-+            const auto inventory = lockedInfos;
++            const auto &inventory = lockedInfos;
 +            if (inventory.empty()) {
 +                return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
 +            }

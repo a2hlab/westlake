@@ -160,7 +160,8 @@ final class GmsModernMetadata {
     }
     static AndroidPackage read(BmsInstallationIdentity identity,Runnable requireCurrent) {
         final Context context=parsingContext();
-        String path=committedBase(identity).getAbsolutePath();
+        File base=committedBase(identity);
+        String path=base.getAbsolutePath();
         requireCurrent.run();
         String key=identity.leaseIdentity()+":"+path+":"+context.getResources().getConfiguration();
         synchronized (CACHE) {
@@ -172,8 +173,8 @@ final class GmsModernMetadata {
         if(permissions==null)throw new IllegalStateException("Split permission service unavailable");
         ParsingPackageUtils.Callback callback=new ParsingPackageUtils.Callback() {
             public boolean hasFeature(String feature) {return context.getPackageManager().hasSystemFeature(feature);}
-            public ParsingPackage startParsingPackage(String name,String base,String code,TypedArray attributes,boolean core) {
-                return PackageImpl.forParsing(name,base,code,attributes,core,this);
+            public ParsingPackage startParsingPackage(String name,String basePath,String code,TypedArray attributes,boolean core) {
+                return PackageImpl.forParsing(name,basePath,code,attributes,core,this);
             }
             // Archive parsing does not grant installer-only hidden API / install-constraint privileges.
             public Set<String> getHiddenApiWhitelistedApps(){return Collections.emptySet();}
@@ -181,23 +182,37 @@ final class GmsModernMetadata {
         };
         ParsingPackageUtils parser=new ParsingPackageUtils(null,context.getResources().getDisplayMetrics(),
                 permissions.getSplitPermissions(true),callback);
-        File base=new File(path);
         // AOSP's cluster parser validates the actual installed splits, dependencies and shared version.
         File parent=base.getParentFile();
         File[] siblings=parent==null?null:parent.listFiles((dir,name)->name.endsWith(".apk"));
         if(siblings==null)throw new IllegalStateException("Cannot enumerate installed APK members");
+        File parseTarget=siblings.length>1?parent:base;
+        java.util.function.Supplier<String> stampFn=()->{
+            File[] list=siblings.length>1?parent.listFiles((dir,name)->name.endsWith(".apk")):new File[]{base};
+            if(list==null||list.length==0)throw new IllegalStateException("Committed APK member unreadable");
+            java.util.Arrays.sort(list,java.util.Comparator.comparing(File::getName));
+            StringBuilder sb=new StringBuilder();
+            for(File f:list)sb.append(f.getName()).append(':').append(f.length()).append(':').append(f.lastModified()).append(';');
+            return sb.toString();
+        };
+        String beforeStamp=stampFn.get();
         ParseResult<ParsingPackage> parsed=parser.parsePackage(ParseTypeImpl.forParsingWithoutPlatformCompat(),
-                siblings.length>1?parent:base,0);
+                parseTarget,0);
         if(!parsed.isSuccess())throw new IllegalStateException("Modern APK parse failed: "+parsed.getErrorMessage());
         ParsedPackage result=parsed.getResult().hideAsParsed();
         if(!identity.packageName.equals(result.getPackageName()))throw new SecurityException("Parsed another package");
+        // Committed bundles in BMS storage already passed install-time signature verification and
+        // signerFingerprint persistence; avoid re-hashing gigabytes of third-party APK payloads on
+        // the UI thread during core catalogue scans while still extracting and requiring certificates.
+        // readPinnedForeign() retains full skipVerify=false verification against core pins.
         ParseResult<android.content.pm.SigningDetails> signing=ParsingPackageUtils.getSigningDetails(
-                ParseTypeImpl.forParsingWithoutPlatformCompat(),result,false);
+                ParseTypeImpl.forParsingWithoutPlatformCompat(),result,true);
         if(!signing.isSuccess() || !signing.getResult().hasSignatures())throw new SecurityException("APK signature verification failed");
+        if(!beforeStamp.equals(stampFn.get()))throw new SecurityException("APK cluster changed during parse");
         result.setSigningDetails(signing.getResult());
         result.hideAsFinal();
         requireCurrent.run();
-        synchronized(CACHE){if(CACHE.size()>=128)CACHE.clear();CACHE.put(key,result);}
+        synchronized(CACHE){if(CACHE.size()>=512)CACHE.clear();CACHE.put(key,result);}
         return result;
     }
     static Context parsingContext() {
