@@ -40,7 +40,7 @@ def test_committed_installation_long_version_code():
         "getCommittedInstallation must emit longVersionCode in both shared-GMS and ordinary branches"
     )
     assert "static_cast<uint64_t>(info.versionCode)" in body
-    print("  [1/6] getCommittedInstallation longVersionCode: PASS")
+    print("  [1/8] getCommittedInstallation longVersionCode: PASS")
 
 
 def test_want_to_intent_set_data_and_type(javac: str, java: str):
@@ -112,7 +112,7 @@ public class WantIntentTest {{
         assert c.returncode == 0, f"javac failed:\n{c.stderr}"
         r = subprocess.run([java, "-cp", td, "WantIntentTest"], capture_output=True, text=True)
         assert r.returncode == 0 and "WANT_INTENT_PASS" in r.stdout, f"run failed:\n{r.stderr}"
-    print("  [2/6] AppSchedulerBridge Want->Intent setDataAndType: PASS")
+    print("  [2/8] AppSchedulerBridge Want->Intent setDataAndType: PASS")
 
 
 def test_oh_input_bridge_keycodes(cxx: str):
@@ -258,7 +258,7 @@ enum {
         assert c.returncode == 0, f"g++ failed:\n{c.stderr}"
         r = subprocess.run([str(bin_p)], capture_output=True, text=True)
         assert r.returncode == 0 and "KEYMAP_PASS" in r.stdout, f"keymap run failed rc={r.returncode}:\n{r.stderr}"
-    print(f"  [3/6] oh_input_bridge keymap + metaState ({len(checks)} OH->Android checks): PASS")
+    print(f"  [3/8] oh_input_bridge keymap + metaState ({len(checks)} OH->Android checks): PASS")
 
 
 def test_gms_publish_batch_and_modern_metadata():
@@ -291,7 +291,7 @@ def test_gms_publish_batch_and_modern_metadata():
     assert "GservicesProviderPolicy.GSERVICES.equals(a)" in directory
     assert "GmsProviderDirectory.openPublishBatch(auths)" in ama
     assert "GmsProviderDirectory.closePublishBatch()" in ama
-    print("  [4/6] GmsModernMetadata/View/PublishBatch startup latency invariants: PASS")
+    print("  [4/8] GmsModernMetadata/View/PublishBatch startup latency invariants: PASS")
 
 
 def test_bms_catalogue_patch_no_map_copy():
@@ -303,7 +303,7 @@ def test_bms_catalogue_patch_no_map_copy():
     assert "+            const auto &inventory = lockedInfos;" in patch
     assert "+        const auto callerInventory = lockedInfos;" not in patch
     assert "+            const auto inventory = lockedInfos;" not in patch
-    print("  [5/6] BMS catalogue patch avoids lockedInfos map deep-copies: PASS")
+    print("  [5/8] BMS catalogue patch avoids lockedInfos map deep-copies: PASS")
 
 
 def test_read_manifest_full_version_uses_d2_cache():
@@ -322,7 +322,84 @@ def test_read_manifest_full_version_uses_d2_cache():
     assert "cached.getLongVersionCode() == version" in body
     assert "D2ManifestCache.beginRecording()" in body
     assert "D2ManifestCache.put(cacheKey, parsed, rec.answers)" in body
-    print("  [6/6] AndroidPackageResolver.readManifest(fullVersion=true) D2ManifestCache: PASS")
+    print("  [6/8] AndroidPackageResolver.readManifest(fullVersion=true) D2ManifestCache: PASS")
+
+
+def test_admitted_package_info_and_provider_device_paths_hoist():
+    apr = (ROOT / "src/framework/app-bridge/package-manager/java/AndroidPackageResolver.java").read_text()
+
+    # 1. getAdmittedPackageInfo must use d2ReadManifest(identity.signerFingerprint) and must not mutate
+    #    cached parsed.applicationInfo.uid or parsed.applicationInfo.enabled in place.
+    m_adm = re.search(
+        r"static PackageInfo getAdmittedPackageInfo\(.*?\n    \}",
+        apr,
+        re.S,
+    )
+    assert m_adm is not None, "getAdmittedPackageInfo not found"
+    adm = m_adm.group(0)
+    assert "d2ReadManifest(name, identity.codePath, record.versionCode(), true," in adm
+    assert "identity.signerFingerprint)" in adm
+    assert "sAdmittedLibsApplied" in adm
+    assert "sAdmittedDevicePaths" in adm
+    assert "identity.leaseIdentity()" in adm
+    assert "parsed.applicationInfo.uid =" not in adm
+    assert "parsed.applicationInfo.enabled =" not in adm
+    assert "info.applicationInfo.uid = identity.uid;" in adm
+    assert "info.applicationInfo.enabled = enabled;" in adm
+
+    # 1b. D2ApkSet.snapshot must allow OHOS 7.0's /data and /data/app (1000:1000, non-world-writable)
+    #     via isSystemDataAncestor while preserving strict INSTALLS_UID=3060 in installerControlled().
+    m_d2apk = re.search(r"public static final class D2ApkSet implements AutoCloseable \{.*?\n    \}", apr, re.S)
+    assert m_d2apk is not None, "D2ApkSet not found"
+    d2apk = m_d2apk.group(0)
+    assert "private static final int INSTALLS_UID = 3060;" in d2apk
+    assert "isSystemDataAncestor(parent, stat)" in d2apk
+    assert '"/data".equals(path) || "/data/app".equals(path)' in d2apk
+    assert "stat.st_uid == 1000 && stat.st_gid == 1000" in d2apk
+    assert "(stat.st_mode & 0002) == 0" in d2apk
+
+    # 2. getProvidersForProcess must hoist DevicePaths/ApplicationInfo normalization once per package,
+    #    avoiding O(N_providers) BMS IPCs (e.g., 49 providers x 283ms = 13.9s APP_FREEZE on GMS).
+    m_prov = re.search(
+        r"static List<ProviderInfo> getProvidersForProcess\(String pkgName, String processName, int flags,\s*PackageManagerAdapter\.PackageReadRoute route\).*?\n    \}",
+        apr,
+        re.S,
+    )
+    assert m_prov is not None, "getProvidersForProcess not found"
+    prov = m_prov.group(0)
+    assert "ApplicationInfo normalizedAppInfo = null;" in prov
+    assert "if (normalizedAppInfo != null && pi.applicationInfo != null" in prov
+    assert "normalizedAppInfo = pi.applicationInfo;" in prov
+    m_norm = re.search(
+        r"private static void normalize\(PackageInfo pi, PackageManagerAdapter\.PackageReadRoute route\).*?\n    \}",
+        apr,
+        re.S,
+    )
+    assert m_norm is not None, "normalize(PackageInfo) not found"
+    assert "final ApplicationInfo sharedApp =" in m_norm.group(0)
+    print("  [7/8] getAdmittedPackageInfo D2ManifestCache + getProvidersForProcess DevicePaths hoist: PASS")
+
+
+def test_read_pinned_foreign_manifest_force_queryable():
+    modern = (ROOT / "src/framework/app-bridge/package-manager/java/GmsModernMetadata.java").read_text()
+    m_pinned = re.search(r"static AndroidPackage readPinnedForeign\(.*?\n    \}", modern, re.S)
+    assert m_pinned is not None, "readPinnedForeign not found"
+    body = re.sub(r"//.*", "", m_pinned.group(0))
+    idx_fq = body.find("0x01010608")
+    idx_set = body.find('"setForceQueryable"')
+    idx_hide = body.find("parsing.hideAsParsed()")
+    idx_sig = body.find("verifySigningMatchesIdentity(")
+    assert idx_fq != -1 and idx_set != -1, "manifest forceQueryable (0x01010608) handling missing"
+    assert idx_fq < idx_set < idx_hide < idx_sig, (
+        "manifest forceQueryable must run before hideAsParsed() and verifySigningMatchesIdentity()"
+    )
+    assert body.find("apkClusterStamp(parseTarget)", idx_sig) != -1, (
+        "post-parse TOCTOU apkClusterStamp check must remain after manifest forceQueryable + signing check"
+    )
+    assert 'Class.forName("android.content.res.XmlResourceParser")' in body, (
+        "must reflect via public XmlResourceParser interface, not package-private XmlBlock$Parser"
+    )
+    print("  [8/8] GmsModernMetadata.readPinnedForeign <manifest android:forceQueryable=true>: PASS")
 
 
 def main():
@@ -338,6 +415,8 @@ def main():
     test_gms_publish_batch_and_modern_metadata()
     test_bms_catalogue_patch_no_map_copy()
     test_read_manifest_full_version_uses_d2_cache()
+    test_admitted_package_info_and_provider_device_paths_hoist()
+    test_read_pinned_foreign_manifest_force_queryable()
     print(f"{NAME}: PASS")
     return 0
 

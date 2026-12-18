@@ -139,7 +139,54 @@ final class GmsModernMetadata {
         ParseResult<ParsingPackage> parsed = parser.parsePackage(ParseTypeImpl.forParsingWithoutPlatformCompat(),
                 parseTarget, 0);
         if (!parsed.isSuccess()) throw new IllegalStateException("Modern APK parse failed: " + parsed.getErrorMessage());
-        ParsedPackage result = parsed.getResult().hideAsParsed();
+        ParsingPackage parsing = parsed.getResult();
+        // Official GMS APKs (e.g. 264032035) declare android:forceQueryable="true" (0x01010608) on
+        // the root <manifest> tag, whereas AOSP 17 ParsingPackageUtils only parses
+        // AndroidManifestApplication_forceQueryable on <application>. Honor an explicit
+        // <manifest android:forceQueryable="true"> on the committed base APK before
+        // verifySigningMatchesIdentity() and the post-parse apkClusterStamp() TOCTOU check.
+        // Public-interface reflection keeps minimal host-test stubs independent of ApkAssets.
+        try {
+            Object fq = parsing.getClass().getMethod("isForceQueryable").invoke(parsing);
+            if (!Boolean.TRUE.equals(fq)) {
+                Class<?> apkAssetsCls = Class.forName("android.content.res.ApkAssets");
+                Class<?> xmlCls = Class.forName("android.content.res.XmlResourceParser");
+                Object assets = apkAssetsCls.getMethod("loadFromPath", String.class).invoke(null, base.getAbsolutePath());
+                try {
+                    Object xml = apkAssetsCls.getMethod("openXml", String.class).invoke(assets, "AndroidManifest.xml");
+                    try {
+                        java.lang.reflect.Method nextM = xmlCls.getMethod("next");
+                        java.lang.reflect.Method depthM = xmlCls.getMethod("getDepth");
+                        java.lang.reflect.Method nameM = xmlCls.getMethod("getName");
+                        java.lang.reflect.Method countM = xmlCls.getMethod("getAttributeCount");
+                        java.lang.reflect.Method resM = xmlCls.getMethod("getAttributeNameResource", int.class);
+                        java.lang.reflect.Method boolM = xmlCls.getMethod("getAttributeBooleanValue", int.class, boolean.class);
+                        int ev;
+                        while ((ev = (Integer) nextM.invoke(xml)) != 1 /* END_DOCUMENT */) {
+                            if (ev == 2 /* START_TAG */ && (Integer) depthM.invoke(xml) == 1
+                                    && "manifest".equals(nameM.invoke(xml))) {
+                                int n = (Integer) countM.invoke(xml);
+                                for (int i = 0; i < n; i++) {
+                                    if ((Integer) resM.invoke(xml, i) == 0x01010608 /* android:forceQueryable */) {
+                                        if ((Boolean) boolM.invoke(xml, i, false)) {
+                                            parsing.getClass().getMethod("setForceQueryable", boolean.class)
+                                                    .invoke(parsing, Boolean.TRUE);
+                                        }
+                                        break;
+                                    }
+                                }
+                                break;
+                            }
+                        }
+                    } finally {
+                        xmlCls.getMethod("close").invoke(xml);
+                    }
+                } finally {
+                    apkAssetsCls.getMethod("close").invoke(assets);
+                }
+            }
+        } catch (Throwable ignored) {}
+        ParsedPackage result = parsing.hideAsParsed();
         if (!identity.packageName.equals(result.getPackageName())) throw new SecurityException("Parsed another package");
         if (Integer.toUnsignedLong((int) result.getLongVersionCode()) != expectedVersionCode) {
             throw new SecurityException("APK version does not match BMS identity");

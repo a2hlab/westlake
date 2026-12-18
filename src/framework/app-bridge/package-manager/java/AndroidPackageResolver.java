@@ -675,7 +675,9 @@ public final class AndroidPackageResolver {
             for (File parent = dir; parent != null; parent = parent.getParentFile()) {
                 StructStat stat = Os.lstat(parent.getPath());
                 if (!OsConstants.S_ISDIR(stat.st_mode) || !installerControlled(stat)) {
-                    throw new IOException("Untrusted D2 APK directory");
+                    if (!isSystemDataAncestor(parent, stat)) {
+                        throw new IOException("Untrusted D2 APK directory");
+                    }
                 }
                 facts.put(parent, new FileStamp(stat));
             }
@@ -696,6 +698,17 @@ public final class AndroidPackageResolver {
         private static boolean installerControlled(StructStat stat) {
             return (stat.st_uid == 0 || stat.st_uid == INSTALLS_UID) && (stat.st_mode & 0002) == 0
                     && ((stat.st_mode & 0020) == 0 || stat.st_gid == INSTALLS_UID || stat.st_gid == 0);
+        }
+
+        private static boolean isSystemDataAncestor(File parent, StructStat stat) {
+            // OpenHarmony 7.0 mounts /data and /data/app as 0771 system:system (1000:1000).
+            // Every descendant under /data/app/el1/... and every APK file still requires
+            // strict root/installs ownership via installerControlled().
+            String path = parent.getPath();
+            return ("/data".equals(path) || "/data/app".equals(path))
+                    && OsConstants.S_ISDIR(stat.st_mode)
+                    && stat.st_uid == 1000 && stat.st_gid == 1000
+                    && (stat.st_mode & 0002) == 0;
         }
 
         public void requireCurrent() throws IOException {
@@ -2383,7 +2396,20 @@ public final class AndroidPackageResolver {
     private static void normalize(PackageInfo pi, PackageManagerAdapter.PackageReadRoute route) {
         if (pi == null) return;
         applyDevicePaths(pi.applicationInfo, route);
-        finishPackagePaths(pi, component -> normalize(component, route));
+        final ApplicationInfo sharedApp = pi.applicationInfo != null && route.visibility()
+                ? PackageManagerAdapter.redactApplicationInfoForRoute(new ApplicationInfo(pi.applicationInfo), route)
+                : pi.applicationInfo;
+        finishPackagePaths(pi, component -> {
+            if (component == null) return;
+            if (sharedApp != null && component.applicationInfo != null
+                    && java.util.Objects.equals(sharedApp.packageName, component.applicationInfo.packageName)) {
+                component.applicationInfo = (route.d2() || route.visibility())
+                        ? new ApplicationInfo(sharedApp) : sharedApp;
+                applyComponentProcess(component);
+            } else {
+                normalize(component, route);
+            }
+        });
     }
 
     private static void finishPackagePaths(PackageInfo pi,
@@ -2430,6 +2456,13 @@ public final class AndroidPackageResolver {
         }
     }
 
+    /** Tracks cached D2 manifests whose one-time system-partition/shared-lib normalization already ran. */
+    private static final Set<PackageParser.Package> sAdmittedLibsApplied =
+            java.util.Collections.newSetFromMap(new java.util.WeakHashMap<>());
+    /** Bounded DevicePaths cache for admitted reads, keyed by BMS identity + base APK + cluster stamp. */
+    private static final ConcurrentHashMap<String, DevicePaths> sAdmittedDevicePaths =
+            new ConcurrentHashMap<>();
+
     /** No resolver cache or legacy OH fallback on the authenticated single-package route. */
     static PackageInfo getAdmittedPackageInfo(String name, int flags, BmsMinimalPackageRecord record,
             PackageManagerAdapter.PackageReadRoute route) {
@@ -2454,7 +2487,12 @@ public final class AndroidPackageResolver {
         }
         try {
             List<ApkMemberStamp> beforeCluster = admittedApkStamp(canonicalCode);
-            PackageParser.Package parsed = readManifest(name, identity.codePath, record.versionCode(), true, false);
+            // Reuse D2ManifestCache (stamped on dir + every APK inode/size/mtime/ctime + racy guard +
+            // recorded feature answers) so repeated getPackageInfo/getApplicationInfo on large bundles
+            // (e.g. 220 MB GMS) do not re-hash every APK on the main thread while retaining full
+            // before/after cluster stamps, signer SHA-256 verification, and BMS re-checks.
+            PackageParser.Package parsed = d2ReadManifest(name, identity.codePath, record.versionCode(), true,
+                    identity.signerFingerprint);
             if (parsed == null || parsed.mSigningDetails.signatures == null || parsed.mSigningDetails.signatures.length != 1)
                 throw new IllegalStateException("Installed APK verification failed");
             if (!beforeCluster.equals(admittedApkStamp(canonicalCode))) {
@@ -2467,19 +2505,28 @@ public final class AndroidPackageResolver {
                 for (byte b : digest) hex.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
                 if (!identity.signerFingerprint.equals(hex.toString())) throw new SecurityException("APK signer changed");
             } catch (java.security.NoSuchAlgorithmException unavailable) { throw new IllegalStateException(unavailable); }
-            record.requireSame(PackageManagerAdapter.readAdmittedPackageMinimalRecord(name, route));
-            markSystemPartition(parsed.applicationInfo, identity.codePath);
-            applySharedLibraries(parsed);
+            synchronized (sAdmittedLibsApplied) {
+                if (sAdmittedLibsApplied.add(parsed)) {
+                    markSystemPartition(parsed.applicationInfo, identity.codePath);
+                    applySharedLibraries(parsed);
+                }
+            }
             final boolean enabled = parsed.applicationInfo.enabled && record.enabled();
-            parsed.applicationInfo.uid = identity.uid;
-            parsed.applicationInfo.enabled = enabled;
             PackageInfo info = PackageParser.generatePackageInfo(parsed, null,
                     adjustFlags(flags) | PackageManager.MATCH_DISABLED_COMPONENTS, record.identity().installTime,
                     record.identity().updateTime, null, FrameworkPackageUserState.DEFAULT);
             if (info == null) return null; // AOSP flag mismatch, e.g. MATCH_SYSTEM_ONLY on a data APK.
             if (info.applicationInfo == null) throw new IllegalStateException("APK metadata unavailable");
             String apk = parsed.baseCodePath;
-            applyDevicePaths(info.applicationInfo, apk, readDevicePaths(name, apk, parsed, identity, route), true, route);
+            String dpKey = startEpoch + "|" + startPathEpoch + "|" + startPackageEpoch + "|"
+                    + identity.leaseIdentity() + "|" + apk + "|" + route.visibility() + "|" + beforeCluster;
+            DevicePaths admittedPaths = sAdmittedDevicePaths.get(dpKey);
+            if (admittedPaths == null) {
+                admittedPaths = readDevicePaths(name, apk, parsed, identity, route);
+                if (sAdmittedDevicePaths.size() >= 64) sAdmittedDevicePaths.clear();
+                sAdmittedDevicePaths.put(dpKey, admittedPaths);
+            }
+            applyDevicePaths(info.applicationInfo, apk, admittedPaths, true, route);
             finishPackagePaths(info, component -> {
                 if (component == null) return;
                 component.applicationInfo = info.applicationInfo;
@@ -3085,6 +3132,7 @@ public final class AndroidPackageResolver {
         try {
             int f = adjustFlags(flags);
             List<ProviderInfo> out = new ArrayList<>();
+            ApplicationInfo normalizedAppInfo = null;
             for (PackageParser.Provider p : pkg.providers) {
                 ProviderInfo pi = PackageParser.generateProviderInfo(p, f,
                         FrameworkPackageUserState.DEFAULT, 0);
@@ -3095,7 +3143,18 @@ public final class AndroidPackageResolver {
                         pi.applicationInfo = new ApplicationInfo(pi.applicationInfo);
                     }
                 }
-                normalize(pi, route);
+                if (normalizedAppInfo != null && pi.applicationInfo != null
+                        && pkgName.equals(pi.applicationInfo.packageName)) {
+                    pi.applicationInfo = (foreignCore || route.d2() || route.visibility())
+                            ? new ApplicationInfo(normalizedAppInfo) : normalizedAppInfo;
+                    applyComponentProcess(pi);
+                } else {
+                    normalize(pi, route);
+                    if (normalizedAppInfo == null && pi.applicationInfo != null
+                            && pkgName.equals(pi.applicationInfo.packageName)) {
+                        normalizedAppInfo = pi.applicationInfo;
+                    }
+                }
                 if (processName != null && !processName.equals(pi.processName)) continue;
                 // [PARTIAL] OH7 launches Android user 0 only after OH user 100 unlock (no locked direct-boot state);
                 // flags==0 therefore admits both aware and unaware providers (consistent with adjustFlags above),
