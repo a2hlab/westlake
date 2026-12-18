@@ -31,7 +31,9 @@ import android.widget.TextView;
 import adapter.core.AdapterLog;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -137,12 +139,14 @@ public final class ViewTreeDumper {
             AccessibilityNodeInfo root = provider.createAccessibilityNodeInfo(
                     AccessibilityNodeProvider.HOST_VIEW_ID);
             if (root == null) return;
-            dumpA11yNode(provider, root, out, 0);
+            Set<Integer> visited = new HashSet<>();
+            visited.add(AccessibilityNodeProvider.HOST_VIEW_ID);
+            dumpA11yNode(provider, root, out, visited, 0);
         } catch (Throwable ignored) {}
     }
 
     private static void dumpA11yNode(AccessibilityNodeProvider provider,
-            AccessibilityNodeInfo node, List<String> out, int depth) {
+            AccessibilityNodeInfo node, List<String> out, Set<Integer> visited, int depth) {
         if (node == null || out.size() >= MAX_LINES || depth > MAX_DEPTH) return;
         try {
             if (node.isVisibleToUser()) {
@@ -164,9 +168,25 @@ public final class ViewTreeDumper {
             }
             int childCount = node.getChildCount();
             for (int i = 0; i < childCount && out.size() < MAX_LINES; i++) {
-                AccessibilityNodeInfo child = node.getChild(i);
+                // In-process AccessibilityNodeInfo.getChild(i) returns null when no
+                // IAccessibilityServiceConnection is bound (mConnectionId == UNDEFINED).
+                // Resolve Jetpack Compose / Flutter virtual semantics children directly
+                // through the view's AccessibilityNodeProvider using getChildId(i).
+                AccessibilityNodeInfo child = null;
+                int virtualId = AccessibilityNodeInfo.UNDEFINED_ITEM_ID;
+                try {
+                    long childId = node.getChildId(i);
+                    virtualId = AccessibilityNodeInfo.getVirtualDescendantId(childId);
+                } catch (Throwable ignored) {}
+                if (virtualId != AccessibilityNodeInfo.UNDEFINED_ITEM_ID) {
+                    if (!visited.add(virtualId)) continue;
+                    child = provider.createAccessibilityNodeInfo(virtualId);
+                }
+                if (child == null) {
+                    child = node.getChild(i);
+                }
                 if (child != null) {
-                    dumpA11yNode(provider, child, out, depth + 1);
+                    dumpA11yNode(provider, child, out, visited, depth + 1);
                 }
             }
         } catch (Throwable ignored) {

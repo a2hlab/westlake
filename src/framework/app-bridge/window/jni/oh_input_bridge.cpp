@@ -31,6 +31,7 @@
 
 // AOSP input transport: the encoder lives here, not in this file.
 // InputTransport.h brings in android-base/result.h for receiveConsumerResponse.
+#include <android/keycodes.h>
 #include <input/Input.h>
 #include <input/InputTransport.h>
 #include <ui/Transform.h>
@@ -90,18 +91,158 @@ inline int32_t mapOhToolTypeToAndroid(int32_t ohToolType) {
     }
 }
 
-// OH MMI keyCode -> Android keyCode.  The numeric values differ between the
-// two systems, so unmapped codes return -1 and are dropped (passing the raw
-// OH value through would land on the wrong Android key).  Covers the keys the
-// adapter currently needs; extend as new apps require more.
-//   OH KEYCODE_BACK=2 -> Android KEYCODE_BACK=4
-//   OH KEYCODE_HOME=1 -> Android KEYCODE_HOME=3
+// OH MMI keyCode (oh-kit/mmi key_event.cpp) -> Android AKEYCODE_* (<android/keycodes.h>).
+// The numeric values differ between OH MMI and Android, so unmapped codes return -1
+// and are dropped rather than landing on the wrong Android key.
 inline int32_t mapOhKeyCodeToAndroid(int32_t ohKeyCode) {
-    switch (ohKeyCode) {
-        case 2:  return 4;   // BACK
-        case 1:  return 3;   // HOME
-        default: return -1;  // unmapped -> drop
+    // Contiguous ranges verified against OHOS key_event.cpp:
+    //   KEYCODE_0..KEYCODE_9 (2000..2009) -> AKEYCODE_0..AKEYCODE_9 (7..16)
+    //   KEYCODE_A..KEYCODE_Z (2017..2042) -> AKEYCODE_A..AKEYCODE_Z (29..54)
+    //   KEYCODE_F1..KEYCODE_F12 (2090..2101) -> AKEYCODE_F1..AKEYCODE_F12 (131..142)
+    //   KEYCODE_NUMPAD_0..KEYCODE_NUMPAD_9 (2103..2112) -> AKEYCODE_NUMPAD_0..AKEYCODE_NUMPAD_9 (144..153)
+    if (ohKeyCode >= 2000 && ohKeyCode <= 2009) {
+        return AKEYCODE_0 + (ohKeyCode - 2000);
     }
+    if (ohKeyCode >= 2017 && ohKeyCode <= 2042) {
+        return AKEYCODE_A + (ohKeyCode - 2017);
+    }
+    if (ohKeyCode >= 2090 && ohKeyCode <= 2101) {
+        return AKEYCODE_F1 + (ohKeyCode - 2090);
+    }
+    if (ohKeyCode >= 2103 && ohKeyCode <= 2112) {
+        return AKEYCODE_NUMPAD_0 + (ohKeyCode - 2103);
+    }
+    switch (ohKeyCode) {
+        // System / navigation / call / media / volume (OH 1..23)
+        case 1:    return AKEYCODE_HOME;
+        case 2:    return AKEYCODE_BACK;
+        case 3:    return AKEYCODE_CALL;
+        case 4:    return AKEYCODE_ENDCALL;
+        case 5:    return AKEYCODE_CLEAR;
+        case 6:    return AKEYCODE_HEADSETHOOK;
+        case 7:    return AKEYCODE_FOCUS;
+        case 8:    return AKEYCODE_NOTIFICATION;
+        case 9:    return AKEYCODE_SEARCH;
+        case 10:   return AKEYCODE_MEDIA_PLAY_PAUSE;
+        case 11:   return AKEYCODE_MEDIA_STOP;
+        case 12:   return AKEYCODE_MEDIA_NEXT;
+        case 13:   return AKEYCODE_MEDIA_PREVIOUS;
+        case 14:   return AKEYCODE_MEDIA_REWIND;
+        case 15:   return AKEYCODE_MEDIA_FAST_FORWARD;
+        case 16:   return AKEYCODE_VOLUME_UP;
+        case 17:   return AKEYCODE_VOLUME_DOWN;
+        case 18:   return AKEYCODE_POWER;
+        case 19:   return AKEYCODE_CAMERA;
+        case 22:   return AKEYCODE_VOLUME_MUTE;
+        case 23:   return AKEYCODE_MUTE;
+        // D-pad & keypad symbols (OH 2010..2016)
+        case 2010: return AKEYCODE_STAR;
+        case 2011: return AKEYCODE_POUND;
+        case 2012: return AKEYCODE_DPAD_UP;
+        case 2013: return AKEYCODE_DPAD_DOWN;
+        case 2014: return AKEYCODE_DPAD_LEFT;
+        case 2015: return AKEYCODE_DPAD_RIGHT;
+        case 2016: return AKEYCODE_DPAD_CENTER;
+        // Punctuation, whitespace, editing, modifiers (OH 2043..2089)
+        case 2043: return AKEYCODE_COMMA;
+        case 2044: return AKEYCODE_PERIOD;
+        case 2045: return AKEYCODE_ALT_LEFT;
+        case 2046: return AKEYCODE_ALT_RIGHT;
+        case 2047: return AKEYCODE_SHIFT_LEFT;
+        case 2048: return AKEYCODE_SHIFT_RIGHT;
+        case 2049: return AKEYCODE_TAB;
+        case 2050: return AKEYCODE_SPACE;
+        case 2051: return AKEYCODE_SYM;
+        case 2052: return AKEYCODE_EXPLORER;
+        case 2053: return AKEYCODE_ENVELOPE;
+        case 2054: return AKEYCODE_ENTER;
+        case 2055: return AKEYCODE_DEL;
+        case 2056: return AKEYCODE_GRAVE;
+        case 2057: return AKEYCODE_MINUS;
+        case 2058: return AKEYCODE_EQUALS;
+        case 2059: return AKEYCODE_LEFT_BRACKET;
+        case 2060: return AKEYCODE_RIGHT_BRACKET;
+        case 2061: return AKEYCODE_BACKSLASH;
+        case 2062: return AKEYCODE_SEMICOLON;
+        case 2063: return AKEYCODE_APOSTROPHE;
+        case 2064: return AKEYCODE_SLASH;
+        case 2065: return AKEYCODE_AT;
+        case 2066: return AKEYCODE_PLUS;
+        case 2067: return AKEYCODE_MENU;
+        case 2068: return AKEYCODE_PAGE_UP;
+        case 2069: return AKEYCODE_PAGE_DOWN;
+        case 2070: return AKEYCODE_ESCAPE;
+        case 2071: return AKEYCODE_FORWARD_DEL;
+        case 2072: return AKEYCODE_CTRL_LEFT;
+        case 2073: return AKEYCODE_CTRL_RIGHT;
+        case 2074: return AKEYCODE_CAPS_LOCK;
+        case 2075: return AKEYCODE_SCROLL_LOCK;
+        case 2076: return AKEYCODE_META_LEFT;
+        case 2077: return AKEYCODE_META_RIGHT;
+        case 2078: return AKEYCODE_FUNCTION;
+        case 2079: return AKEYCODE_SYSRQ;
+        case 2080: return AKEYCODE_BREAK;
+        case 2081: return AKEYCODE_MOVE_HOME;
+        case 2082: return AKEYCODE_MOVE_END;
+        case 2083: return AKEYCODE_INSERT;
+        case 2084: return AKEYCODE_FORWARD;
+        case 2085: return AKEYCODE_MEDIA_PLAY;
+        case 2086: return AKEYCODE_MEDIA_PAUSE;
+        case 2087: return AKEYCODE_MEDIA_CLOSE;
+        case 2088: return AKEYCODE_MEDIA_EJECT;
+        case 2089: return AKEYCODE_MEDIA_RECORD;
+        // Numpad & lock keys (OH 2102, 2113..2122)
+        case 2102: return AKEYCODE_NUM_LOCK;
+        case 2113: return AKEYCODE_NUMPAD_DIVIDE;
+        case 2114: return AKEYCODE_NUMPAD_MULTIPLY;
+        case 2115: return AKEYCODE_NUMPAD_SUBTRACT;
+        case 2116: return AKEYCODE_NUMPAD_ADD;
+        case 2117: return AKEYCODE_NUMPAD_DOT;
+        case 2118: return AKEYCODE_NUMPAD_COMMA;
+        case 2119: return AKEYCODE_NUMPAD_ENTER;
+        case 2120: return AKEYCODE_NUMPAD_EQUALS;
+        case 2121: return AKEYCODE_NUMPAD_LEFT_PAREN;
+        case 2122: return AKEYCODE_NUMPAD_RIGHT_PAREN;
+        // Gamepad buttons (OH 2301..2315)
+        case 2301: return AKEYCODE_BUTTON_A;
+        case 2302: return AKEYCODE_BUTTON_B;
+        case 2303: return AKEYCODE_BUTTON_C;
+        case 2304: return AKEYCODE_BUTTON_X;
+        case 2305: return AKEYCODE_BUTTON_Y;
+        case 2306: return AKEYCODE_BUTTON_Z;
+        case 2307: return AKEYCODE_BUTTON_L1;
+        case 2308: return AKEYCODE_BUTTON_R1;
+        case 2309: return AKEYCODE_BUTTON_L2;
+        case 2310: return AKEYCODE_BUTTON_R2;
+        case 2311: return AKEYCODE_BUTTON_SELECT;
+        case 2312: return AKEYCODE_BUTTON_START;
+        case 2313: return AKEYCODE_BUTTON_MODE;
+        case 2314: return AKEYCODE_BUTTON_THUMBL;
+        case 2315: return AKEYCODE_BUTTON_THUMBR;
+        default:   return -1;  // unmapped -> drop
+    }
+}
+
+inline int32_t computeAndroidMetaState(const std::vector<int32_t>& pressedOhKeys) {
+    int32_t meta = AMETA_NONE;
+    for (int32_t k : pressedOhKeys) {
+        switch (k) {
+            case 2045: meta |= AMETA_ALT_ON | AMETA_ALT_LEFT_ON; break;
+            case 2046: meta |= AMETA_ALT_ON | AMETA_ALT_RIGHT_ON; break;
+            case 2047: meta |= AMETA_SHIFT_ON | AMETA_SHIFT_LEFT_ON; break;
+            case 2048: meta |= AMETA_SHIFT_ON | AMETA_SHIFT_RIGHT_ON; break;
+            case 2072: meta |= AMETA_CTRL_ON | AMETA_CTRL_LEFT_ON; break;
+            case 2073: meta |= AMETA_CTRL_ON | AMETA_CTRL_RIGHT_ON; break;
+            case 2074: meta |= AMETA_CAPS_LOCK_ON; break;
+            case 2075: meta |= AMETA_SCROLL_LOCK_ON; break;
+            case 2076: meta |= AMETA_META_ON | AMETA_META_LEFT_ON; break;
+            case 2077: meta |= AMETA_META_ON | AMETA_META_RIGHT_ON; break;
+            case 2078: meta |= AMETA_FUNCTION_ON; break;
+            case 2102: meta |= AMETA_NUM_LOCK_ON; break;
+            default: break;
+        }
+    }
+    return meta;
 }
 
 }  // anonymous namespace
@@ -476,13 +617,14 @@ int32_t ConvertAndPublishKey(int32_t sessionId, const std::shared_ptr<OHOS::MMI:
         }
     }
 
+    const int32_t androidMetaState = computeAndroidMetaState(keyEvent->GetPressedKeys());
     LOGI("KeyEvent: session=%{public}d ohKey=%{public}d->android=%{public}d "
-         "ohAction=%{public}d->%{public}d down=%{public}lldns evt=%{public}lldns",
-         sessionId, ohKeyCode, androidKeyCode, ohAction, androidAction,
+         "ohAction=%{public}d->%{public}d meta=0x%{public}x down=%{public}lldns evt=%{public}lldns",
+         sessionId, ohKeyCode, androidKeyCode, ohAction, androidAction, androidMetaState,
          (long long)downTimeNs, (long long)eventTimeNs);
 
     return OHInputBridge::getInstance().injectKeyEvent(
-        sessionId, androidAction, androidKeyCode, /*metaState=*/0,
+        sessionId, androidAction, androidKeyCode, androidMetaState,
         downTimeNs, eventTimeNs, outSeq);
 }
 

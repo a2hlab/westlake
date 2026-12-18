@@ -1121,16 +1121,23 @@ public class AppSchedulerBridge {
                 }
             }
 
-            // data uri
+            // data uri + mime type: in AOSP Intent.setType() clears mData and setData()
+            // clears mType, so when an OH Want carries both we must call setDataAndType().
             String uri = w.optString("uri", "");
+            android.net.Uri parsedUri = null;
             if (!uri.isEmpty()) {
-                try { intent.setData(android.net.Uri.parse(uri)); }
+                try { parsedUri = android.net.Uri.parse(uri); }
                 catch (Throwable ignored) {}
             }
-
-            // mime type
             String type = w.optString("type", "");
-            if (!type.isEmpty()) intent.setType(type);
+            boolean hasType = !type.isEmpty();
+            if (parsedUri != null && hasType) {
+                intent.setDataAndType(parsedUri, type);
+            } else if (parsedUri != null) {
+                intent.setData(parsedUri);
+            } else if (hasType) {
+                intent.setType(type);
+            }
 
             // parameters → Bundle extras. Want.ToJson serializes parameters as a
             // string field whose value is itself a JSON object (per OH WantParams.ToJson).

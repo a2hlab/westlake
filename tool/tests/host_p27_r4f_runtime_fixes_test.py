@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Host regression tests for Priority 1 (gms_d2 live-silicon) & Priority 2 (L4 runtime) fixes:
+
+  1. OHBundleMgrClient::getCommittedInstallation() emits "longVersionCode" in both branches.
+  2. AppSchedulerBridge Want->Intent preserves both data URI and MIME type via setDataAndType().
+  3. oh_input_bridge.cpp mapOhKeyCodeToAndroid() & computeAndroidMetaState() compiled with g++
+     and cross-checked against vendored OH MMI key_event.cpp definitions.
+  4. GmsProviderDirectory.openPublishBatch() + GmsPackageQueries.View.requireEntryCurrent()
+     avoid O(N^2) GmsBmsCatalogue.current() storms on core app startup while preserving
+     collision/GServices fallbacks, self re-checks, and readPinnedForeign() full signature checks.
+  5. bundle_mgr_host_impl.gms-m403-catalogue.cpp.patch avoids map deep copies on lockedInfos.
+  6. AndroidPackageResolver.readManifest(fullVersion=true) uses D2ManifestCache with stamp + racy guard.
+
+Run: python3 tool/tests/host_p27_r4f_runtime_fixes_test.py
+"""
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hostreq  # noqa: E402
+
+NAME = "host_p27_r4f_runtime_fixes_test"
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def test_committed_installation_long_version_code():
+    src = (ROOT / "src/framework/app-bridge/package-manager/jni/oh_bundle_mgr_client.cpp").read_text()
+    m = re.search(
+        r"std::string OHBundleMgrClient::getCommittedInstallation\(.*?\n\}",
+        src,
+        re.S,
+    )
+    assert m is not None, "getCommittedInstallation not found"
+    body = m.group(0)
+    assert body.count('"longVersionCode"') >= 2, (
+        "getCommittedInstallation must emit longVersionCode in both shared-GMS and ordinary branches"
+    )
+    assert "static_cast<uint64_t>(info.versionCode)" in body
+    print("  [1/6] getCommittedInstallation longVersionCode: PASS")
+
+
+def test_want_to_intent_set_data_and_type(javac: str, java: str):
+    src = (ROOT / "src/framework/app-bridge/activity/java/AppSchedulerBridge.java").read_text()
+    m = re.search(
+        r"// data uri \+ mime type:.*?(?=\n\s*// parameters)",
+        src,
+        re.S,
+    )
+    assert m is not None, "Want uri+type block not found in AppSchedulerBridge.java"
+    snippet = m.group(0)
+
+    driver = f"""
+import java.util.*;
+
+public class WantIntentTest {{
+    static class Uri {{
+        final String s;
+        Uri(String s) {{ this.s = s; }}
+        static Uri parse(String s) {{ return new Uri(s); }}
+        public String toString() {{ return s; }}
+    }}
+    static class Intent {{
+        Uri mData;
+        String mType;
+        // Exact AOSP android.content.Intent semantics: setType clears mData, setData clears mType!
+        Intent setData(Uri d) {{ mData = d; mType = null; return this; }}
+        Intent setType(String t) {{ mData = null; mType = t; return this; }}
+        Intent setDataAndType(Uri d, String t) {{ mData = d; mType = t; return this; }}
+    }}
+    static class JSONObject {{
+        final Map<String, String> map = new HashMap<>();
+        String optString(String k, String def) {{ return map.getOrDefault(k, def); }}
+    }}
+    static Intent runBlock(String uriIn, String typeIn) {{
+        JSONObject w = new JSONObject();
+        if (uriIn != null) w.map.put("uri", uriIn);
+        if (typeIn != null) w.map.put("type", typeIn);
+        Intent intent = new Intent();
+        {snippet.replace("android.net.Uri", "Uri")}
+        return intent;
+    }}
+    public static void main(String[] args) {{
+        Intent both = runBlock("file:///data/app/el2/100/base/org.videolan.vlc/files/wl_l4_test.mp4", "video/mp4");
+        if (both.mData == null || !both.mData.toString().endsWith("wl_l4_test.mp4"))
+            throw new AssertionError("data wiped when both uri and type set: " + both.mData);
+        if (!"video/mp4".equals(both.mType))
+            throw new AssertionError("type lost when both uri and type set: " + both.mType);
+
+        Intent uriOnly = runBlock("https://example.org/watch?v=1", "");
+        if (uriOnly.mData == null || uriOnly.mType != null)
+            throw new AssertionError("uri-only mismatch");
+
+        Intent typeOnly = runBlock("", "text/plain");
+        if (typeOnly.mData != null || !"text/plain".equals(typeOnly.mType))
+            throw new AssertionError("type-only mismatch");
+
+        Intent neither = runBlock("", "");
+        if (neither.mData != null || neither.mType != null)
+            throw new AssertionError("empty want mismatch");
+        System.out.println("WANT_INTENT_PASS");
+    }}
+}}
+"""
+    with tempfile.TemporaryDirectory(prefix="want-intent-") as td:
+        p = Path(td) / "WantIntentTest.java"
+        p.write_text(driver)
+        c = subprocess.run([javac, "--release", "17", str(p)], capture_output=True, text=True)
+        assert c.returncode == 0, f"javac failed:\n{c.stderr}"
+        r = subprocess.run([java, "-cp", td, "WantIntentTest"], capture_output=True, text=True)
+        assert r.returncode == 0 and "WANT_INTENT_PASS" in r.stdout, f"run failed:\n{r.stderr}"
+    print("  [2/6] AppSchedulerBridge Want->Intent setDataAndType: PASS")
+
+
+def test_oh_input_bridge_keycodes(cxx: str):
+    bridge_src = (ROOT / "src/framework/app-bridge/window/jni/oh_input_bridge.cpp").read_text()
+    key_event_cpp = (
+        ROOT
+        / "src/framework/oh-kit/mmi/pristine/foundation/multimodalinput/input/frameworks/proxy/events/src/key_event.cpp"
+    ).read_text()
+
+    # Parse actual OHOS KeyEvent::KEYCODE_* integer values from vendored key_event.cpp
+    oh_codes = {
+        m.group(1): int(m.group(2))
+        for m in re.finditer(r"const int32_t KeyEvent::(KEYCODE_[A-Z0-9_]+)\s*=\s*(-?\d+);", key_event_cpp)
+    }
+    assert oh_codes.get("KEYCODE_ENTER") == 2054, f"unexpected KEYCODE_ENTER: {oh_codes.get('KEYCODE_ENTER')}"
+    assert oh_codes.get("KEYCODE_A") == 2017
+    assert oh_codes.get("KEYCODE_DEL") == 2055
+
+    # Extract mapOhKeyCodeToAndroid + computeAndroidMetaState verbatim from oh_input_bridge.cpp
+    m_map = re.search(
+        r"inline int32_t mapOhKeyCodeToAndroid\(int32_t ohKeyCode\).*?inline int32_t computeAndroidMetaState\(.*?\n\}",
+        bridge_src,
+        re.S,
+    )
+    assert m_map is not None, "key mapping helpers not found in oh_input_bridge.cpp"
+    funcs = m_map.group(0)
+
+    # Standard AOSP <android/keycodes.h> & <android/input.h> constants used by the helpers
+    aosp_hdr = """
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <vector>
+
+enum {
+    AKEYCODE_HOME = 3, AKEYCODE_BACK = 4, AKEYCODE_CALL = 5, AKEYCODE_ENDCALL = 6,
+    AKEYCODE_0 = 7, AKEYCODE_9 = 16, AKEYCODE_STAR = 17, AKEYCODE_POUND = 18,
+    AKEYCODE_DPAD_UP = 19, AKEYCODE_DPAD_DOWN = 20, AKEYCODE_DPAD_LEFT = 21,
+    AKEYCODE_DPAD_RIGHT = 22, AKEYCODE_DPAD_CENTER = 23,
+    AKEYCODE_VOLUME_UP = 24, AKEYCODE_VOLUME_DOWN = 25, AKEYCODE_POWER = 26,
+    AKEYCODE_CAMERA = 27, AKEYCODE_CLEAR = 28,
+    AKEYCODE_A = 29, AKEYCODE_Z = 54,
+    AKEYCODE_COMMA = 55, AKEYCODE_PERIOD = 56, AKEYCODE_ALT_LEFT = 57, AKEYCODE_ALT_RIGHT = 58,
+    AKEYCODE_SHIFT_LEFT = 59, AKEYCODE_SHIFT_RIGHT = 60, AKEYCODE_TAB = 61, AKEYCODE_SPACE = 62,
+    AKEYCODE_SYM = 63, AKEYCODE_EXPLORER = 64, AKEYCODE_ENVELOPE = 65, AKEYCODE_ENTER = 66,
+    AKEYCODE_DEL = 67, AKEYCODE_GRAVE = 68, AKEYCODE_MINUS = 69, AKEYCODE_EQUALS = 70,
+    AKEYCODE_LEFT_BRACKET = 71, AKEYCODE_RIGHT_BRACKET = 72, AKEYCODE_BACKSLASH = 73,
+    AKEYCODE_SEMICOLON = 74, AKEYCODE_APOSTROPHE = 75, AKEYCODE_SLASH = 76, AKEYCODE_AT = 77,
+    AKEYCODE_HEADSETHOOK = 79, AKEYCODE_FOCUS = 80, AKEYCODE_PLUS = 81, AKEYCODE_MENU = 82,
+    AKEYCODE_NOTIFICATION = 83, AKEYCODE_SEARCH = 84, AKEYCODE_MEDIA_PLAY_PAUSE = 85,
+    AKEYCODE_MEDIA_STOP = 86, AKEYCODE_MEDIA_NEXT = 87, AKEYCODE_MEDIA_PREVIOUS = 88,
+    AKEYCODE_MEDIA_REWIND = 89, AKEYCODE_MEDIA_FAST_FORWARD = 90, AKEYCODE_MUTE = 91,
+    AKEYCODE_PAGE_UP = 92, AKEYCODE_PAGE_DOWN = 93,
+    AKEYCODE_BUTTON_A = 96, AKEYCODE_BUTTON_B = 97, AKEYCODE_BUTTON_C = 98,
+    AKEYCODE_BUTTON_X = 99, AKEYCODE_BUTTON_Y = 100, AKEYCODE_BUTTON_Z = 101,
+    AKEYCODE_BUTTON_L1 = 102, AKEYCODE_BUTTON_R1 = 103, AKEYCODE_BUTTON_L2 = 104,
+    AKEYCODE_BUTTON_R2 = 105, AKEYCODE_BUTTON_THUMBL = 106, AKEYCODE_BUTTON_THUMBR = 107,
+    AKEYCODE_BUTTON_START = 108, AKEYCODE_BUTTON_SELECT = 109, AKEYCODE_BUTTON_MODE = 110,
+    AKEYCODE_ESCAPE = 111, AKEYCODE_FORWARD_DEL = 112,
+    AKEYCODE_CTRL_LEFT = 113, AKEYCODE_CTRL_RIGHT = 114,
+    AKEYCODE_CAPS_LOCK = 115, AKEYCODE_SCROLL_LOCK = 116,
+    AKEYCODE_META_LEFT = 117, AKEYCODE_META_RIGHT = 118, AKEYCODE_FUNCTION = 119,
+    AKEYCODE_SYSRQ = 120, AKEYCODE_BREAK = 121,
+    AKEYCODE_MOVE_HOME = 122, AKEYCODE_MOVE_END = 123, AKEYCODE_INSERT = 124,
+    AKEYCODE_FORWARD = 125, AKEYCODE_MEDIA_PLAY = 126, AKEYCODE_MEDIA_PAUSE = 127,
+    AKEYCODE_MEDIA_CLOSE = 128, AKEYCODE_MEDIA_EJECT = 129, AKEYCODE_MEDIA_RECORD = 130,
+    AKEYCODE_F1 = 131, AKEYCODE_F12 = 142, AKEYCODE_NUM_LOCK = 143,
+    AKEYCODE_NUMPAD_0 = 144, AKEYCODE_NUMPAD_9 = 153,
+    AKEYCODE_NUMPAD_DIVIDE = 154, AKEYCODE_NUMPAD_MULTIPLY = 155,
+    AKEYCODE_NUMPAD_SUBTRACT = 156, AKEYCODE_NUMPAD_ADD = 157,
+    AKEYCODE_NUMPAD_DOT = 158, AKEYCODE_NUMPAD_COMMA = 159,
+    AKEYCODE_NUMPAD_ENTER = 160, AKEYCODE_NUMPAD_EQUALS = 161,
+    AKEYCODE_NUMPAD_LEFT_PAREN = 162, AKEYCODE_NUMPAD_RIGHT_PAREN = 163,
+    AKEYCODE_VOLUME_MUTE = 164,
+};
+enum {
+    AMETA_NONE = 0,
+    AMETA_ALT_ON = 0x02, AMETA_ALT_LEFT_ON = 0x10, AMETA_ALT_RIGHT_ON = 0x20,
+    AMETA_SHIFT_ON = 0x01, AMETA_SHIFT_LEFT_ON = 0x40, AMETA_SHIFT_RIGHT_ON = 0x80,
+    AMETA_FUNCTION_ON = 0x08,
+    AMETA_CTRL_ON = 0x1000, AMETA_CTRL_LEFT_ON = 0x2000, AMETA_CTRL_RIGHT_ON = 0x4000,
+    AMETA_META_ON = 0x10000, AMETA_META_LEFT_ON = 0x20000, AMETA_META_RIGHT_ON = 0x40000,
+    AMETA_CAPS_LOCK_ON = 0x100000, AMETA_NUM_LOCK_ON = 0x200000, AMETA_SCROLL_LOCK_ON = 0x400000,
+};
+"""
+    checks = [
+        ("KEYCODE_HOME", "AKEYCODE_HOME"),
+        ("KEYCODE_BACK", "AKEYCODE_BACK"),
+        ("KEYCODE_0", "AKEYCODE_0"),
+        ("KEYCODE_9", "AKEYCODE_9"),
+        ("KEYCODE_A", "AKEYCODE_A"),
+        ("KEYCODE_Z", "AKEYCODE_Z"),
+        ("KEYCODE_ENTER", "AKEYCODE_ENTER"),
+        ("KEYCODE_DEL", "AKEYCODE_DEL"),
+        ("KEYCODE_FORWARD_DEL", "AKEYCODE_FORWARD_DEL"),
+        ("KEYCODE_SPACE", "AKEYCODE_SPACE"),
+        ("KEYCODE_TAB", "AKEYCODE_TAB"),
+        ("KEYCODE_ESCAPE", "AKEYCODE_ESCAPE"),
+        ("KEYCODE_DPAD_UP", "AKEYCODE_DPAD_UP"),
+        ("KEYCODE_DPAD_DOWN", "AKEYCODE_DPAD_DOWN"),
+        ("KEYCODE_DPAD_LEFT", "AKEYCODE_DPAD_LEFT"),
+        ("KEYCODE_DPAD_RIGHT", "AKEYCODE_DPAD_RIGHT"),
+        ("KEYCODE_DPAD_CENTER", "AKEYCODE_DPAD_CENTER"),
+        ("KEYCODE_VOLUME_UP", "AKEYCODE_VOLUME_UP"),
+        ("KEYCODE_VOLUME_DOWN", "AKEYCODE_VOLUME_DOWN"),
+        ("KEYCODE_VOLUME_MUTE", "AKEYCODE_VOLUME_MUTE"),
+        ("KEYCODE_F1", "AKEYCODE_F1"),
+        ("KEYCODE_F12", "AKEYCODE_F12"),
+        ("KEYCODE_NUMPAD_0", "AKEYCODE_NUMPAD_0"),
+        ("KEYCODE_NUMPAD_9", "AKEYCODE_NUMPAD_9"),
+        ("KEYCODE_NUMPAD_ENTER", "AKEYCODE_NUMPAD_ENTER"),
+        ("KEYCODE_BUTTON_A", "AKEYCODE_BUTTON_A"),
+        ("KEYCODE_BUTTON_THUMBR", "AKEYCODE_BUTTON_THUMBR"),
+    ]
+    assert_lines = []
+    for oh_name, and_name in checks:
+        oh_val = oh_codes[oh_name]
+        assert_lines.append(
+            f'    if (mapOhKeyCodeToAndroid({oh_val}) != {and_name}) {{ std::fprintf(stderr, "mismatch {oh_name}\\n"); return 1; }}'
+        )
+    cpp = (
+        aosp_hdr
+        + "\n"
+        + funcs
+        + "\nint main() {\n"
+        + "\n".join(assert_lines)
+        + """
+    if (mapOhKeyCodeToAndroid(999999) != -1) return 2;
+    if (computeAndroidMetaState({}) != AMETA_NONE) return 3;
+    int32_t meta = computeAndroidMetaState({2047, 2072, 2074});
+    int32_t want = AMETA_SHIFT_ON | AMETA_SHIFT_LEFT_ON | AMETA_CTRL_ON | AMETA_CTRL_LEFT_ON | AMETA_CAPS_LOCK_ON;
+    if (meta != want) return 4;
+    std::printf("KEYMAP_PASS\\n");
+    return 0;
+}
+"""
+    )
+    with tempfile.TemporaryDirectory(prefix="keymap-test-") as td:
+        src_p = Path(td) / "keymap.cpp"
+        bin_p = Path(td) / "keymap"
+        src_p.write_text(cpp)
+        c = subprocess.run([cxx, "-std=c++17", "-Wall", "-Werror", str(src_p), "-o", str(bin_p)], capture_output=True, text=True)
+        assert c.returncode == 0, f"g++ failed:\n{c.stderr}"
+        r = subprocess.run([str(bin_p)], capture_output=True, text=True)
+        assert r.returncode == 0 and "KEYMAP_PASS" in r.stdout, f"keymap run failed rc={r.returncode}:\n{r.stderr}"
+    print(f"  [3/6] oh_input_bridge keymap + metaState ({len(checks)} OH->Android checks): PASS")
+
+
+def test_gms_publish_batch_and_modern_metadata():
+    modern = (ROOT / "src/framework/app-bridge/package-manager/java/GmsModernMetadata.java").read_text()
+    queries = (ROOT / "src/framework/app-bridge/package-manager/java/GmsPackageQueries.java").read_text()
+    directory = (ROOT / "src/framework/app-bridge/package-manager/java/GmsProviderDirectory.java").read_text()
+    ama = (ROOT / "src/framework/app-bridge/activity/java/ActivityManagerAdapter.java").read_text()
+
+    # readPinnedForeign must keep full skipVerify=false + verifySigningMatchesIdentity
+    m_pinned = re.search(r"static AndroidPackage readPinnedForeign\(.*?\n    \}", modern, re.S)
+    assert m_pinned is not None
+    assert "result, false);" in m_pinned.group(0), "readPinnedForeign must retain skipVerify=false"
+    assert "verifySigningMatchesIdentity(" in m_pinned.group(0)
+
+    # read() must skip full-APK SHA-256 re-hashing while retaining cert extraction + cluster stamp check
+    m_read = re.search(r"static AndroidPackage read\(BmsInstallationIdentity identity,Runnable requireCurrent\).*?\n    \}", modern, re.S)
+    assert m_read is not None
+    assert "result,true);" in m_read.group(0), "read() must use skipVerify=true for BMS-committed bundles"
+    assert "APK cluster changed during parse" in m_read.group(0)
+
+    # GmsPackageQueries.View.requireEntryCurrent uses snapshot catalogue instead of O(N^2) current() IPC
+    m_req = re.search(r"void requireEntryCurrent\(GmsBmsCatalogue\.Entry entry\).*?\n        \}", queries, re.S)
+    assert m_req is not None
+    req_code = re.sub(r"//.*", "", m_req.group(0))
+    assert "GmsBmsCatalogue.Entry now=catalogue.get(" in req_code
+    assert "GmsBmsCatalogue.current(" not in req_code
+
+    # GmsProviderDirectory has batch publish + excludes GServices/Settings + ActivityManagerAdapter wires it
+    assert "openPublishBatch(" in directory and "closePublishBatch(" in directory
+    assert "GservicesProviderPolicy.GSERVICES.equals(a)" in directory
+    assert "GmsProviderDirectory.openPublishBatch(auths)" in ama
+    assert "GmsProviderDirectory.closePublishBatch()" in ama
+    print("  [4/6] GmsModernMetadata/View/PublishBatch startup latency invariants: PASS")
+
+
+def test_bms_catalogue_patch_no_map_copy():
+    patch = (
+        ROOT
+        / "src/ohos_patches/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.gms-m403-catalogue.cpp.patch"
+    ).read_text()
+    assert "+        const auto &callerInventory = lockedInfos;" in patch
+    assert "+            const auto &inventory = lockedInfos;" in patch
+    assert "+        const auto callerInventory = lockedInfos;" not in patch
+    assert "+            const auto inventory = lockedInfos;" not in patch
+    print("  [5/6] BMS catalogue patch avoids lockedInfos map deep-copies: PASS")
+
+
+def test_read_manifest_full_version_uses_d2_cache():
+    apr = (ROOT / "src/framework/app-bridge/package-manager/java/AndroidPackageResolver.java").read_text()
+    m = re.search(
+        r"private static PackageParser\.Package readManifest\(String bundle, String path, long version,\s*boolean verifySigning, boolean fullVersion\).*?\n    \}",
+        apr,
+        re.S,
+    )
+    assert m is not None, "readManifest(..., fullVersion) not found"
+    body = m.group(0)
+    assert "if (fullVersion)" in body
+    assert "d2ManifestStamp(code)" in body
+    assert "D2ManifestCache.racy(" in body
+    assert "D2ManifestCache.get(cacheKey)" in body
+    assert "cached.getLongVersionCode() == version" in body
+    assert "D2ManifestCache.beginRecording()" in body
+    assert "D2ManifestCache.put(cacheKey, parsed, rec.answers)" in body
+    print("  [6/6] AndroidPackageResolver.readManifest(fullVersion=true) D2ManifestCache: PASS")
+
+
+def main():
+    javac = shutil.which("javac")
+    java = shutil.which("java")
+    cxx = shutil.which("g++") or shutil.which("c++")
+    if not javac or not java or not cxx:
+        hostreq.skip(NAME, "JDK and C++ compiler required")
+
+    test_committed_installation_long_version_code()
+    test_want_to_intent_set_data_and_type(javac, java)
+    test_oh_input_bridge_keycodes(cxx)
+    test_gms_publish_batch_and_modern_metadata()
+    test_bms_catalogue_patch_no_map_copy()
+    test_read_manifest_full_version_uses_d2_cache()
+    print(f"{NAME}: PASS")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

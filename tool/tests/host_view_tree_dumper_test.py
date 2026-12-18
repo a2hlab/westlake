@@ -73,12 +73,19 @@ import android.graphics.Rect;
 import java.util.ArrayList;
 import java.util.List;
 public class AccessibilityNodeInfo {
+    public static final int UNDEFINED_ITEM_ID = Integer.MAX_VALUE;
     public boolean visible = true, clickable = false, enabled = true;
     public int left, top, right, bottom;
     public CharSequence className = "android.widget.Button";
     public String viewIdResourceName;
     public CharSequence text, contentDescription;
-    public final List<AccessibilityNodeInfo> children = new ArrayList<>();
+    public final List<Long> childIds = new ArrayList<>();
+    public static long makeNodeId(int hostViewId, int virtualDescendantId) {
+        return (((long) virtualDescendantId) << 32) | (hostViewId & 0xFFFFFFFFL);
+    }
+    public static int getVirtualDescendantId(long accessibilityNodeId) {
+        return (int) (accessibilityNodeId >> 32);
+    }
     public boolean isVisibleToUser() { return visible; }
     public void getBoundsInScreen(Rect r) { r.left = left; r.top = top; r.right = right; r.bottom = bottom; }
     public CharSequence getClassName() { return className; }
@@ -87,16 +94,23 @@ public class AccessibilityNodeInfo {
     public CharSequence getContentDescription() { return contentDescription; }
     public boolean isClickable() { return clickable; }
     public boolean isEnabled() { return enabled; }
-    public int getChildCount() { return children.size(); }
-    public AccessibilityNodeInfo getChild(int i) { return children.get(i); }
+    public int getChildCount() { return childIds.size(); }
+    public long getChildId(int i) { return childIds.get(i); }
+    // Mirror real AOSP in-process behavior: without an IAccessibilityServiceConnection
+    // (mConnectionId == UNDEFINED), AccessibilityNodeInfo.getChild(i) always returns null.
+    public AccessibilityNodeInfo getChild(int i) { return null; }
     public void recycle() {}
 }
 """,
     "android/view/accessibility/AccessibilityNodeProvider.java": """package android.view.accessibility;
+import java.util.HashMap;
+import java.util.Map;
 public class AccessibilityNodeProvider {
     public static final int HOST_VIEW_ID = -1;
-    public AccessibilityNodeInfo root;
-    public AccessibilityNodeInfo createAccessibilityNodeInfo(int virtualViewId) { return root; }
+    public final Map<Integer, AccessibilityNodeInfo> nodes = new HashMap<>();
+    public AccessibilityNodeInfo createAccessibilityNodeInfo(int virtualViewId) {
+        return nodes.get(virtualViewId);
+    }
 }
 """,
     "android/view/View.java": """package android.view;
@@ -189,9 +203,13 @@ public class TestDriver {
         AccessibilityNodeInfo aBtn = new AccessibilityNodeInfo();
         aBtn.left = 40; aBtn.top = 240; aBtn.right = 500; aBtn.bottom = 360;
         aBtn.clickable = true; aBtn.text = "Shorts"; aBtn.viewIdResourceName = "nav_shorts";
-        aRoot.children.add(aBtn);
+        // Include a self/back-edge cycle to verify visited-ID cycle guard.
+        aRoot.childIds.add(AccessibilityNodeInfo.makeNodeId(1, 42));
+        aBtn.childIds.add(AccessibilityNodeInfo.makeNodeId(1, AccessibilityNodeProvider.HOST_VIEW_ID));
+        aBtn.childIds.add(AccessibilityNodeInfo.makeNodeId(1, 42));
         AccessibilityNodeProvider p = new AccessibilityNodeProvider();
-        p.root = aRoot;
+        p.nodes.put(AccessibilityNodeProvider.HOST_VIEW_ID, aRoot);
+        p.nodes.put(42, aBtn);
         composeHost.provider = p;
         root.children.add(composeHost);
 
