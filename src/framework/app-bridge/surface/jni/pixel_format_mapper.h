@@ -167,6 +167,21 @@ inline uint64_t androidToOHUsage(uint64_t androidUsage) {
     return ohUsage;
 }
 
+/**
+ * Convert OH buffer usage flags back to Android GRALLOC/AHARDWAREBUFFER usage bits
+ * (used by Camera2 SurfaceUtils via NATIVE_WINDOW_GET_CONSUMER_USAGE64 /
+ * NATIVE_WINDOW_CONSUMER_USAGE_BITS).
+ */
+inline uint64_t ohToAndroidUsage(uint64_t ohUsage) {
+    uint64_t androidUsage = 0;
+    if (ohUsage & OH_USAGE_CPU_READ)    androidUsage |= ANDROID_USAGE_SW_READ_OFTEN;
+    if (ohUsage & OH_USAGE_CPU_WRITE)   androidUsage |= ANDROID_USAGE_SW_WRITE_OFTEN;
+    if (ohUsage & OH_USAGE_HW_TEXTURE)  androidUsage |= ANDROID_USAGE_HW_TEXTURE;
+    if (ohUsage & OH_USAGE_HW_RENDER)   androidUsage |= ANDROID_USAGE_HW_RENDER;
+    if (ohUsage & OH_USAGE_HW_COMPOSER) androidUsage |= ANDROID_USAGE_HW_COMPOSER;
+    return androidUsage;
+}
+
 // AOSP window transforms are a BITMASK (HAL_TRANSFORM_*, graphics-base-v1.0.h:36-40):
 //   FLIP_H=1, FLIP_V=2, ROT_90=4, and ROT_180/ROT_270 are the combinations
 //   3 (FLIP_H|FLIP_V) and 7 (FLIP_H|FLIP_V|ROT_90).

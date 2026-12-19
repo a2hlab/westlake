@@ -494,7 +494,33 @@ def test_oh_audio_record_capture_bridge():
     assert 'ALOGE_UNSUPPORTED_ONCE("getInputForAttr")' not in ap_cpp
     assert 'SRCS+=("$AUD/jni/oh_audio_record.cpp")' in build_sh
     assert 'SRCS+=("$AUD/jni/oh_audio_capturer_port.cpp")' in build_sh
-    print("  [12/12] OH SA 3001 AudioRecord capture bridge (CapturerInClient + cblk): PASS")
+    print("  [12/15] OH SA 3001 AudioRecord capture bridge (CapturerInClient + cblk): PASS")
+
+
+def test_r4m_activity_manager_null_receiver_guards():
+    am_java = (ROOT / "src/framework/app-bridge/activity/java/ActivityManagerAdapter.java").read_text()
+    assert "Integer subscriptionId = (who != null) ? mReceiverToSubscription.get(who) : null;" in am_java
+    assert "(receiverBinder != null)" in am_java
+    assert "mReceiverToSubscription.get(who);" not in am_java
+    print("  [13/15] ActivityManagerAdapter finishReceiver/unregisterReceiver null-key guards (Instagram/Threads): PASS")
+
+
+def test_r4m_surfacecontrol_no_main_window_hijack():
+    sc_cpp = (ROOT / "src/framework/app-bridge/surface/jni/surfacecontrol_bridge.cpp").read_text()
+    assert "if (!sc->sessionAttached)" in sc_cpp
+    assert "if (sc->layerKind == kLayerBlast) return 2;" in sc_cpp
+    assert "o->sessionAttached && o->sessionId == sc->sessionId" in sc_cpp
+    print("  [14/15] SurfaceControl oh_sc_window_target prevents unattached BLAST main-window hijack (TikTok): PASS")
+
+
+def test_r4m_anw_consumer_usage_for_camera2():
+    pm_h = (ROOT / "src/framework/app-bridge/surface/jni/pixel_format_mapper.h").read_text()
+    anw_cpp = (ROOT / "src/framework/app-bridge/surface/jni/oh_anativewindow_bridge.cpp").read_text()
+    assert "inline uint64_t ohToAndroidUsage(" in pm_h
+    assert "case 10 /* NATIVE_WINDOW_CONSUMER_USAGE_BITS */:" in anw_cpp
+    assert "case NATIVE_WINDOW_GET_CONSUMER_USAGE64: {" in anw_cpp
+    assert "OH_OP_GET_USAGE" in anw_cpp
+    print("  [15/15] ANativeWindow CONSUMER_USAGE64 + CONSUMER_USAGE_BITS for Camera2 SurfaceUtils: PASS")
 
 
 def main():
@@ -516,6 +542,9 @@ def main():
     test_hwui_hardware_bitmap_raster_fallback()
     test_oh_sensor_bridge_wire_abi(cxx)
     test_oh_audio_record_capture_bridge()
+    test_r4m_activity_manager_null_receiver_guards()
+    test_r4m_surfacecontrol_no_main_window_hijack()
+    test_r4m_anw_consumer_usage_for_camera2()
     print(f"{NAME}: PASS")
     return 0
 

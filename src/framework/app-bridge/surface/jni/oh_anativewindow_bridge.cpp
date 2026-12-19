@@ -636,6 +636,21 @@ int aanw_query(const struct ANativeWindow* w, int what, int* value) {
         case NATIVE_WINDOW_MAX_BUFFER_COUNT:
             *value = 3;     // OH BufferQueue triple-buffer
             return 0;
+        case 10 /* NATIVE_WINDOW_CONSUMER_USAGE_BITS */: {
+            uint64_t ohUsage = 0;
+            int32_t grc = OH_NativeWindow_NativeWindowHandleOpt(a->oh, OH_OP_GET_USAGE, &ohUsage);
+            uint64_t mapped = 0;
+            if (grc == 0 && ohUsage != 0) {
+                if (ohUsage & (1ULL << 0))  mapped |= 0x00000003ULL;  // SW_READ_OFTEN
+                if (ohUsage & (1ULL << 1))  mapped |= 0x00000030ULL;  // SW_WRITE_OFTEN
+                if (ohUsage & (1ULL << 9))  mapped |= 0x00000100ULL;  // HW_TEXTURE
+                if (ohUsage & (1ULL << 8))  mapped |= 0x00000200ULL;  // HW_RENDER
+                if (ohUsage & (1ULL << 10)) mapped |= 0x00000800ULL;  // HW_COMPOSER
+            }
+            if (mapped == 0) mapped = 0x00000900ULL;  // HW_TEXTURE | HW_COMPOSER
+            *value = static_cast<int>(mapped & 0xffffffffULL);
+            return 0;
+        }
         default:
             ALOGW("query unsupported what=%{public}d", what);
             *value = 0;
@@ -1160,6 +1175,24 @@ int aanw_perform(struct ANativeWindow* w, int op, ...) {
             rc = 0;
             break;
         }
+        case NATIVE_WINDOW_GET_CONSUMER_USAGE64: {
+            uint64_t* out = va_arg(ap, uint64_t*);
+            if (out == nullptr) { rc = -EINVAL; break; }
+            uint64_t ohUsage = 0;
+            int32_t grc = OH_NativeWindow_NativeWindowHandleOpt(a->oh, OH_OP_GET_USAGE, &ohUsage);
+            uint64_t mapped = 0;
+            if (grc == 0 && ohUsage != 0) {
+                if (ohUsage & (1ULL << 0))  mapped |= 0x00000003ULL;  // SW_READ_OFTEN
+                if (ohUsage & (1ULL << 1))  mapped |= 0x00000030ULL;  // SW_WRITE_OFTEN
+                if (ohUsage & (1ULL << 9))  mapped |= 0x00000100ULL;  // HW_TEXTURE
+                if (ohUsage & (1ULL << 8))  mapped |= 0x00000200ULL;  // HW_RENDER
+                if (ohUsage & (1ULL << 10)) mapped |= 0x00000800ULL;  // HW_COMPOSER
+            }
+            if (mapped == 0) mapped = 0x00000900ULL;  // HW_TEXTURE | HW_COMPOSER
+            *out = mapped;
+            rc = 0;
+            break;
+        }
         case NATIVE_WINDOW_SET_SURFACE_DAMAGE: {
             // (const android_native_rect_t* rects, size_t numRects).  Damage is
             // a pure optimisation: the consumer may repaint more than asked,
@@ -1181,7 +1214,6 @@ int aanw_perform(struct ANativeWindow* w, int op, ...) {
         case NATIVE_WINDOW_GET_REFRESH_CYCLE_DURATION:
         case NATIVE_WINDOW_GET_LAST_DEQUEUE_DURATION:
         case NATIVE_WINDOW_GET_COMPOSITOR_TIMING:
-        case NATIVE_WINDOW_GET_CONSUMER_USAGE64:
         case NATIVE_WINDOW_GET_LAST_REPLACED_FRAME_ID:
         case NATIVE_WINDOW_GET_PRODUCER_THROTTLING_ENABLED:
         case kNativeWindowGetWideColorSupportRemoved:

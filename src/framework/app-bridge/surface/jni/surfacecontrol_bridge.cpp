@@ -1384,7 +1384,24 @@ int oh_sc_window_target(long long handle, int32_t* session, int32_t* alias)
     if (session != nullptr) *session = sc->sessionId;
     if (alias != nullptr) *alias = sc->layerAlias;
     if (sc->layerAlias > 0) return 1;
-    return IsUnbackedChild(sc) ? 2 : 0;
+    if (IsUnbackedChild(sc)) return 2;
+    // An unparented app-constructed BLAST SurfaceControl (e.g. TikTok/ExoPlayer
+    // SurfaceControl.Builder().setBufferSize(w, h).build() without an attached
+    // window session) or any unattached SurfaceControl competing with an already
+    // authoritatively attached window on the same session must NEVER hijack the
+    // Activity's main window ANativeWindow (which would overwrite its buffer
+    // geometry to the video's dimensions, e.g. 576x1024).
+    if (!sc->sessionAttached) {
+        if (sc->layerKind == kLayerBlast) return 2;
+        if (sc->sessionId > 0) {
+            for (const OhSurfaceControl* o : g_live) {
+                if (o != sc && o->magic == kScMagic && o->sessionAttached && o->sessionId == sc->sessionId) {
+                    return 2;
+                }
+            }
+        }
+    }
+    return 0;
 }
 
 // B-4 phase 0.  The window session that owns the layer, resolved through an attached ancestor (see

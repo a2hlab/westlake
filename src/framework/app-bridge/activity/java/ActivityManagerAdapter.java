@@ -1425,7 +1425,8 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         if (receiver == null) return;
 
         IBinder receiverBinder = receiver.asBinder();
-        Integer subscriptionId = mReceiverToSubscription.remove(receiverBinder);
+        Integer subscriptionId = (receiverBinder != null)
+                ? mReceiverToSubscription.remove(receiverBinder) : null;
         if (subscriptionId == null) {
             // Try reverse lookup through the bridge
             subscriptionId = CommonEventReceiverBridge.findSubscriptionId(receiver);
@@ -1640,8 +1641,10 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         if(adapter.core.GmsM403Runtime.t149WasUsed() && adapter.broadcast.T149AndroidRuntime.finish(who,resultCode,resultData,map,abortBroadcast))return;
         logBridged("finishReceiver", "-> OH CES.FinishReceiver");
 
-        // Find the subscription ID for this receiver
-        Integer subscriptionId = mReceiverToSubscription.get(who);
+        // Find the subscription ID for this receiver. ConcurrentHashMap rejects
+        // null keys with NPE; PendingResult.sendFinished() passes who=null for
+        // unordered / async receivers (e.g. Instagram / Threads startup).
+        Integer subscriptionId = (who != null) ? mReceiverToSubscription.get(who) : null;
         if (subscriptionId == null) {
             // Try finding through CommonEventReceiverBridge
             subscriptionId = CommonEventReceiverBridge.findSubscriptionId(null);
@@ -3119,7 +3122,8 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
             IIntentReceiver receiver) throws RemoteException {
         java.util.List<android.content.IntentFilter> out = new java.util.ArrayList<>();
         if (receiver == null) return out;
-        Integer sub = mReceiverToSubscription.get(receiver.asBinder());
+        IBinder receiverBinder = receiver.asBinder();
+        Integer sub = (receiverBinder != null) ? mReceiverToSubscription.get(receiverBinder) : null;
         android.content.IntentFilter f = sub == null ? null : mSubscriptionFilters.get(sub);
         if (f != null) out.add(new android.content.IntentFilter(f));
         return out;
