@@ -62,7 +62,50 @@ public final class GmsProviderDirectory {
             }
         }
     }
+    private static void prewarmCompleteView(GmsPackageQueries.View view) {
+        if (!view.complete || view.entries.size() < 8) return;
+        List<GmsBmsCatalogue.Entry> targets = new ArrayList<>();
+        for (GmsBmsCatalogue.Entry e : view.entries.values()) {
+            if (view.targetUser != view.user
+                    && android.os.UserHandle.getUserId(e.identity.uid) != view.targetUser) {
+                continue;
+            }
+            if (!view.metadata.containsKey(e.identity.packageName)) {
+                targets.add(e);
+            }
+        }
+        if (targets.size() < 4) return;
+        int workers = Math.min(4, targets.size());
+        java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(0);
+        Thread[] threads = new Thread[workers];
+        for (int i = 0; i < workers; i++) {
+            threads[i] = new Thread(() -> {
+                for (;;) {
+                    int idx = next.getAndIncrement();
+                    if (idx >= targets.size()) return;
+                    GmsBmsCatalogue.Entry entry = targets.get(idx);
+                    try {
+                        GmsModernMetadata.read(entry.identity, () -> view.requireEntryCurrent(entry));
+                    } catch (RuntimeException ignored) {
+                        // Serial caller view.parsed() re-runs and surfaces any real error deterministically.
+                    }
+                }
+            }, "GmsMetaWarm-" + i);
+            threads[i].setDaemon(true);
+            threads[i].start();
+        }
+        for (Thread t : threads) {
+            try {
+                t.join();
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+    }
+
     private static List<Resolved> records(GmsPackageQueries.View view,String authority,PackageManagerAdapter.PackageReadRoute route){
+        prewarmCompleteView(view);
         List<Resolved> result=new ArrayList<>();
         for(GmsBmsCatalogue.Entry e:view.entries.values()){
             if(view.targetUser!=view.user&&android.os.UserHandle.getUserId(e.identity.uid)!=view.targetUser)continue;
@@ -125,6 +168,7 @@ public final class GmsProviderDirectory {
             }
         }
         if (wanted.size() <= 1) return;
+        prewarmCompleteView(view);
         java.util.Map<String, List<Resolved>> byAuth = new java.util.HashMap<>(wanted.size());
         for (GmsBmsCatalogue.Entry e : view.entries.values()) {
             com.android.server.pm.pkg.AndroidPackage parsedPkg = view.parsed(e.identity.packageName);
@@ -182,6 +226,10 @@ public final class GmsProviderDirectory {
             for (Resolved r : visibleRecords) {
                 if (r.enabled) {
                     if (selected != null) {
+                        if (selected.identity.packageName.equals(r.identity.packageName)
+                                && selected.identity.uid == r.identity.uid) {
+                            continue;
+                        }
                         collision = true;
                         break;
                     }
@@ -292,7 +340,13 @@ public final class GmsProviderDirectory {
             if(decision.status!=GservicesProviderPolicy.Status.RESOLVED)throw new SecurityException("GServices owner resolution "+decision.status);
             for(Resolved r:records)if(r.enabled&&r.info.name.equals(decision.provider.component)&&r.info.packageName.equals(decision.provider.packageName))selected=r;
         }else{
-            for(Resolved r:records)if(r.enabled){if(selected!=null)throw new SecurityException("Provider authority collision");selected=r;}
+            for(Resolved r:records)if(r.enabled){
+                if(selected!=null){
+                    if(selected.identity.packageName.equals(r.identity.packageName)&&selected.identity.uid==r.identity.uid)continue;
+                    throw new SecurityException("Provider authority collision");
+                }
+                selected=r;
+            }
         }
         if(selected==null&&!records.isEmpty())selected=records.get(0);
         view.requireSnapshotCurrent();

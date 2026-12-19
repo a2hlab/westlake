@@ -1,6 +1,8 @@
+diff --git a/frameworks/base/libs/hwui/renderthread/RenderThread.cpp b/frameworks/base/libs/hwui/renderthread/RenderThread.cpp
+index 35bccabce..a14a5c8bb 100644
 --- a/frameworks/base/libs/hwui/renderthread/RenderThread.cpp
 +++ b/frameworks/base/libs/hwui/renderthread/RenderThread.cpp
-@@ -141,20 +141,27 @@
+@@ -141,24 +141,37 @@ class DummyVsyncSource : public VsyncSource {
  public:
      DummyVsyncSource(RenderThread* renderThread) : mRenderThread(renderThread) {}
  
@@ -35,10 +37,20 @@
  
 +    virtual void drainPendingEvents() override { fakeFrameCallback(); }
 +
++    static RenderThread& instanceForAdapter() { return RenderThread::getInstance(); }
++
  private:
      RenderThread* mRenderThread;
  };
-@@ -203,19 +210,24 @@
+ 
++RenderThread& ohAdapterRenderThreadInstance() {
++    return DummyVsyncSource::instanceForAdapter();
++}
++
+ bool RenderThread::hasInstance() {
+     return gHasRenderThreadInstance;
+ }
+@@ -203,19 +216,24 @@ RenderThread::~RenderThread() {
  void RenderThread::initializeChoreographer() {
      LOG_ALWAYS_FATAL_IF(mVsyncSource, "Initializing a second Choreographer?");
  

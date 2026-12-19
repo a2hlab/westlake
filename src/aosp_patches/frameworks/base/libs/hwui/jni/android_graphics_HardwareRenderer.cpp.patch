@@ -1,6 +1,20 @@
+diff --git a/frameworks/base/libs/hwui/jni/android_graphics_HardwareRenderer.cpp b/frameworks/base/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
+index 35161f70e..d1556d423 100644
 --- a/frameworks/base/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
 +++ b/frameworks/base/libs/hwui/jni/android_graphics_HardwareRenderer.cpp
-@@ -70,6 +70,51 @@
+@@ -16,7 +16,11 @@
+ 
+ #define ATRACE_TAG ATRACE_TAG_VIEW
+ 
++#include <DamageAccumulator.h>
+ #include <FrameInfo.h>
++#include <LayerUpdateQueue.h>
++#include <SkCanvas.h>
++#include <pipeline/skia/RenderNodeDrawable.h>
+ #include <GraphicsJNI.h>
+ #include <Picture.h>
+ #include <Properties.h>
+@@ -70,6 +74,55 @@
  #include "utils/SharedLib.h"
  namespace hwui_flags = com::android::graphics::hwui::flags;
  
@@ -49,10 +63,14 @@
 +}
 +}  // namespace
 +
++namespace android::uirenderer::renderthread {
++RenderThread& ohAdapterRenderThreadInstance();
++}  // namespace android::uirenderer::renderthread
++
  namespace android {
  
  using namespace android::uirenderer;
-@@ -240,6 +285,16 @@
+@@ -240,6 +293,16 @@ static void android_view_ThreadedRenderer_setSurfaceControl(JNIEnv* env, jobject
                                                              jlong surfaceControlPtr) {
  #ifdef __ANDROID__
      RenderProxy* proxy = reinterpret_cast<RenderProxy*>(proxyPtr);
@@ -69,7 +87,7 @@
      SurfaceControl* surfaceControl = reinterpret_cast<SurfaceControl*>(surfaceControlPtr);
      proxy->setSurfaceControl(sp<SurfaceControl>::fromExisting(surfaceControl));
  #endif
-@@ -249,6 +304,18 @@
+@@ -249,6 +312,18 @@ static void android_view_ThreadedRenderer_setBLASTBufferQueue(JNIEnv* env, jobje
                                                                jlong proxyPtr, jlong bbqPtr) {
  #ifdef __ANDROID__
      RenderProxy* proxy = reinterpret_cast<RenderProxy*>(proxyPtr);
@@ -88,7 +106,7 @@
      BLASTBufferQueue* bbq = reinterpret_cast<BLASTBufferQueue*>(bbqPtr);
      proxy->setBLASTBufferQueue(sp<BLASTBufferQueue>::fromExisting(bbq));
  #endif
-@@ -354,6 +421,19 @@
+@@ -354,6 +429,19 @@ static void android_view_ThreadedRenderer_mergeWithNextTransaction(JNIEnv*, jcla
                                                                     jlong framenumber) {
  #ifdef __ANDROID__
      RenderProxy* proxy = reinterpret_cast<RenderProxy*>(ptr);
@@ -108,7 +126,7 @@
      auto transaction = reinterpret_cast<SurfaceComposerClient::Transaction*>(transactionPtr);
      proxy->mergeWithNextTransaction(transaction, CC_UNLIKELY(framenumber < 0) ? 0 : framenumber);
  #endif
-@@ -379,6 +459,17 @@
+@@ -379,6 +467,17 @@ static jobject android_view_ThreadedRenderer_gatherPendingTransactions(JNIEnv* e
                                                                         jlong ptr, jlong frameNum) {
  #ifdef __ANDROID__
      RenderProxy* proxy = reinterpret_cast<RenderProxy*>(ptr);
@@ -126,3 +144,55 @@
      SurfaceComposerClient::Transaction* transaction = proxy->gatherPendingTransactions(frameNum);
      return env->NewObject(gTransactionClassInfo.clazz, gTransactionClassInfo.ctor,
                            reinterpret_cast<jlong>(transaction));
+@@ -914,6 +1013,51 @@ static jobject android_view_ThreadedRenderer_createHardwareBitmapFromRenderNode(
+     uint32_t width = jwidth;
+     uint32_t height = jheight;
+ 
++    if (ohBridge() != nullptr) {
++        // oh-adapter: AImageReader creates an in-process AOSP BufferQueue ANativeWindow
++        // (not an OHNativeWindow), which EGL glue refuses with T37 EGL_BAD_NATIVE_WINDOW
++        // and aborts RenderThread during TransitionUtils.createViewBitmap() /
++        // Bitmap.createBitmap(Picture). Render the RenderNode directly onto a Skia
++        // raster Bitmap on RenderThread instead.
++        if (renderNode == nullptr) {
++            return nullptr;
++        }
++        static std::atomic<bool> loggedRaster{false};
++        if (!loggedRaster.exchange(true)) {
++            ALOGI("oh-adapter: createHardwareBitmapFromRenderNode using raster SkCanvas "
++                  "(no in-process BufferQueue EGL surface)");
++        }
++        SkImageInfo info = SkImageInfo::MakeN32Premul(width, height, SkColorSpace::MakeSRGB());
++        sk_sp<Bitmap> bitmap = Bitmap::allocateHeapBitmap(info);
++        if (!bitmap) {
++            ALOGW("oh-adapter: allocateHeapBitmap(%ux%u) failed", width, height);
++            return nullptr;
++        }
++        RenderThread& rt = renderthread::ohAdapterRenderThreadInstance();
++        rt.queue().runSync([&]() {
++            ContextFactory factory;
++            std::unique_ptr<CanvasContext> ctx(
++                    CanvasContext::create(rt, true, renderNode, &factory, 0, 0));
++            if (ctx) {
++                TreeInfo treeInfo(TreeInfo::MODE_FULL, *ctx);
++                DamageAccumulator damageAccumulator;
++                LayerUpdateQueue layerUpdateQueue;
++                treeInfo.damageAccumulator = &damageAccumulator;
++                treeInfo.layerUpdateQueue = &layerUpdateQueue;
++                treeInfo.runAnimations = false;
++                renderNode->prepareTree(treeInfo);
++            }
++            SkBitmap skBmp;
++            bitmap->getSkBitmap(&skBmp);
++            skBmp.eraseColor(SK_ColorTRANSPARENT);
++            SkCanvas canvas(skBmp);
++            skiapipeline::RenderNodeDrawable drawable(renderNode, &canvas, false);
++            canvas.drawDrawable(&drawable);
++        });
++        return bitmap::createBitmap(env, bitmap.release(),
++                android::bitmap::kBitmapCreateFlag_Premultiplied);
++    }
++
+     // Create an ImageReader wired up to a BufferItemConsumer
+     AImageReader* rawReader;
+     auto usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE | AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER;

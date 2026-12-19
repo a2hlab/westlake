@@ -40,7 +40,7 @@ def test_committed_installation_long_version_code():
         "getCommittedInstallation must emit longVersionCode in both shared-GMS and ordinary branches"
     )
     assert "static_cast<uint64_t>(info.versionCode)" in body
-    print("  [1/8] getCommittedInstallation longVersionCode: PASS")
+    print("  [1/10] getCommittedInstallation longVersionCode: PASS")
 
 
 def test_want_to_intent_set_data_and_type(javac: str, java: str):
@@ -112,7 +112,7 @@ public class WantIntentTest {{
         assert c.returncode == 0, f"javac failed:\n{c.stderr}"
         r = subprocess.run([java, "-cp", td, "WantIntentTest"], capture_output=True, text=True)
         assert r.returncode == 0 and "WANT_INTENT_PASS" in r.stdout, f"run failed:\n{r.stderr}"
-    print("  [2/8] AppSchedulerBridge Want->Intent setDataAndType: PASS")
+    print("  [2/10] AppSchedulerBridge Want->Intent setDataAndType: PASS")
 
 
 def test_oh_input_bridge_keycodes(cxx: str):
@@ -258,7 +258,7 @@ enum {
         assert c.returncode == 0, f"g++ failed:\n{c.stderr}"
         r = subprocess.run([str(bin_p)], capture_output=True, text=True)
         assert r.returncode == 0 and "KEYMAP_PASS" in r.stdout, f"keymap run failed rc={r.returncode}:\n{r.stderr}"
-    print(f"  [3/8] oh_input_bridge keymap + metaState ({len(checks)} OH->Android checks): PASS")
+    print(f"  [3/10] oh_input_bridge keymap + metaState ({len(checks)} OH->Android checks): PASS")
 
 
 def test_gms_publish_batch_and_modern_metadata():
@@ -291,7 +291,7 @@ def test_gms_publish_batch_and_modern_metadata():
     assert "GservicesProviderPolicy.GSERVICES.equals(a)" in directory
     assert "GmsProviderDirectory.openPublishBatch(auths)" in ama
     assert "GmsProviderDirectory.closePublishBatch()" in ama
-    print("  [4/8] GmsModernMetadata/View/PublishBatch startup latency invariants: PASS")
+    print("  [4/10] GmsModernMetadata/View/PublishBatch startup latency invariants: PASS")
 
 
 def test_bms_catalogue_patch_no_map_copy():
@@ -303,7 +303,7 @@ def test_bms_catalogue_patch_no_map_copy():
     assert "+            const auto &inventory = lockedInfos;" in patch
     assert "+        const auto callerInventory = lockedInfos;" not in patch
     assert "+            const auto inventory = lockedInfos;" not in patch
-    print("  [5/8] BMS catalogue patch avoids lockedInfos map deep-copies: PASS")
+    print("  [5/10] BMS catalogue patch avoids lockedInfos map deep-copies: PASS")
 
 
 def test_read_manifest_full_version_uses_d2_cache():
@@ -322,7 +322,7 @@ def test_read_manifest_full_version_uses_d2_cache():
     assert "cached.getLongVersionCode() == version" in body
     assert "D2ManifestCache.beginRecording()" in body
     assert "D2ManifestCache.put(cacheKey, parsed, rec.answers)" in body
-    print("  [6/8] AndroidPackageResolver.readManifest(fullVersion=true) D2ManifestCache: PASS")
+    print("  [6/10] AndroidPackageResolver.readManifest(fullVersion=true) D2ManifestCache: PASS")
 
 
 def test_admitted_package_info_and_provider_device_paths_hoist():
@@ -377,7 +377,7 @@ def test_admitted_package_info_and_provider_device_paths_hoist():
     )
     assert m_norm is not None, "normalize(PackageInfo) not found"
     assert "final ApplicationInfo sharedApp =" in m_norm.group(0)
-    print("  [7/8] getAdmittedPackageInfo D2ManifestCache + getProvidersForProcess DevicePaths hoist: PASS")
+    print("  [7/10] getAdmittedPackageInfo D2ManifestCache + getProvidersForProcess DevicePaths hoist: PASS")
 
 
 def test_read_pinned_foreign_manifest_force_queryable():
@@ -399,7 +399,37 @@ def test_read_pinned_foreign_manifest_force_queryable():
     assert 'Class.forName("android.content.res.XmlResourceParser")' in body, (
         "must reflect via public XmlResourceParser interface, not package-private XmlBlock$Parser"
     )
-    print("  [8/8] GmsModernMetadata.readPinnedForeign <manifest android:forceQueryable=true>: PASS")
+    print("  [8/10] GmsModernMetadata.readPinnedForeign <manifest android:forceQueryable=true>: PASS")
+
+
+def test_gms_provider_directory_rc44_and_prewarm():
+    gpd = (ROOT / "src/framework/app-bridge/package-manager/java/GmsProviderDirectory.java").read_text()
+    assert "private static void prewarmCompleteView(GmsPackageQueries.View view)" in gpd
+    assert "prewarmCompleteView(view);" in gpd
+    m_res = re.search(r"private static Resolved resolveInternal\(.*?\n    \}", gpd, re.S)
+    assert m_res is not None, "resolveInternal not found"
+    res_body = m_res.group(0)
+    assert "selected.identity.packageName.equals(r.identity.packageName)&&selected.identity.uid==r.identity.uid" in res_body, (
+        "same-package/same-UID RC-44 duplicate authority must resolve to first enabled declaration"
+    )
+    assert 'throw new SecurityException("Provider authority collision");' in res_body, (
+        "cross-package/cross-UID authority collision must still throw SecurityException"
+    )
+    m_batch = re.search(r"public static void openPublishBatch\(.*?\n    \}", gpd, re.S)
+    assert m_batch is not None, "openPublishBatch not found"
+    assert "selected.identity.packageName.equals(r.identity.packageName)" in m_batch.group(0)
+    print("  [9/10] GmsProviderDirectory RC-44 same-pkg dedup + parallel prewarmCompleteView: PASS")
+
+
+def test_hwui_hardware_bitmap_raster_fallback():
+    patch = (
+        ROOT / "src/aosp_patches/frameworks/base/libs/hwui/jni/android_graphics_HardwareRenderer.cpp.patch"
+    ).read_text()
+    assert "oh-adapter: createHardwareBitmapFromRenderNode using raster SkCanvas" in patch
+    assert "Bitmap::allocateHeapBitmap(info)" in patch
+    assert "skiapipeline::RenderNodeDrawable drawable(renderNode, &canvas, false);" in patch
+    assert "if (ohBridge() != nullptr)" in patch
+    print("  [10/10] libhwui createHardwareBitmapFromRenderNode raster fallback patch: PASS")
 
 
 def main():
@@ -417,6 +447,8 @@ def main():
     test_read_manifest_full_version_uses_d2_cache()
     test_admitted_package_info_and_provider_device_paths_hoist()
     test_read_pinned_foreign_manifest_force_queryable()
+    test_gms_provider_directory_rc44_and_prewarm()
+    test_hwui_hardware_bitmap_raster_fallback()
     print(f"{NAME}: PASS")
     return 0
 
