@@ -22,6 +22,7 @@ namespace audio {
 class AudioOutputRegistry {
 public:
     static constexpr int32_t kPrimaryOutput = 1;   // audio_io_handle_t of the one output
+    static constexpr int32_t kPrimaryInput  = 2;   // audio_io_handle_t of the primary capture input
     // Measured on rk3568 (design 7.4): primary sink 48000 Hz, 20 ms span, 105 ms
     // OH_AudioRenderer_GetLatency(ALL).
     static constexpr int32_t kAfSampleRate = 48000;

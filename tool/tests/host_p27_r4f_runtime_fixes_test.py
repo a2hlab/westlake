@@ -429,7 +429,72 @@ def test_hwui_hardware_bitmap_raster_fallback():
     assert "Bitmap::allocateHeapBitmap(info)" in patch
     assert "skiapipeline::RenderNodeDrawable drawable(renderNode, &canvas, false);" in patch
     assert "if (ohBridge() != nullptr)" in patch
-    print("  [10/10] libhwui createHardwareBitmapFromRenderNode raster fallback patch: PASS")
+    print("  [10/12] libhwui createHardwareBitmapFromRenderNode raster fallback patch: PASS")
+
+
+def test_oh_sensor_bridge_wire_abi(cxx):
+    port_h = (ROOT / "src/framework/app-bridge/sensor/jni/oh_sensor_port.h").read_text()
+    port_cpp = (ROOT / "src/framework/app-bridge/sensor/jni/oh_sensor_port.cpp").read_text()
+    srv_cpp = (ROOT / "src/framework/app-bridge/sensor/jni/sensor_server_adapter.cpp").read_text()
+    build_sh = (ROOT / "build/inner/app-bridge/compile_oh_bridge.sh").read_text()
+
+    assert 'u"OHOS.Sensors.ISensorService"' in port_cpp
+    assert "kSensorServiceAbilityId = 3601" in port_cpp
+    assert "SOCK_SEQPACKET" in port_cpp
+    assert "OhSensorEventConnection" in srv_cpp
+    assert "BitTube::sendObjects" in srv_cpp
+    assert 'SRCS+=("$SEN/jni/oh_sensor_port.cpp")' in build_sh
+
+    # Compile and verify OhSensorData binary layout matches OH 7.0 SensorData (104 bytes).
+    cpp = f"""
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+{port_h.replace('#pragma once', '')}
+int main() {{
+    static_assert(sizeof(adapter::sensor::OhSensorData) == 104, "size");
+    static_assert(offsetof(adapter::sensor::OhSensorData, timestamp) == 8, "ts");
+    static_assert(offsetof(adapter::sensor::OhSensorData, data) == 24, "data");
+    static_assert(offsetof(adapter::sensor::OhSensorData, dataLen) == 88, "dataLen");
+    static_assert(offsetof(adapter::sensor::OhSensorData, deviceId) == 92, "deviceId");
+    static_assert(offsetof(adapter::sensor::OhSensorData, sensorId) == 96, "sensorId");
+    static_assert(offsetof(adapter::sensor::OhSensorData, location) == 100, "location");
+    std::printf("SENSOR_ABI_PASS\\n");
+    return 0;
+}}
+"""
+    with tempfile.TemporaryDirectory(prefix="sensor-abi-") as td:
+        src_p = Path(td) / "sensor_abi.cpp"
+        bin_p = Path(td) / "sensor_abi"
+        src_p.write_text(cpp)
+        c = subprocess.run([cxx, "-std=c++17", "-Wall", "-Werror", str(src_p), "-o", str(bin_p)], capture_output=True, text=True)
+        assert c.returncode == 0, f"sensor ABI compile failed:\n{c.stderr}"
+        r = subprocess.run([str(bin_p)], capture_output=True, text=True)
+        assert r.returncode == 0 and "SENSOR_ABI_PASS" in r.stdout
+    print("  [11/12] OH SA 3601 SensorServerAdapter + 104B SensorData wire ABI: PASS")
+
+
+def test_oh_audio_record_capture_bridge():
+    port_h = (ROOT / "src/framework/app-bridge/audio/jni/oh_audio_port.h").read_text()
+    cap_cpp = (ROOT / "src/framework/app-bridge/audio/jni/oh_audio_capturer_port.cpp").read_text()
+    rec_cpp = (ROOT / "src/framework/app-bridge/audio/jni/oh_audio_record.cpp").read_text()
+    af_cpp = (ROOT / "src/framework/app-bridge/audio/jni/audio_flinger_adapter.cpp").read_text()
+    ap_cpp = (ROOT / "src/framework/app-bridge/audio/jni/audio_policy_service_adapter.cpp").read_text()
+    build_sh = (ROOT / "build/inner/app-bridge/compile_oh_bridge.sh").read_text()
+
+    assert "class OhCapturer" in port_h
+    assert "IAudioStream::GetRecordStream" in cap_cpp
+    assert "AudioRecordServerProxy" in rec_cpp
+    assert "OhAudioRecord::Create(cfg)" in af_cpp
+    assert "AudioOutputRegistry::kPrimaryInput" in af_cpp
+    assert "AudioOutputRegistry::kPrimaryInput" in ap_cpp
+    assert "AudioFlingerAdapter::getInputBufferSize" in af_cpp
+    assert 'ALOGE_UNSUPPORTED_ONCE("getInputBufferSize")' not in af_cpp
+    assert 'ALOGE_UNSUPPORTED_ONCE("createRecord")' not in af_cpp
+    assert 'ALOGE_UNSUPPORTED_ONCE("getInputForAttr")' not in ap_cpp
+    assert 'SRCS+=("$AUD/jni/oh_audio_record.cpp")' in build_sh
+    assert 'SRCS+=("$AUD/jni/oh_audio_capturer_port.cpp")' in build_sh
+    print("  [12/12] OH SA 3001 AudioRecord capture bridge (CapturerInClient + cblk): PASS")
 
 
 def main():
@@ -449,6 +514,8 @@ def main():
     test_read_pinned_foreign_manifest_force_queryable()
     test_gms_provider_directory_rc44_and_prewarm()
     test_hwui_hardware_bitmap_raster_fallback()
+    test_oh_sensor_bridge_wire_abi(cxx)
+    test_oh_audio_record_capture_bridge()
     print(f"{NAME}: PASS")
     return 0
 

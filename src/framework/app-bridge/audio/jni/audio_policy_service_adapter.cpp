@@ -207,28 +207,46 @@ Status AudioPolicyServiceAdapter::getDeviceConnectionState(
     }
     return Status::ok();
 }
-::android::binder::Status AudioPolicyServiceAdapter::getInputForAttr(const ::android::media::audio::common::AudioAttributes& attr, int32_t input, int32_t riid, int32_t session, const ::android::content::AttributionSourceState& attributionSource, const ::android::media::audio::common::AudioConfigBase& config, int32_t flags, int32_t selectedDeviceId, ::android::media::GetInputForAttrResponse* _aidl_return) {
-    ALOGE_UNSUPPORTED_ONCE("getInputForAttr");
-    return ::android::binder::Status::fromExceptionCode(
-        ::android::binder::Status::EX_UNSUPPORTED_OPERATION, "audio adapter: not implemented");
+::android::binder::Status AudioPolicyServiceAdapter::getInputForAttr(const ::android::media::audio::common::AudioAttributes& attr, int32_t /*input*/, int32_t /*riid*/, int32_t session, const ::android::content::AttributionSourceState& attributionSource, const ::android::media::audio::common::AudioConfigBase& config, int32_t /*flags*/, int32_t /*selectedDeviceId*/, ::android::media::GetInputForAttrResponse* _aidl_return) {
+    if (_aidl_return == nullptr) {
+        return Status::fromExceptionCode(Status::EX_ILLEGAL_ARGUMENT);
+    }
+    const int32_t uid = attributionSource.uid;
+    const int32_t portId = AudioOutputRegistry::Get().allocatePort(
+        session, static_cast<int32_t>(attr.source), static_cast<int32_t>(attr.contentType), uid);
+    _aidl_return->input = AudioOutputRegistry::kPrimaryInput;
+    _aidl_return->selectedDeviceId = 0;
+    _aidl_return->portId = portId;
+    _aidl_return->virtualDeviceId = 0;
+    _aidl_return->config = config;
+    _aidl_return->source = attr.source;
+    ALOGI("getInputForAttr: source=%{public}d rate=%{public}d session=%{public}d uid=%{public}d -> input=%{public}d port=%{public}d",
+          static_cast<int>(attr.source), config.sampleRate, session, uid,
+          AudioOutputRegistry::kPrimaryInput, portId);
+    return Status::ok();
 }
 
 ::android::binder::Status AudioPolicyServiceAdapter::startInput(int32_t portId) {
-    ALOGE_UNSUPPORTED_ONCE("startInput");
-    return ::android::binder::Status::fromExceptionCode(
-        ::android::binder::Status::EX_UNSUPPORTED_OPERATION, "audio adapter: not implemented");
+    if (!AudioOutputRegistry::Get().setActive(portId, true)) {
+        ALOGE("startInput: unknown port %{public}d", portId);
+        return Status::fromExceptionCode(Status::EX_ILLEGAL_ARGUMENT, "unknown portId");
+    }
+    return Status::ok();
 }
 
 ::android::binder::Status AudioPolicyServiceAdapter::stopInput(int32_t portId) {
-    ALOGE_UNSUPPORTED_ONCE("stopInput");
-    return ::android::binder::Status::fromExceptionCode(
-        ::android::binder::Status::EX_UNSUPPORTED_OPERATION, "audio adapter: not implemented");
+    if (!AudioOutputRegistry::Get().setActive(portId, false)) {
+        ALOGE("stopInput: unknown port %{public}d", portId);
+        return Status::fromExceptionCode(Status::EX_ILLEGAL_ARGUMENT, "unknown portId");
+    }
+    return Status::ok();
 }
 
 ::android::binder::Status AudioPolicyServiceAdapter::releaseInput(int32_t portId) {
-    ALOGE_UNSUPPORTED_ONCE("releaseInput");
-    return ::android::binder::Status::fromExceptionCode(
-        ::android::binder::Status::EX_UNSUPPORTED_OPERATION, "audio adapter: not implemented");
+    if (!AudioOutputRegistry::Get().release(portId)) {
+        ALOGE("releaseInput: unknown port %{public}d", portId);
+    }
+    return Status::ok();
 }
 
 ::android::binder::Status AudioPolicyServiceAdapter::initStreamVolume(::android::media::audio::common::AudioStreamType stream, int32_t indexMin, int32_t indexMax) {

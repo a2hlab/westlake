@@ -458,7 +458,9 @@ for m in "${STAGE_MODULES[@]}"; do
                 [ -f "$SHIM_OUT/liboh_kit_$_m.so" ] || { log_error "liboh_kit_$_m.so missing — build_oh_kit.sh --target=$_m first"; exit 1; }
             done
             SRCS+=("$AUD/jni/oh_audio_track.cpp")
+            SRCS+=("$AUD/jni/oh_audio_record.cpp")
             SRCS+=("$AUD/jni/oh_audio_port.cpp")
+            SRCS+=("$AUD/jni/oh_audio_capturer_port.cpp")
             SRCS+=("$AUD/jni/audio_service_jni.cpp")
             # AOSP TUs vendored (provenance headers inside): the bridge does not link
             # libaudioclient / libshmemcompat (their AIDL types would collide with
@@ -478,6 +480,7 @@ for m in "${STAGE_MODULES[@]}"; do
             STAGE_INC+=(
                 # oh_audio_port.cpp only: OH inner API (staged = pristine + patches)
                 -I"$AUDR/interfaces/inner_api/native/audiorenderer/include"
+                -I"$AUDR/interfaces/inner_api/native/audiocapturer/include"
                 -I"$AUDP/interfaces/inner_api/native/audiocommon/include"
                 -I"$AUDP/interfaces/inner_api/native/audiomanager/include"
                 # inner_api header closure (same set the oh-kit audio_renderer manifest compiles with)
@@ -491,6 +494,14 @@ for m in "${STAGE_MODULES[@]}"; do
                 -I"$AUDP/services/audio_policy/client/stub/include"
                 -I"$AUDP/services/audio_policy/common/include"
                 -I"$AUDP/services/audio_policy/common/definitions/include"
+                -I"$AUDP/services/audio_policy/server/include"
+                -I"$AUDP/services/audio_policy/server/include/service"
+                -I"$AUDP/services/audio_policy/server/include/service/common"
+                -I"$AUDP/services/audio_policy/server/domain/device/include"
+                -I"$AUDP/services/audio_policy/server/domain/effect/include"
+                -I"$AUDP/services/audio_policy/server/domain/volume/include"
+                -I"$AUDP/services/audio_policy/server/infra/ipc_proxy/include"
+                -I"$AUDP/services/audio_policy/server/service/service_main/include"
                 -I"$AUDP/services/audio_service/client/include"
                 -I"$AUDP/services/audio_service/common/include"
                 -I"$AUDP/services/audio_service/idl"
@@ -550,6 +561,7 @@ for m in "${STAGE_MODULES[@]}"; do
             [ -f "$ADAPTER_ROOT/out/aosp_lib/spawn/libsensor.so" ] || { log_error "out/aosp_lib/spawn/libsensor.so missing (build_aosp_lib --group=spawn)"; exit 1; }
             SEN="$ADAPTER_ROOT/src/framework/app-bridge/sensor"
             SRCS+=("$SEN/jni/sensor_server_adapter.cpp")
+            SRCS+=("$SEN/jni/oh_sensor_port.cpp")
             STAGE_INC+=(
                 -I"$SEN/jni"
                 # AOSP 17 <sensor/ISensorServer.h> includes the AIDL-generated

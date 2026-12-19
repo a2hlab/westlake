@@ -12,6 +12,12 @@
 #include <algorithm>
 #include <optional>
 #include "audio_output_registry.h"
+#if __has_include("oh_audio_record.h")
+#include "oh_audio_record.h"
+#define OH_AUDIO_HAS_RECORD 1
+#else
+#define OH_AUDIO_HAS_RECORD 0
+#endif
 #include "oh_audio_track.h"
 #include <media/ShmemCompat.h>
 #include <system/audio.h>
@@ -123,6 +129,29 @@ uint32_t ChannelCount(const ::android::media::audio::common::AudioChannelLayout&
     }
 }
 
+uint32_t InputChannelCount(const ::android::media::audio::common::AudioChannelLayout& l) {
+    using L = ::android::media::audio::common::AudioChannelLayout;
+    switch (l.getTag()) {
+        case L::layoutMask: return static_cast<uint32_t>(__builtin_popcount(static_cast<uint32_t>(l.get<L::layoutMask>())));
+        case L::indexMask:  return static_cast<uint32_t>(__builtin_popcount(static_cast<uint32_t>(l.get<L::indexMask>())));
+        default:            return 0;
+    }
+}
+
+#if OH_AUDIO_HAS_RECORD
+int32_t OhSourceFor(::android::media::audio::common::AudioSource src) {
+    using S = ::android::media::audio::common::AudioSource;
+    switch (src) {
+        case S::VOICE_RECOGNITION:   return 1;   // SOURCE_TYPE_VOICE_RECOGNITION
+        case S::VOICE_CALL:          return 4;   // SOURCE_TYPE_VOICE_CALL
+        case S::VOICE_COMMUNICATION: return 7;   // SOURCE_TYPE_VOICE_COMMUNICATION
+        case S::CAMCORDER:           return 13;  // SOURCE_TYPE_CAMCORDER
+        case S::UNPROCESSED:         return 14;  // SOURCE_TYPE_UNPROCESSED
+        default:                     return 0;   // SOURCE_TYPE_MIC
+    }
+}
+#endif
+
 }  // namespace
 
 ::android::binder::Status AudioFlingerAdapter::createTrack(const ::android::media::CreateTrackRequest& request, ::android::media::CreateTrackResponse* _aidl_return) {
@@ -201,9 +230,73 @@ uint32_t ChannelCount(const ::android::media::audio::common::AudioChannelLayout&
     return Status::ok();
 }
 ::android::binder::Status AudioFlingerAdapter::createRecord(const ::android::media::CreateRecordRequest& request, ::android::media::CreateRecordResponse* _aidl_return) {
-    ALOGE_UNSUPPORTED_ONCE("createRecord");
-    return ::android::binder::Status::fromExceptionCode(
-        ::android::binder::Status::EX_UNSUPPORTED_OPERATION, "audio adapter: not implemented");
+#if OH_AUDIO_HAS_RECORD
+    if (_aidl_return == nullptr) return Status::fromExceptionCode(Status::EX_ILLEGAL_ARGUMENT);
+    const uint32_t sampleRate = static_cast<uint32_t>(request.config.sampleRate);
+    const audio_format_t format = LegacyFormat(request.config.format);
+    const uint32_t channels = InputChannelCount(request.config.channelMask);
+    if (format == AUDIO_FORMAT_INVALID || sampleRate < 8000 || sampleRate > 192000 ||
+        channels == 0 || channels > 2) {
+        ALOGE("createRecord: unsupported config rate=%{public}u fmt=%{public}#x ch=%{public}u",
+              sampleRate, format, channels);
+        return Status::fromExceptionCode(Status::EX_ILLEGAL_ARGUMENT, "unsupported record config");
+    }
+    int32_t session = request.sessionId;
+    if (session <= 0) session = AudioOutputRegistry::Get().newSessionId();
+    const int32_t uid = request.clientInfo.attributionSource.uid;
+    const int32_t portId = AudioOutputRegistry::Get().allocatePort(
+        session, static_cast<int32_t>(request.attr.source), static_cast<int32_t>(request.attr.contentType), uid);
+
+    const int64_t minFrames = (4 * AudioOutputRegistry::kAfFrameCount * static_cast<int64_t>(sampleRate)
+            + AudioOutputRegistry::kAfSampleRate - 1) / AudioOutputRegistry::kAfSampleRate;
+    const int64_t frames = std::max<int64_t>(request.frameCount, minFrames);
+
+    OhAudioRecord::Config cfg;
+    cfg.sampleRate = sampleRate;
+    cfg.format = format;
+    cfg.channelCount = channels;
+    cfg.frameCount = static_cast<size_t>(frames);
+    cfg.ohSourceType = OhSourceFor(request.attr.source);
+    cfg.portId = portId;
+    cfg.sessionId = session;
+    cfg.tag = "rec" + std::to_string(portId);
+
+    ::android::sp<OhAudioRecord> rec = OhAudioRecord::Create(cfg);
+    if (rec == nullptr) {
+        AudioOutputRegistry::Get().release(portId);
+        return Status::fromExceptionCode(Status::EX_ILLEGAL_STATE, "record allocation failed");
+    }
+    ::android::media::SharedFileRegion sfr;
+    if (!::android::media::convertIMemoryToSharedFileRegion(rec->cblkMemory(), &sfr)) {
+        AudioOutputRegistry::Get().release(portId);
+        return Status::fromExceptionCode(Status::EX_ILLEGAL_STATE, "record cblk export failed");
+    }
+    AudioOutputRegistry::Get().setHasTrack(portId, true);
+
+    _aidl_return->flags = request.flags & ~static_cast<int32_t>(AUDIO_INPUT_FLAG_FAST);
+    _aidl_return->frameCount = static_cast<int64_t>(rec->frameCount());
+    int64_t notif = request.notificationFrameCount;
+    if (notif <= 0 || notif > _aidl_return->frameCount) notif = _aidl_return->frameCount / 2;
+    _aidl_return->notificationFrameCount = notif;
+    _aidl_return->selectedDeviceId = 0;
+    _aidl_return->sessionId = session;
+    _aidl_return->sampleRate = static_cast<int32_t>(sampleRate);
+    _aidl_return->inputId = AudioOutputRegistry::kPrimaryInput;
+    _aidl_return->cblk = std::move(sfr);
+    _aidl_return->buffers = std::nullopt;
+    _aidl_return->portId = portId;
+    _aidl_return->audioRecord = rec;
+    _aidl_return->serverConfig = request.config;
+    _aidl_return->halConfig = request.config;
+
+    ALOGI("createRecord: %{public}s rate=%{public}u fmt=%{public}#x ch=%{public}u frames=%{public}lld (req %{public}lld) src=%{public}d -> port=%{public}d session=%{public}d",
+          cfg.tag.c_str(), sampleRate, format, channels, static_cast<long long>(_aidl_return->frameCount),
+          static_cast<long long>(request.frameCount), cfg.ohSourceType, portId, session);
+    return Status::ok();
+#else
+    (void)request; (void)_aidl_return;
+    return Status::fromExceptionCode(Status::EX_UNSUPPORTED_OPERATION, "host stub");
+#endif
 }
 
 ::android::binder::Status AudioFlingerAdapter::format(int32_t output, ::android::media::audio::common::AudioFormatDescription* _aidl_return) {
@@ -285,9 +378,25 @@ uint32_t ChannelCount(const ::android::media::audio::common::AudioChannelLayout&
 }
 
 ::android::binder::Status AudioFlingerAdapter::getInputBufferSize(int32_t sampleRate, const ::android::media::audio::common::AudioFormatDescription& format, const ::android::media::audio::common::AudioChannelLayout& channelMask, int64_t* _aidl_return) {
-    ALOGE_UNSUPPORTED_ONCE("getInputBufferSize");
-    return ::android::binder::Status::fromExceptionCode(
-        ::android::binder::Status::EX_UNSUPPORTED_OPERATION, "audio adapter: not implemented");
+    if (_aidl_return == nullptr) {
+        return Status::fromExceptionCode(Status::EX_ILLEGAL_ARGUMENT);
+    }
+    const audio_format_t fmt = LegacyFormat(format);
+    const uint32_t channels = InputChannelCount(channelMask);
+    if (fmt == AUDIO_FORMAT_INVALID || sampleRate < 8000 || sampleRate > 192000 ||
+        channels == 0 || channels > 2) {
+        *_aidl_return = 0;
+        return Status::fromExceptionCode(Status::EX_ILLEGAL_ARGUMENT, "unsupported input config");
+    }
+    const size_t frameSize = audio_bytes_per_frame(channels, fmt);
+    if (frameSize == 0) {
+        *_aidl_return = 0;
+        return Status::fromExceptionCode(Status::EX_ILLEGAL_ARGUMENT, "unsupported input frame size");
+    }
+    // One 20 ms OH audio_server span; AudioRecord::getMinFrameCount doubles it for ping-pong buffering.
+    const int64_t spanFrames = (static_cast<int64_t>(sampleRate) * 20 + 999) / 1000;
+    *_aidl_return = spanFrames * static_cast<int64_t>(frameSize);
+    return Status::ok();
 }
 
 ::android::binder::Status AudioFlingerAdapter::openOutput(const ::android::media::OpenOutputRequest& request, ::android::media::OpenOutputResponse* _aidl_return) {

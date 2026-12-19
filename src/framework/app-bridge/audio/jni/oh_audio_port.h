@@ -62,6 +62,27 @@ public:
     virtual uint32_t GetStreamId() = 0;
 };
 
+struct OhCapturerParams {
+    int32_t sampleRate = 16000;     // OH AudioSamplingRate
+    int32_t channels = 1;           // OH AudioChannel (MONO=1, STEREO=2)
+    int32_t format = 1;             // OH AudioSampleFormat (U8=0, S16LE=1, ...)
+    int32_t sourceType = 0;         // OH SourceType (SOURCE_TYPE_MIC=0, ...)
+};
+
+// One OH AudioCapturer (a record stream in audio_server SA 3001 via CapturerInClient).
+class OhCapturer {
+public:
+    virtual ~OhCapturer() = default;
+    static std::unique_ptr<OhCapturer> Create(const OhCapturerParams& p);
+    virtual bool Start() = 0;
+    virtual bool Stop() = 0;
+    virtual bool Release() = 0;
+    // Blocking read of PCM bytes; returns bytes read (>0) or <=0 on error/stop.
+    virtual int32_t Read(uint8_t* data, size_t bytes, bool blocking) = 0;
+    virtual size_t GetBufferSize() = 0;
+    virtual uint32_t GetStreamId() = 0;
+};
+
 // OH AudioSystemManager / AudioStreamManager faces used by AudioServiceAdapter.
 // Stream / device / ringer / scene arguments are OH enum values.
 namespace oh_audio_sys {
