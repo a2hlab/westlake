@@ -1,0 +1,10 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/ipc/installd_host.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/ipc/installd_host.h
+@@ -217,6 +217,7 @@
+ 
+     bool HandleMkdir(MessageParcel &data, MessageParcel &reply);
+ 
++    bool HandleOpenGalleryInstallFile(MessageParcel &data, MessageParcel &reply);
+     bool HandleGetFileStat(MessageParcel &data, MessageParcel &reply);
+ 
+     bool HandleChangeFileStat(MessageParcel &data, MessageParcel &reply);

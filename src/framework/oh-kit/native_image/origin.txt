@@ -1,0 +1,49 @@
+# origin.txt — pristine file provenance + md5 baseline for oh-kit/native_image
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-09-16 (tar -h).
+# Format: <md5> *<path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+1dd1237b4eeb9bc07d913bb1a2fda1da *foundation/graphic/graphic_2d/frameworks/surfaceimage/include/surface_image.h
+24372b9e5c8f3eccbadbc8c707824bc8 *foundation/graphic/graphic_2d/frameworks/surfaceimage/src/native_image.cpp
+6e4a6bdf45e8cfa111a3dc2799f38edf *foundation/graphic/graphic_2d/frameworks/surfaceimage/src/surface_image.cpp
+260a9cc32ebfb0cac3647f945969cf44 *foundation/graphic/graphic_2d/interfaces/inner_api/surface/native_image.h
+81c417a301babc86eeb44193a0839576 *foundation/graphic/graphic_surface/sandbox/sandbox_utils.cpp
+f30dba5a83413f66326f4d0d3b2820d7 *foundation/graphic/graphic_surface/sandbox/sandbox_utils.h
+64783cfbac76097361151f0d67730f07 *third_party/EGL/api/1.0/EGL/egl.h
+45426bf421c921f1dd7fcb3c4b524a79 *third_party/EGL/api/1.0/egl.h
+851300197135d3ebae1a987dfc73edd1 *third_party/EGL/api/1.1/EGL/egl.h
+6f663a1144bce681acd9ac3c5f0e742d *third_party/EGL/api/1.2/EGL/egl.h
+65eaabac94774d1d5599059070095c80 *third_party/EGL/api/1.2/egl.h
+adfea5c268ed6140a3a46c932f1eb748 *third_party/EGL/api/EGL/eglext.h
+5e3bfaebdcf8dc35b21d9909a770c522 *third_party/EGL/api/EGL/egl.h
+cdb28c0abdf38ed03c0db65cb1361f1a *third_party/EGL/api/EGL/eglplatform.h
+9af01228a49fc1d4c274647327aa7582 *third_party/EGL/api/egltest.c
+6f7651e6cd897325a14ebb658f354c38 *third_party/EGL/api/egl.xml
+8da15c33f1ca8b93e137899b58d1d75d *third_party/EGL/api/genheaders.py
+5825532bbe1f36a4bb04da1e823a847b *third_party/EGL/api/KHR/khrplatform.h
+730acfee8be2f7116f9af9d28f2522f1 *third_party/EGL/api/Makefile
+2f39c1d646c43c2293628fd461790a78 *third_party/EGL/api/registry.rnc
+0bb093073fca62e84b0bd130a137037b *third_party/EGL/api/reg.py
+2fdb6232c91f14ad15eaa36e60cd27cf *third_party/openGLES/api/GLES/1.0/gl.h
+aded17ba54c644c500d84717f25dafd6 *third_party/openGLES/api/GLES2/gl2ext.h
+e234afca55c3798504264c25d7f9d75d *third_party/openGLES/api/GLES2/gl2.h
+19950d043aed1cb15a630f255546dab2 *third_party/openGLES/api/GLES2/gl2platform.h
+bf90e54f8f1cfd2857d5d1ed46f55e49 *third_party/openGLES/api/GLES3/gl31.h
+19e2ca1a201439c6627b9bb1626f29bd *third_party/openGLES/api/GLES3/gl32.h
+32f14b5a566a1026733cf6303629cd1f *third_party/openGLES/api/GLES3/gl3.h
+969d241824daf1c5036fbf92fc9156ca *third_party/openGLES/api/GLES3/gl3platform.h
+3f8b34181b2194c84197f4e65a63a515 *third_party/openGLES/api/GLES/egl.h
+9b8cae93bac434c256ac0d833595385f *third_party/openGLES/api/GLES/glext.h
+43dd1bdb0965876438baf9ccdda4a726 *third_party/openGLES/api/GLES/gl.h
+4b353eb24f58bca20cfa754fd5ea0835 *third_party/openGLES/api/GLES/glplatform.h
+ce2649d7f2f48dd340e107a4a5cb3197 *third_party/openGLES/api/GL/glcorearb.h
+7e0d341abf510c1625bdcb104091d4e8 *third_party/openGLES/api/GL/glext.h
+71ab2b975bd445040a929f6ec2d456b6 *third_party/openGLES/api/GL/gl.h
+2a8a30e9f54c4a5ce60de1e81dd19582 *third_party/openGLES/api/GL/glxext.h
+c9b4c9184ac283e8380412b2cc7befb4 *third_party/openGLES/api/GLSC/1.0.1/gl.h
+2ff2d1c8d9ca36ea7ff1ed91dcb940ed *third_party/openGLES/api/GLSC/1.0/gl.h
+97a809c5981cc06ab99a02b6a72076db *third_party/openGLES/api/GLSC2/gl2platform.h
+effee5025e221344c558ace56fd7d7a6 *third_party/openGLES/api/GLSC2/glsc2ext.h
+ef6cd9ba19b0905cdf55c6cd0639109d *third_party/openGLES/api/GLSC2/glsc2.h
+e8feae5151a06ef4a6dbb478e718052c *third_party/openGLES/api/GL/wglext.h
+59df4055988791e56974b1d6d59ba0d8 *third_party/openGLES/api/GL/wgl.h

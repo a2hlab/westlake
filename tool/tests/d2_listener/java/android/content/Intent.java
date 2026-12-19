@@ -1,0 +1,1 @@
+package android.content;public class Intent {public Intent setComponent(ComponentName n){return this;}public Intent setAction(String a){return this;}public Intent setData(android.net.Uri u){return this;}}

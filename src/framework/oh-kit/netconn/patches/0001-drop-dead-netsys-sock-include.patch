@@ -1,0 +1,16 @@
+# oh-kit/netconn patch 0001 - net_conn_client.cpp includes
+# netsys_sock_client.h without using any of its symbols; that header
+# drags musl_socket_dispatch.h (the OH musl socket-hook machinery,
+# meaningless in a Bionic process).  Dead-include removal only;
+# netsys_sock_client.cpp is likewise not compiled.
+# (regenerated 2026-11-05 against 7.0.0.39: same single-line removal, context refreshed.)
+--- a/foundation/communication/netmanager_base/frameworks/native/netconnclient/src/net_conn_client.cpp	2026-10-28 16:47:52.924037423 +0800
++++ b/foundation/communication/netmanager_base/frameworks/native/netconnclient/src/net_conn_client.cpp	2026-11-05 11:46:42.885966206 +0800
+@@ -26,7 +26,6 @@
+ #include "net_mgr_log_wrapper.h"
+ #include "net_bundle.h"
+ #include "net_supplier_callback_stub.h"
+-#include "netsys_sock_client.h"
+ #include "system_ability_status_change_stub.h"
+ #include "netmanager_base_permission.h"
+ #include "ffrt.h"

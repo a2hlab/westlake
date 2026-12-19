@@ -1,0 +1,38 @@
+// [adapter] libkver — provided by this project, NOT copied from upstream.
+//
+// Why this file exists: system/libvintf lists "libkver" in whole_static_libs
+// (Android.bp:100 at r1 AND at the r28 revision this tree carries), and
+// libvintf is on libandroid_runtime's dependency chain, so the direction-2
+// runtime group cannot link without it.  Upstream libkver is a Rust crate
+// belonging to the GKI/Virtualization family; it is absent here for two
+// independent reasons:
+//   1. no path matching *kver* exists in the repo manifest at all (checked
+//      against both this tree's default.xml and the upstream r1 manifest) —
+//      unlike the pdk-filtered projects, which fetch_missing_aosp_projects.sh
+//      can restore;
+//   2. this tree has no prebuilts/rust, so a Rust crate could not be built
+//      even if its source were fetched (same wall hit by rustc-demangle).
+//
+// This is a faithful C++ reimplementation of the API surface libvintf uses,
+// not a stub: it parses the GKI kernel release format for real and rejects
+// malformed input.  Call sites it must satisfy (verified in this tree):
+//   system/libvintf/RuntimeInfo.cpp:148  KernelRelease::Parse(str, true)
+//   system/libvintf/RuntimeInfo.cpp:155+ version()/patch_level()/sub_level()
+//   system/libvintf/RuntimeInfo.cpp:166  android_release()
+//   system/libvintf/RuntimeInfo.cpp:159  string()
+//   system/libvintf/check_vintf.cpp:249  same set
+// If upstream libkver ever becomes buildable here, delete this directory and
+// drop the restore_after_sync.sh step that installs it.
+cc_library_static {
+    name: "libkver",
+    host_supported: true,
+    recovery_available: true,
+    vendor_available: true,
+    srcs: ["kernel_release.cpp"],
+    export_include_dirs: ["include"],
+    cflags: ["-Wall", "-Werror"],
+    apex_available: [
+        "//apex_available:platform",
+        "com.android.virt",
+    ],
+}

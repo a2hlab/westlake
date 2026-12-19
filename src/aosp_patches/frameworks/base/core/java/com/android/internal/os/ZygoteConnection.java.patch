@@ -1,0 +1,32 @@
+--- a/frameworks/base/core/java/com/android/internal/os/ZygoteConnection.java
++++ b/frameworks/base/core/java/com/android/internal/os/ZygoteConnection.java
+@@ -93,12 +93,28 @@
+             throw ex;
+         }
+ 
+-        if (peer.getUid() != Process.SYSTEM_UID) {
++        if (!isTrustedPeer(peer)) {
+             throw new ZygoteSecurityException("Only system UID is allowed to connect to Zygote.");
+         }
+         isEof = false;
+     }
+ 
++    /*
++     * adapter project (direction 2 / zygote-x): the caller-identity check of the
++     * constructor above, made overridable.  The default is exactly the upstream rule
++     * (only system_server, SYSTEM_UID, may connect), so every AOSP connection type keeps
++     * it unchanged.  On this platform spawn requests come from OH's AMS (foundation,
++     * uid 5523), not from system_server, and OhZygoteConnection overrides this with the
++     * allow-list OH's own appspawn applies (appspawn_service.c OnConnectionUserCheck).
++     *
++     * Called from the constructor: an override runs before the subclass's instance
++     * fields are initialized, so it may only use static state.
++     * Design: doc/design/infra/zygote_x_design_v2.html section 4 (G2).
++     */
++    boolean isTrustedPeer(Credentials peer) {
++        return peer.getUid() == Process.SYSTEM_UID;
++    }
++
+     /**
+      * Returns the file descriptor of the associated socket.
+      *

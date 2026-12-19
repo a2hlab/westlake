@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- R-ADP-076: the permissions file Soong generates for the java_sdk_library org.apache.http.legacy (AOSP installs it
+     as /system/etc/permissions/org.apache.http.legacy.xml naming /system/framework/org.apache.http.legacy.jar), with
+     this device's framework directory.  Read by AndroidPackageResolver.libraries() (SystemConfig semantics). -->
+<permissions>
+    <library name="org.apache.http.legacy"
+            file="/system/android/framework/org.apache.http.legacy.jar" />
+</permissions>

@@ -1,0 +1,48 @@
+
+#
+# 2026-11-04: the two map::contains -> find() rewrites are dropped - they only
+# existed for the stale LLVM 8 external/libcxx headers; oh-kit now builds against
+# the clang-r584948b libc++ (C++20 map::contains available), so upstream code stays.
+
+--- a/foundation/multimedia/audio_framework/frameworks/native/audioschedule/audio_schedule.cpp
++++ b/foundation/multimedia/audio_framework/frameworks/native/audioschedule/audio_schedule.cpp
+@@ -29,8 +29,10 @@
+ #include "res_type.h"
+ #include "res_sched_client.h"
+ #endif
++#ifdef RESSCHE_ENABLE
+ #include "qos.h"
+ #include "concurrent_task_client.h"
++#endif  // oh-kit: qos_manager only with ressched
+ 
+ #include "audio_utils.h"
+ #include "audio_common_log.h"
+@@ -186,15 +188,19 @@
+     return true;
+ };
+ #else
+-void ScheduleReportData(uint32_t /* pid */, uint32_t /* tid */, const char* /* bundleName*/) {};
+-void ScheduleThreadInServer(pid_t pid, pid_t tid) {};
+-void UnscheduleThreadInServer(pid_t tid) {};
+-void OnAddResSchedService(uint32_t audioServerPid) {};
+-void SetProcessDataThreadPriority(int32_t priority) {};
+-void ResetProcessDataThreadPriority(void) {};
+-void UnscheduleReportData(uint32_t /* pid */, uint32_t /* tid */, const char* /* bundleName*/) {};
+-bool SetEndpointThreadPriority() { return false; };
+-bool ResetEndpointThreadPriority() { return false; };
++// oh-kit(audio_policy): no resource-schedule / qos client in the App process; the
++// no-op branch is aligned with audio_schedule.h (OH's own #else had drifted).
++constexpr int32_t SCHED_PRIORITY_NUM_4 = 4;
++void ScheduleReportData(pid_t /* pid */, pid_t /* tid */, const char * /* bundleName */) {}
++void ScheduleReportDataWithQosLevel(pid_t /* pid */, pid_t /* tid */, const char * /* bundleName */, int32_t /* qosLevel */) {}
++void ScheduleThreadInServer(pid_t /* pid */, pid_t /* tid */) {}
++void UnscheduleThreadInServer(pid_t /* pid */, pid_t /* tid */) {}
++void OnAddResSchedService(uint32_t /* audioServerPid */) {}
++void SetProcessDataThreadPriority(int32_t /* priority */) {}
++void ResetProcessDataThreadPriority(void) {}
++void UnscheduleReportData(pid_t /* pid */, pid_t /* tid */, const char * /* bundleName */) {}
++bool SetEndpointThreadPriority() { return false; }
++bool ResetEndpointThreadPriority() { return false; }
+ #endif
+ 
+ #ifdef __cplusplus

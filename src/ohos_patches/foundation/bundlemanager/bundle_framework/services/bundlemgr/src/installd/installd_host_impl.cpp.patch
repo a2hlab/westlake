@@ -1,0 +1,110 @@
+diff --git a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_host_impl.cpp b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_host_impl.cpp
+index a9c06d2..ee0d615 100644
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_host_impl.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_host_impl.cpp
+@@ -19,6 +19,7 @@
+ #include <cinttypes>
+ #include <cstdio>
+ #include <dirent.h>
++#include <fcntl.h>
+ #include <filesystem>
+ #include <fstream>
+ #include <future>
+@@ -30,6 +31,7 @@
+ #include <sys/stat.h>
+ #include <sys/types.h>
+ #include <sys/xattr.h>
++#include <fcntl.h>
+ #include <unistd.h>
+ 
+ #include "aot/aot_executor.h"
+@@ -2036,7 +2038,11 @@ ErrCode InstalldHostImpl::CopyFile(const std::string &oldPath, const std::string
+             oldPath.c_str(), newPath.c_str(), static_cast<int32_t>(scene));
+         return ERR_APPEXECFWK_INSTALLD_PARAM_ERROR;
+     }
+-    if (!InstalldOperator::CopyFileFast(oldPath, newPath)) {
++    const bool apkScene = scene == BundleDirScene::ADAPTER_COPY_APK_TO_INSTALL_PATH ||
++        scene == BundleDirScene::ADAPTER_COPY_PAGE_APK_TO_INSTALL_PATH;
++    const bool copied = apkScene ? InstalldOperator::CopyApkFile(oldPath, newPath)
++                                 : InstalldOperator::CopyFileFast(oldPath, newPath);
++    if (!copied) {
+         LOG_E(BMS_TAG_INSTALLD, "Copy file %{private}s to %{private}s failed errno:%{public}d",
+             oldPath.c_str(), newPath.c_str(), errno);
+         return ERR_APPEXECFWK_INSTALLD_COPY_FILE_FAILED;
+@@ -2047,6 +2053,17 @@ ErrCode InstalldHostImpl::CopyFile(const std::string &oldPath, const std::string
+         return ERR_APPEXECFWK_INSTALLD_COPY_FILE_FAILED;
+     }
+ 
++    if (scene == BundleDirScene::ADAPTER_COPY_PAGE_APK_TO_INSTALL_PATH) {
++        // The validated scene only admits the pilot base APK. A new lease
++        // inode belongs to exactly this replacement of the code directory.
++        const auto marker = newPath.substr(0, newPath.rfind('/') + 1) + ".nh_page_lease";
++        const int fd = open(marker.c_str(), O_CREAT | O_EXCL | O_RDONLY | O_NOFOLLOW | O_CLOEXEC, 0444);
++        if (fd < 0 || close(fd) != 0) {
++            LOG_E(BMS_TAG_INSTALLD, "could not create PAGE APK lease %{public}d", errno);
++            return ERR_APPEXECFWK_INSTALLD_COPY_FILE_FAILED;
++        }
++    }
++
+     if (signatureFilePath.empty()) {
+         LOG_D(BMS_TAG_INSTALLD, "signature file path is empty and no need to process code signature");
+         return ERR_OK;
+@@ -2094,6 +2111,58 @@ ErrCode InstalldHostImpl::Mkdir(const std::string &dir, const int32_t mode, cons
+     return ERR_OK;
+ }
+ 
++ErrCode InstalldHostImpl::OpenGalleryInstallFile(const std::string &path, int32_t userId, int32_t &fd)
++{
++    if (!InstalldPermissionMgr::VerifyCallingPermission(Constants::FOUNDATION_UID)) {
++        return ERR_APPEXECFWK_INSTALLD_PERMISSION_DENIED;
++    }
++    const std::string root = std::string(ServiceConstants::BUNDLE_MANAGER_SERVICE_PATH) +
++        ServiceConstants::GALLERY_DOWNLOAD_PATH + std::to_string(userId) + "/";
++    if (userId < 0 || path.size() > ServiceConstants::PATH_MAX_SIZE || path.find('\0') != std::string::npos ||
++        path.compare(0, root.size(), root) != 0 || path.size() <= root.size() + 4) {
++        return ERR_APPEXECFWK_INSTALLD_PARAM_ERROR;
++    }
++    const auto suffix = path.substr(path.size() - 4);
++    if (suffix != ".apk" && suffix != ".hap" && suffix != ".hsp") {
++        return ERR_APPEXECFWK_INSTALLD_PARAM_ERROR;
++    }
++    // Resolve user-controlled components underneath the fixed gallery root.
++    // Do not follow symlinks or re-resolve a parent after opening it.
++    const std::string gallery = std::string(ServiceConstants::BUNDLE_MANAGER_SERVICE_PATH) +
++        ServiceConstants::GALLERY_DOWNLOAD_PATH;
++    int parent = open(gallery.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++    if (parent < 0) {
++        return ERR_APPEXECFWK_INSTALLD_PARAM_ERROR;
++    }
++    size_t start = gallery.size();
++    for (size_t end = path.find('/', start); end != std::string::npos; end = path.find('/', start)) {
++        const std::string part = path.substr(start, end - start);
++        if (part.empty() || part == "." || part == "..") {
++            close(parent);
++            return ERR_APPEXECFWK_INSTALLD_PARAM_ERROR;
++        }
++        const int next = openat(parent, part.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++        close(parent);
++        if (next < 0) {
++            return ERR_APPEXECFWK_INSTALLD_PARAM_ERROR;
++        }
++        parent = next;
++        start = end + 1;
++    }
++    const int source = openat(parent, path.c_str() + start, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
++    close(parent);
++    if (source < 0) {
++        return ERR_APPEXECFWK_INSTALLD_PARAM_ERROR;
++    }
++    struct stat state {};
++    if (fstat(source, &state) != 0 || !S_ISREG(state.st_mode)) {
++        close(source);
++        return ERR_APPEXECFWK_INSTALLD_PARAM_ERROR;
++    }
++    fd = source;
++    return ERR_OK;
++}
++
+ ErrCode InstalldHostImpl::GetFileStat(const std::string &file, BundleDirScene scene, FileStat &fileStat)
+ {
+     if (!InstalldPermissionMgr::VerifyCallingPermission(Constants::FOUNDATION_UID)) {

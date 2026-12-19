@@ -1,0 +1,13 @@
+--- a/frameworks/base/core/java/android/app/ActivityThread.java
++++ b/frameworks/base/core/java/android/app/ActivityThread.java
+@@ -1260,9 +1260,7 @@
+             final IBinder sharedToken = mAppThread.asBinder();
+             IBinder deliveryToken = sharedToken;
+             // Default OFF does not load adapter classes or allocate a delivery Binder.
+-            if (sAdapterT149HookActive || (android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", false)
+-                    && android.os.SystemProperties.getBoolean(
+-                            "persist.nanhaiplus.gms.manifest_receivers", false))) {
++            if (sAdapterT149HookActive) {
+                 try {
+                     Class<?> hook = Class.forName("adapter.broadcast.T149AndroidRuntime");
+                     Object claimed = hook.getMethod("claimTokenIfT149", Intent.class,

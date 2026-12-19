@@ -1,0 +1,48 @@
+--- a/foundation/communication/ipc/ipc/native/src/core/framework/source/message_parcel.cpp
++++ b/foundation/communication/ipc/ipc/native/src/core/framework/source/message_parcel.cpp
+@@ -19,6 +19,7 @@
+ #include <cstdint>
+ #include <string>
+ #include <sys/mman.h>
++#include <fcntl.h>
+ #include <unistd.h>
+ #include <vector>
+ 
+@@ -74,7 +75,7 @@
+             break;
+         }
+         case BINDER_TYPE_FD:
+-            flat->handle = static_cast<uint32_t>(dup(flat->handle));
++            flat->handle = static_cast<uint32_t>(fcntl(flat->handle, F_DUPFD_CLOEXEC, 0));
+             flat->cookie = 1;
+             break;
+         default:
+@@ -241,7 +242,7 @@
+         ZLOGE(LOG_LABEL, "invalid fd:%{public}d", fd);
+         return false;
+     }
+-    int dupFd = dup(fd);
++    int dupFd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+     if (dupFd < 0) {
+         ZLOGE(LOG_LABEL, "dup failed, fd:%{public}d, errno:%{public}d", fd, errno);
+         return false;
+@@ -274,7 +275,7 @@
+         return INVALID_FD;
+     }
+ 
+-    int dupFd = dup(fd);
++    int dupFd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+     if (dupFd < 0) {
+         ZLOGE(LOG_LABEL, "dup failed, fd:%{public}d, errno:%{public}d", fd, errno);
+     }
+@@ -306,8 +307,8 @@
+             break;
+         }
+         flat = reinterpret_cast<flat_binder_object *>(data + object[i]);
+-        if (flat->hdr.type == BINDER_TYPE_FD && flat->handle > 0) {
+-            ::close(flat->handle);
++        if (flat->hdr.type == BINDER_TYPE_FD && static_cast<int32_t>(flat->handle) >= 0) {
++            ::close(static_cast<int32_t>(flat->handle));
+         }
+     }
+ }

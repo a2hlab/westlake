@@ -1,0 +1,20 @@
+// com.android.window.flags overrides for the oh_adapter product.
+//
+// use_client_surface / always_seq_id_layout are ENABLED in cp2a.  The adapter
+// plays the WMS role and owns each window's surface (IWindowSession.relayout
+// returns it), which is the design proven on AOSP 14; with use_client_surface
+// enabled ViewRootImpl would instead create its own SurfaceControl and call
+// relayout2 / relayoutAsync2.  Both flags are framework-internal and invisible
+// to APKs.  Decision 2026-11-04 (R-023).
+//
+// LEGACY ITEM: switch use_client_surface back to ENABLED later (upstream
+// b/308662081 will remove the legacy relayout path).  Open points are listed in
+// Window_Lifecycle_Manangent_design_v2.html, AOSP 17 section.
+
+aconfig_values {
+    name: "aconfig-values-oh_adapter-cp2a-com.android.window.flags-all",
+    package: "com.android.window.flags",
+    srcs: [
+        "*_flag_values.textproto",
+    ],
+}

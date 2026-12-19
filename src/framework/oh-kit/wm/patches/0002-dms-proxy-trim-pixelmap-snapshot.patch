@@ -1,0 +1,78 @@
+# oh-kit/wm patch 0002 - method-level trim of
+# DisplayManagerProxy::GetDisplaySnapshot (vendored gen-idl DMS proxy).
+# It is the only PixelMap-carrying method and the sole link edge to
+# Media::PixelMap; the adapter dm face is GetDefaultDisplay + the
+# Display/DisplayInfo getters, never a screenshot.  Same rationale and
+# same precedent as oh-kit/ability patch 0003.  NOT a stub: the trimmed
+# body logs at ERROR and returns an explicit failure.
+--- a/gen-idl/dmserver/display_manager_proxy.cpp	2026-08-07 10:45:23.000000000 +0800
++++ b/gen-idl/dmserver/display_manager_proxy.cpp	2026-08-07 10:48:12.189464120 +0800
+@@ -441,54 +441,20 @@
+     bool isCaptureFullOfScreen,
+     std::shared_ptr<PixelMap>& pixelMap)
+ {
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option(MessageOption::TF_SYNC);
+-
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        HiLog::Error(LABEL, "Write interface token failed!");
+-        return ERR_INVALID_VALUE;
+-    }
+-
+-    if (!data.WriteUint64(displayId)) {
+-        HiLog::Error(LABEL, "Write [displayId] failed!");
+-        return ERR_INVALID_DATA;
+-    }
+-    if (!data.WriteInt32(isUseDma ? 1 : 0)) {
+-        HiLog::Error(LABEL, "Write [isUseDma] failed!");
+-        return ERR_INVALID_DATA;
+-    }
+-    if (!data.WriteInt32(isCaptureFullOfScreen ? 1 : 0)) {
+-        HiLog::Error(LABEL, "Write [isCaptureFullOfScreen] failed!");
+-        return ERR_INVALID_DATA;
+-    }
+-
+-    sptr<IRemoteObject> remote = Remote();
+-    if (!remote) {
+-        HiLog::Error(LABEL, "Remote is nullptr!");
+-        return ERR_INVALID_DATA;
+-    }
+-    int32_t result = remote->SendRequest(
+-        static_cast<uint32_t>(IDisplayManagerIpcCode::COMMAND_GET_DISPLAY_SNAPSHOT), data, reply, option);
+-    if (FAILED(result)) {
+-        HiLog::Error(LABEL, "Send request failed! result = %{public}d", result);
+-        return result;
+-    }
+-
+-    ErrCode errCode = reply.ReadInt32();
+-    if (FAILED(errCode)) {
+-        HiLog::Error(LABEL, "Read result failed, code is: %{public}d.",
+-            static_cast<uint32_t>(IDisplayManagerIpcCode::COMMAND_GET_DISPLAY_SNAPSHOT));
+-        return errCode;
+-    }
+-
+-    errorCode = reply.ReadInt32();
+-    pixelMap = std::shared_ptr<PixelMap>(reply.ReadParcelable<PixelMap>());
+-    if (!pixelMap) {
+-        HiLog::Error(LABEL, "Read [PixelMap] failed!");
+-        return ERR_INVALID_DATA;
+-    }
+-    return ERR_OK;
++    // [oh-kit/wm patch 0002] Method-level trim (design rule: outbound proxy
++    // method-level trim is legitimate when the adapter provably never calls
++    // the method).  GetDisplaySnapshot is the ONLY PixelMap-carrying method of
++    // this proxy; its reply.ReadParcelable<PixelMap>() is the sole link edge
++    // to Media::PixelMap, which would drag image_framework + skia into a shim
++    // that exists to carry display metrics.  The adapter's dm use face is
++    // GetDefaultDisplay + the Display/DisplayInfo getters
++    // (window/jni/display_manager_adapter_jni.cpp) — no screenshot path.
++    // NOT a stub: no success is faked; a future caller fails loudly.
++    (void)displayId; (void)isUseDma; (void)isCaptureFullOfScreen;
++    HiLog::Error(LABEL, "GetDisplaySnapshot not ported in oh-kit/wm (PixelMap trim)");
++    errorCode = ERR_INVALID_OPERATION;
++    pixelMap = nullptr;
++    return ERR_INVALID_OPERATION;
+ }
+ 
+ ErrCode DisplayManagerProxy::GetScreenSupportedColorGamuts(

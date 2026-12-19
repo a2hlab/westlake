@@ -1,0 +1,99 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_util.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_util.cpp
+@@ -209,8 +209,13 @@
+     if (!CheckFileType(bundlePath, ServiceConstants::INSTALL_FILE_SUFFIX) &&
+         !CheckFileType(bundlePath, ServiceConstants::HSP_FILE_SUFFIX) &&
+         !CheckFileType(bundlePath, ServiceConstants::QUICK_FIX_FILE_SUFFIX) &&
+-        !CheckFileType(bundlePath, ServiceConstants::CODE_SIGNATURE_FILE_SUFFIX)) {
+-        APP_LOGE("file is not hap, hsp, hqf or sig");
++        !CheckFileType(bundlePath, ServiceConstants::CODE_SIGNATURE_FILE_SUFFIX)
++#ifdef OH_ADAPTER_ANDROID
++        // adapter project: allow .apk extension (Route C dispatcher in BundleInstaller::Install)
++        && !CheckFileType(bundlePath, ".apk")
++#endif
++        ) {
++        APP_LOGE("file is not hap, hsp, hqf or sig or apk");
+         return ERR_APPEXECFWK_INSTALL_INVALID_HAP_NAME;
+     }
+     if (!PathToRealPath(bundlePath, realPath)) {
+@@ -415,10 +420,28 @@
+         }
+         const std::string hapFilePath = bundlePath + entry->d_name;
+         std::string realPath = "";
+-        if (CheckFilePath(hapFilePath, realPath) != ERR_OK) {
++        const ErrCode result = CheckFilePath(hapFilePath, realPath);
++        if (result != ERR_OK) {
+             APP_LOGE("find invalid hap path %{public}s", hapFilePath.c_str());
++#ifdef OH_ADAPTER_ANDROID
++            // Ignore directory sidecars, but never silently omit an install member.
++            if (CheckFileType(entry->d_name, ".apk") ||
++                CheckFileType(entry->d_name, ServiceConstants::INSTALL_FILE_SUFFIX) ||
++                CheckFileType(entry->d_name, ServiceConstants::HSP_FILE_SUFFIX) ||
++                CheckFileType(entry->d_name, ServiceConstants::QUICK_FIX_FILE_SUFFIX) ||
++                CheckFileType(entry->d_name, ServiceConstants::CODE_SIGNATURE_FILE_SUFFIX)) {
++                closedir(dir);
++                return result;
++            }
++#endif
+             continue;
+         }
++#ifdef OH_ADAPTER_ANDROID
++        if (CheckFileType(entry->d_name, ".apk") != CheckFileType(realPath, ".apk")) {
++            closedir(dir);
++            return ERR_APPEXECFWK_INSTALL_FILE_PATH_INVALID;
++        }
++#endif
+         hapFileList.emplace_back(realPath);
+         APP_LOGD("find hap path %{public}s", realPath.c_str());
+ 
+@@ -573,11 +596,13 @@
+     }
+     if (chown(tempDir.c_str(), Constants::FOUNDATION_UID, ServiceConstants::BMS_GID) != 0) {
+         APP_LOGE("fail to change %{public}s ownership errno:%{public}d", tempDir.c_str(), errno);
++        (void)rmdir(tempDir.c_str());
+         return "";
+     }
+     mode_t mode = S_IRWXU | S_IRGRP | S_IXGRP | S_IROTH | S_IXOTH;
+     if (!OHOS::ChangeModeFile(tempDir, mode)) {
+         APP_LOGE("change mode failed, temp install dir : %{public}s", tempDir.c_str());
++        (void)rmdir(tempDir.c_str());
+         return "";
+     }
+     return tempDir;
+@@ -869,6 +894,36 @@
+     return true;
+ }
+ 
++bool BundleUtil::CopyApkFile(int sourceFd, const std::string &destPath)
++{
++    struct stat source {};
++    if (fstat(sourceFd, &source) != 0 || !S_ISREG(source.st_mode) ||
++        source.st_size <= 0 || source.st_size > MAX_HAP_SIZE) {
++        return false;
++    }
++    const int destFd = open(destPath.c_str(), O_CLOEXEC | O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
++    if (destFd < 0) {
++        return false;
++    }
++    off_t offset = 0;
++    while (offset < source.st_size) {
++        const ssize_t count = sendfile(destFd, sourceFd, &offset, static_cast<size_t>(source.st_size - offset));
++        if (count < 0 && errno == EINTR) {
++            continue;
++        }
++        if (count <= 0) {
++            break;
++        }
++    }
++    const bool complete = offset == source.st_size && fsync(destFd) == 0;
++    const bool closed = close(destFd) == 0;
++    if (!complete || !closed) {
++        unlink(destPath.c_str());
++        return false;
++    }
++    return true;
++}
++
+ bool BundleUtil::CopyFileFast(const std::string &sourcePath, const std::string &destPath, const bool needFsync)
+ {
+     APP_LOGI("sourcePath : %{private}s, destPath : %{private}s", sourcePath.c_str(), destPath.c_str());

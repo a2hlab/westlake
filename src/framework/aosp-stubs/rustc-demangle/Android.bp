@@ -1,0 +1,21 @@
+// [adapter stand-in — NOT upstream] The real crate lives at
+// external/rust/crates/rustc-demangle{,-capi} (both in the manifest) but
+// building it needs prebuilts/rust, absent from this ECS tree.  libunwindstack
+// links this only to demangle Rust symbols in stack traces, so a no-op keeps
+// unwinding correct and loses only cosmetic demangling.
+// Debt: fetch prebuilts/rust + both crates, then delete this stand-in.
+// apex metadata added 2026-08-04: the ART apex (direction-2 art group) refuses
+// dependencies that neither list it in apex_available nor declare min_sdk.
+cc_library_static {
+    name: "librustc_demangle_static",
+    host_supported: true,
+    srcs: ["stub.c"],
+    export_include_dirs: ["."],
+    min_sdk_version: "31",
+    apex_available: [
+        "//apex_available:platform",
+        "com.android.runtime",
+        "com.android.art",
+        "com.android.art.debug",
+    ],
+}

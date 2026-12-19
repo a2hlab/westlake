@@ -1,0 +1,52 @@
+# oh-shim patch - B1 trim follow-up (client-to-service connection dropped) in
+# render_service_base/src/platform/ohos/rs_render_service_proxy.cpp
+#
+# - auto conn = iface_cast<RSIClientToServiceConnection>(remoteToService);
+# + g_ohShimServiceConnRemote = remoteToService;
+# + sptr<RSIClientToServiceConnection> conn = nullptr;
+#
+# Companion to patch 0004, which stops the connect hub from requiring the
+# service half of CreateConnection because its 4966-line proxy TU is not
+# compiled (screen management / capture / profiler, all server-facing).
+#
+# Leaving the iface_cast in place is not enough: it instantiates
+# BrokerDelegator<RSClientToServiceConnectionProxy> from the header, which
+# references that proxy s CONSTRUCTOR - a link-time dependency, proved by
+# ld.lld reporting RSClientToServiceConnectionProxy::RSClientToServiceConnectionProxy
+# undefined once the TU was excluded.
+#
+# The reply.ReadRemoteObject() call above is deliberately KEPT: the service
+# object still occupies its slot in the reply parcel, and skipping the read
+# would desynchronise the following read of the render connection.
+#
+# The raw remote is no longer dropped: it is stashed in
+# g_ohShimServiceConnRemote (defined here, read by rs_system_properties.cpp
+# via patch 0007) so GetUniRenderEnabled() can carry the
+# GET_UNI_RENDER_ENABLED wire call on the service connection without the
+# excluded proxy class. Written while the connect hub holds mutex_ (Connect()
+# runs under GetRenderServiceConnection()'s lock), read after that lock is
+# released.
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1, design SceneBoard_Window_Bridge_P1 4.3).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_proxy.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_proxy.cpp
+@@ -26,6 +26,10 @@
+ namespace OHOS {
+ namespace Rosen {
+ 
++// oh-shim: raw remote of the client-to-service connection, stashed by
++// CreateConnection below and consumed by rs_system_properties.cpp (patch 0007).
++sptr<IRemoteObject> g_ohShimServiceConnRemote = nullptr;
++
+ RSRenderServiceProxy::RSRenderServiceProxy(const sptr<IRemoteObject>& impl) : IRemoteProxy<RSIRenderService>(impl) {}
+ 
+ std::pair<sptr<RSIClientToServiceConnection>, sptr<RSIClientToRenderConnection>>
+@@ -66,7 +70,8 @@
+         ROSEN_LOGE("RS CreateConnection(): Reply is not valid.");
+         return { nullptr, nullptr };
+     }
+-    auto conn = iface_cast<RSIClientToServiceConnection>(remoteToService);
++    g_ohShimServiceConnRemote = remoteToService;
++    sptr<RSIClientToServiceConnection> conn = nullptr;
+ 
+     // Reading rsConn from the split file in the car system. Subsequent sunset
+     auto remoteToRender = reply.ReadRemoteObject();

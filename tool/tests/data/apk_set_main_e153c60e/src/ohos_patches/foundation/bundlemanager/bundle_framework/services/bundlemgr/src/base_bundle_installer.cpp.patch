@@ -1,0 +1,1168 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/base_bundle_installer.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/base_bundle_installer.cpp
+@@ -14,11 +14,19 @@
+  */
+ 
+ #include "base_bundle_installer.h"
++#include "bundle_resource/bundle_resource_rdb.h"  // adapter project
++#include "bundle_resource/resource_info.h"  // adapter project
++#include "installd_client.h"  // adapter project: route entry.hap copy via installd
++#include <sys/stat.h>  // adapter project: chmod for entry.hap copy
++#ifdef OH_ADAPTER_ANDROID
++#include <dlfcn.h>  // adapter project: libapk_installer.so dispatch
++#endif
+ 
+ #include <algorithm>
+ #include <fcntl.h>
+ #include <fstream>
+ #include <set>
++#include <cctype>  // adapter project (#131): std::isalnum in AdapterCheckApkSet
+ #include <sys/stat.h>
+ #include <sys/statfs.h>
+ #include <sstream>
+@@ -94,6 +102,304 @@
+ namespace AppExecFwk {
+ using namespace OHOS::Security;
+ namespace {
++#ifdef OH_ADAPTER_ANDROID
++// adapter project (2026-09-16): announce a package change under the adapter
++// namespace.  BMS's own usual.event.PACKAGE_* go only to system subscribers /
++// LISTEN_BUNDLE_CHANGE holders (PublishCommonEvent below), which an Android
++// app process (normal HAP) is not -- so its package caches
++// (package_cache_invalidator.cpp) could never be invalidated.  libapk_installer,
++// already dlopen'ed into this process, publishes adapter.event.PACKAGE_<action>
++// without that restriction.  Best effort: a miss is logged, never fatal.
++static void AdapterPublishPackageEvent(const char* action, const std::string& bundleName, int32_t userId)
++{
++    using PublishFn = int (*)(const char*, const char*, int);
++    static PublishFn fn = nullptr;
++    if (fn == nullptr) {
++        void* handle = dlopen("libapk_installer.so", RTLD_NOW | RTLD_GLOBAL);
++        fn = handle ? reinterpret_cast<PublishFn>(dlsym(handle, "oh_adapter_publish_package_event")) : nullptr;
++        if (fn == nullptr) {
++            const char* err = dlerror();
++            LOG_W(BMS_TAG_INSTALLER, "oh_adapter_publish_package_event unavailable (%{public}s)",
++                err ? err : "no error");
++            return;
++        }
++    }
++    const int rc = fn(action, bundleName.c_str(), userId);
++    if (rc != 0) {
++        LOG_W(BMS_TAG_INSTALLER, "adapter.event.PACKAGE_%{public}s for %{public}s rc=%{public}d",
++            action, bundleName.c_str(), rc);
++    }
++}
++
++// adapter project (2026-11-05, OH 7.0.0.39): libbms is built without C++
++// exceptions, so nlohmann's value()/get<>() would abort the foundation process
++// on a type mismatch instead of throwing.  The manifest JSON produced by
++// libapk_installer (oh_adapter_install_apk_c_entry.cpp) is therefore checked
++// once, up front, against the exact keys and types the APK install path reads;
++// after this check every later accessor is guaranteed not to hit a type error.
++// A present key with the wrong type rejects the install; an absent key keeps
++// the documented default at the read site.
++enum class AdapterJsonType { STRING, INTEGER, NUMBER, BOOLEAN, ARRAY };
++
++static bool AdapterJsonKeyOk(const nlohmann::json &obj, const char *key, AdapterJsonType type)
++{
++    auto it = obj.find(key);
++    if (it == obj.end()) {
++        return true;
++    }
++    switch (type) {
++        case AdapterJsonType::STRING:  return it->is_string();
++        case AdapterJsonType::INTEGER: return it->is_number_integer();
++        case AdapterJsonType::NUMBER:  return it->is_number();
++        case AdapterJsonType::BOOLEAN: return it->is_boolean();
++        case AdapterJsonType::ARRAY:   return it->is_array();
++    }
++    return false;
++}
++
++static bool AdapterJsonKeysOk(const nlohmann::json &obj,
++    std::initializer_list<std::pair<const char *, AdapterJsonType>> keys, const char *where)
++{
++    if (!obj.is_object()) {
++        LOG_E(BMS_TAG_INSTALLER, "manifest JSON: %{public}s is not an object", where);
++        return false;
++    }
++    for (const auto &k : keys) {
++        if (!AdapterJsonKeyOk(obj, k.first, k.second)) {
++            LOG_E(BMS_TAG_INSTALLER, "manifest JSON: %{public}s.%{public}s has the wrong type", where, k.first);
++            return false;
++        }
++    }
++    return true;
++}
++
++static bool AdapterJsonStringArrayOk(const nlohmann::json &obj, const char *key, const char *where)
++{
++    auto it = obj.find(key);
++    if (it == obj.end()) {
++        return true;
++    }
++    for (const auto &e : *it) {
++        if (!e.is_string()) {
++            LOG_E(BMS_TAG_INSTALLER, "manifest JSON: %{public}s.%{public}s holds a non-string", where, key);
++            return false;
++        }
++    }
++    return true;
++}
++
++using AdapterApkMember = std::pair<std::string, nlohmann::json>;  // staged .apk path, libapk_installer JSON
++
++// #131: the rule AOSP's PackageParser applies to a split name, validateName(name, false, false):
++// letters anywhere; digits and '_' only after the first character of a '.'-separated segment;
++// '.' anywhere (empty segments allowed); nothing else.  Not stricter than AOSP except for the
++// length cap, which stands in for AOSP's file-name validity: split_<name>.apk must stay a valid
++// file name, so CopyFile cannot fail on it after the base has been written.
++static bool AdapterValidSplitName(const std::string &name)
++{
++    constexpr size_t kMaxSplitNameLen = 200;
++    if (name.empty() || name.size() > kMaxSplitNameLen) {
++        return false;
++    }
++    bool front = true;
++    for (char c : name) {
++        const unsigned char u = static_cast<unsigned char>(c);
++        if (std::isalpha(u)) {
++            front = false;
++            continue;
++        }
++        if (!front && (std::isdigit(u) || c == '_')) {
++            continue;
++        }
++        if (c == '.') {
++            front = true;
++            continue;
++        }
++        return false;
++    }
++    return true;
++}
++
++// #131: does this member carry native libraries for abi (libapk_installer's lib/<abi> scan)?
++// An older libapk_installer reports only its own primaryAbi.
++static bool AdapterMemberCarries(const nlohmann::json &j, const std::string &abi)
++{
++    if (abi.empty()) {
++        return false;
++    }
++    auto it = j.find("nativeAbis");
++    if (it == j.end() || !it->is_array()) {
++        return j.value("primaryAbi", std::string()) == abi;
++    }
++    for (const auto &e : *it) {
++        if (e.is_string() && e.get<std::string>() == abi) {
++            return true;
++        }
++    }
++    return false;
++}
++
++// #131: the .apk members of one install (one or several) must form one APK set: exactly one base
++// (no split name) -- a split alone is not a package -- the same package, versionCode and
++// versionCodeMajor on every member, distinct valid split names, and configForSplit naming the
++// base ("") or another member.  A base that declares android:isolatedSplits is refused together
++// with any split: its ClassLoaders and Resources need ApplicationInfo.splitDependencies, which
++// the adapter does not build (LoadedApk would throw at the first resource load).  Runs on the
++// parsed JSON only, so a set that does not qualify is refused before any file is written.
++// It also derives the one native ABI of the package as AOSP's NativeLibraryHelper.findSupportedAbi
++// does over all code paths: the first device ABI (device preference order) that any member
++// carries.  A set with native code but none for a supported ABI is refused
++// (INSTALL_FAILED_NO_MATCHING_ABIS); a set without native code gets an empty ABI.
++// Signatures are not examined here, exactly as for a single APK; this function neither adds nor
++// removes any signature check.
++static bool AdapterCheckApkSet(const std::vector<AdapterApkMember> &members,
++    std::vector<const AdapterApkMember *> &splits, std::string &packageAbi)
++{
++    using T = AdapterJsonType;
++    const nlohmann::json *base = nullptr;
++    std::set<std::string> splitNames;
++    for (const auto &m : members) {
++        const nlohmann::json &j = m.second;
++        if (!AdapterJsonKeysOk(j, {{"bundleName", T::STRING}, {"splitName", T::STRING},
++                {"configForSplit", T::STRING}, {"versionCode", T::INTEGER}, {"versionCodeMajor", T::INTEGER},
++                {"isolatedSplits", T::BOOLEAN}, {"primaryAbi", T::STRING}, {"srcApkPath", T::STRING},
++                {"nativeAbis", T::ARRAY}, {"nativeAbiScan", T::STRING}, {"supportedAbis", T::ARRAY}}, "apk member") ||
++            !AdapterJsonStringArrayOk(j, "nativeAbis", "apk member") ||
++            !AdapterJsonStringArrayOk(j, "supportedAbis", "apk member")) {
++            return false;
++        }
++        const std::string split = j.value("splitName", std::string());
++        if (split.empty()) {
++            if (base != nullptr) {
++                LOG_E(BMS_TAG_INSTALLER, "apk set: more than one base member (%{public}s)", m.first.c_str());
++                return false;
++            }
++            base = &j;
++            continue;
++        }
++        if (!AdapterValidSplitName(split)) {
++            LOG_E(BMS_TAG_INSTALLER, "apk set: split name '%{public}s' is not a valid split name", split.c_str());
++            return false;
++        }
++        if (!splitNames.insert(split).second) {
++            LOG_E(BMS_TAG_INSTALLER, "apk set: duplicate split '%{public}s'", split.c_str());
++            return false;
++        }
++        splits.push_back(&m);
++    }
++    if (base == nullptr) {
++        LOG_E(BMS_TAG_INSTALLER, "apk set: no base member among %{public}zu .apk files", members.size());
++        return false;
++    }
++    const std::string pkg = base->value("bundleName", std::string());
++    if (!splits.empty() && base->value("isolatedSplits", false)) {
++        LOG_E(BMS_TAG_INSTALLER, "apk set: %{public}s declares isolatedSplits; isolated split loading "
++            "(splitDependencies) is not supported, set of base + %{public}zu split(s) refused", pkg.c_str(), splits.size());
++        return false;
++    }
++    const int64_t versionCode = base->value("versionCode", static_cast<int64_t>(0));
++    const int64_t versionCodeMajor = base->value("versionCodeMajor", static_cast<int64_t>(0));
++    for (const auto *s : splits) {
++        const nlohmann::json &j = s->second;
++        if (j.value("bundleName", std::string()) != pkg || j.value("versionCode", static_cast<int64_t>(0)) != versionCode ||
++            j.value("versionCodeMajor", static_cast<int64_t>(0)) != versionCodeMajor) {
++            LOG_E(BMS_TAG_INSTALLER, "apk set: split %{public}s is %{public}s/%{public}lld:%{public}lld, base is "
++                "%{public}s/%{public}lld:%{public}lld", j.value("splitName", std::string()).c_str(),
++                j.value("bundleName", std::string()).c_str(),
++                static_cast<long long>(j.value("versionCodeMajor", static_cast<int64_t>(0))),
++                static_cast<long long>(j.value("versionCode", static_cast<int64_t>(0))), pkg.c_str(),
++                static_cast<long long>(versionCodeMajor), static_cast<long long>(versionCode));
++            return false;
++        }
++        const std::string configFor = j.value("configForSplit", std::string());
++        if (!configFor.empty() && splitNames.count(configFor) == 0) {
++            LOG_E(BMS_TAG_INSTALLER, "apk set: split %{public}s is a config for missing split %{public}s",
++                j.value("splitName", std::string()).c_str(), configFor.c_str());
++            return false;
++        }
++    }
++    std::vector<std::string> supported = base->value("supportedAbis", std::vector<std::string>());
++    std::set<std::string> carried;
++    for (const auto &m : members) {
++        const nlohmann::json &j = m.second;
++        if (j.contains("nativeAbis")) {
++            for (const auto &a : j["nativeAbis"]) {
++                carried.insert(a.get<std::string>());
++            }
++        } else if (!j.value("primaryAbi", std::string()).empty()) {
++            carried.insert(j.value("primaryAbi", std::string()));  // older libapk_installer
++        }
++    }
++    if (supported.empty()) {  // older libapk_installer: primaryAbi is already a supported ABI
++        supported.assign(carried.begin(), carried.end());
++    }
++    packageAbi.clear();
++    for (const auto &abi : supported) {
++        if (carried.count(abi) != 0) {
++            packageAbi = abi;
++            break;
++        }
++    }
++    if (!carried.empty() && packageAbi.empty()) {
++        std::string have, want;
++        for (const auto &a : carried) { have += (have.empty() ? "" : ",") + a; }
++        for (const auto &a : supported) { want += (want.empty() ? "" : ",") + a; }
++        LOG_E(BMS_TAG_INSTALLER, "apk set: INSTALL_FAILED_NO_MATCHING_ABIS: %{public}s has native code for [%{public}s] "
++            "only, device supports [%{public}s]", pkg.c_str(), have.c_str(), want.c_str());
++        return false;
++    }
++    LOG_I(BMS_TAG_INSTALLER, "apk set: %{public}s base + %{public}zu split(s) accepted, package ABI %{public}s", pkg.c_str(),
++        splits.size(), packageAbi.empty() ? "<none>" : packageAbi.c_str());
++    return true;
++}
++
++static bool AdapterValidateManifestJson(const nlohmann::json &j)
++{
++    using T = AdapterJsonType;
++    if (!AdapterJsonKeysOk(j, {
++            {"bundleName", T::STRING}, {"bundleRoot", T::STRING}, {"deployedDir", T::STRING},
++            {"deployedApkPath", T::STRING}, {"entryHapPath", T::STRING}, {"srcApkPath", T::STRING},
++            {"primaryAbi", T::STRING}, {"dexIsa", T::STRING}, {"versionName", T::STRING}, {"appLabel", T::STRING},
++            {"versionCode", T::INTEGER}, {"minSdkVersion", T::INTEGER}, {"targetSdkVersion", T::INTEGER},
++            {"uid", T::INTEGER}, {"debuggable", T::BOOLEAN},
++            {"ohPermissions", T::ARRAY}, {"abilities", T::ARRAY}}, "manifest")) {
++        return false;
++    }
++    if (j.contains("ohPermissions")) {
++        for (const auto &p : j.at("ohPermissions")) {
++            if (!AdapterJsonKeysOk(p, {{"name", T::STRING}, {"systemGrant", T::BOOLEAN}, {"acl", T::BOOLEAN}},
++                "ohPermissions[]")) {
++                return false;
++            }
++        }
++    }
++    if (j.contains("abilities")) {
++        for (const auto &ab : j.at("abilities")) {
++            if (!AdapterJsonKeysOk(ab, {
++                    {"name", T::STRING}, {"label", T::STRING}, {"launchMode", T::INTEGER},
++                    {"orientation", T::INTEGER}, {"splashBgColorId", T::NUMBER}, {"splashIconId", T::NUMBER},
++                    {"splashShow", T::BOOLEAN}, {"splashIconPreferred", T::BOOLEAN},
++                    {"isMainAbility", T::BOOLEAN}, {"actions", T::ARRAY}, {"categories", T::ARRAY},
++                    {"metadata", T::ARRAY}},
++                "abilities[]") ||
++                !AdapterJsonStringArrayOk(ab, "actions", "abilities[]") ||
++                !AdapterJsonStringArrayOk(ab, "categories", "abilities[]")) {
++                return false;
++            }
++            if (ab.contains("metadata")) {
++                for (const auto &m : ab.at("metadata")) {
++                    if (!AdapterJsonKeysOk(m, {{"name", T::STRING}, {"value", T::STRING}},
++                        "abilities[].metadata[]")) {
++                        return false;
++                    }
++                }
++            }
++        }
++    }
++    return true;
++}
++#endif
++
+ constexpr const char* DATA_PRELOAD_APP = "/data/preload/app/";
+ constexpr const char* COMPILE_SDK_TYPE_OPEN_HARMONY = "OpenHarmony";
+ constexpr const char* LOG = "log";
+@@ -547,6 +853,36 @@
+         }
+     }
+     NotifyBundleCallback(NotifyType::UNINSTALL_BUNDLE, uid);
++#ifdef OH_ADAPTER_ANDROID
++    // adapter project: see AdapterPublishPackageEvent.  Any bundle type -- an
++    // Android app may hold cached answers about an OH bundle just the same.
++    if (result == ERR_OK) {
++        AdapterPublishPackageEvent("REMOVED", bundleName,
++            installParam.userId == Constants::UNSPECIFIED_USERID ? userId_ : installParam.userId);
++        // adapter (dexopt P1): ART profiles live outside the bundle tree
++        // (/data/misc/profiles, dexopt design 6.3.1) and go with the bundle, as
++        // AOSP's destroyAppProfiles does.  RemoveDir on a missing path is a
++        // no-op, so this is safe for OH bundles too.  Best effort.
++        if (uid != Constants::INVALID_UID) {
++            auto adapterInstalld = InstalldClient::GetInstance();
++            const std::string profileDirs[] = {
++                std::string("/data/misc/profiles/cur/0/") + bundleName,
++                std::string("/data/misc/profiles/cur/") + std::to_string(uid / 100000) + "/" + bundleName,
++                std::string("/data/misc/profiles/ref/") + bundleName,
++            };
++            for (const auto &dir : profileDirs) {
++                // OH 7.0.0.39 installd checks every RemoveDir against a per-scene path
++                // allow-list; ADAPTER_REMOVE_ART_PROFILE_DIR admits exactly
++                // /data/misc/profiles/... paths containing this bundle name
++                // (installd_operator.cpp patch).
++                if (adapterInstalld != nullptr && adapterInstalld->RemoveDir(dir,
++                    BundleDirScene::ADAPTER_REMOVE_ART_PROFILE_DIR, bundleName) != ERR_OK) {
++                    LOG_W(BMS_TAG_INSTALLER, "adapter profile dir %{public}s not removed", dir.c_str());
++                }
++            }
++        }
++    }
++#endif
+     SendBundleSystemEvent(bundleName, BundleEventType::UNINSTALL, installParam, sysEventInfo_.preBundleScene, result);
+     PerfProfile::GetInstance().SetBundleUninstallEndTime(GetTickCount());
+     LOG_D(BMS_TAG_INSTALLER, "finish to process %{public}s bundle uninstall", bundleName.c_str());
+@@ -1611,6 +1947,803 @@
+         CHECK_RESULT(result, "hap file check failed %{public}d");
+         UpdateInstallerState(InstallerState::INSTALL_BUNDLE_CHECKED);                  // ---- 5%
+     }
++#ifdef OH_ADAPTER_ANDROID
++    // adapter project: .apk register with manifest v3
++    // 1. dispatch to libapk_installer.so — manifest parse only (no fs writes)
++    // 2. parse returned JSON manifest data
++    // 3. route file deployment via InstalldClient IPC (installs domain)
++    // 4. construct minimum-viable InnerBundleInfo
++    // 5. allocate real HAP AccessTokenID via AccessTokenKit::AllocHapToken
++    // 6. dataMgr->AddInnerBundleInfo + SaveInnerBundleInfo (reboot-safe)
++    {
++        bool anyApk = false;
++        for (const auto &p : bundlePaths) {
++            if (p.size() > 4 && p.compare(p.size() - 4, 4, ".apk") == 0) {
++                anyApk = true;
++                break;
++            }
++        }
++        if (anyApk) {
++            LOG_I(BMS_TAG_INSTALLER, "adapter .apk path detected, dispatching+register v2");
++            void* handle = dlopen("libapk_installer.so", RTLD_NOW | RTLD_GLOBAL);
++            using ApkFn2 = int (*)(const char*, int, char*, int);
++            ApkFn2 fn = handle ? reinterpret_cast<ApkFn2>(
++                dlsym(handle, "oh_adapter_install_apk_with_manifest")) : nullptr;
++            if (fn == nullptr) {
++                LOG_E(BMS_TAG_INSTALLER, "oh_adapter_install_apk_with_manifest unavailable");
++                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++            }
++            // Initial buffer. The adapter returns the required byte count
++            // (positive) when this is too small; resize and retry once.
++            // No fixed cap; mirrors OH dynamic ToString/ashmem sizing.
++            std::vector<char> jsonBuf(65536, 0);
++            // #131: parse every .apk member before anything is written (libapk_installer only
++            // reads here), so a base + split set is checked as a whole first.
++            std::vector<AdapterApkMember> adapterMembers;
++            for (const auto &p : bundlePaths) {
++                if (!(p.size() > 4 && p.compare(p.size() - 4, 4, ".apk") == 0)) continue;
++                int r = fn(p.c_str(), installParam.userId, jsonBuf.data(),
++                           static_cast<int>(jsonBuf.size()));
++                if (r > 0) {  // buffer too small: r = required size in bytes
++                    jsonBuf.assign(static_cast<size_t>(r), 0);
++                    r = fn(p.c_str(), installParam.userId, jsonBuf.data(),
++                               static_cast<int>(jsonBuf.size()));
++                }
++                if (r != 0) {
++                    LOG_E(BMS_TAG_INSTALLER, "oh_adapter_install_apk_with_manifest failed: %{public}d", r);
++                    return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                }
++                auto pj = nlohmann::json::parse(std::string(jsonBuf.data()), nullptr, false);
++                if (pj.is_discarded() || !pj.is_object()) {
++                    LOG_E(BMS_TAG_INSTALLER, "manifest JSON parse failed for %{public}s", p.c_str());
++                    return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                }
++                adapterMembers.emplace_back(p, std::move(pj));
++            }
++            std::vector<const AdapterApkMember *> adapterSplits;
++            std::string adapterPackageAbi;
++            if (!AdapterCheckApkSet(adapterMembers, adapterSplits, adapterPackageAbi)) {
++                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++            }
++            bool adapterBaseInstalled = false;
++            for (const auto &adapterMember : adapterMembers) {
++                const std::string &p = adapterMember.first;
++                if (!adapterMember.second.value("splitName", std::string()).empty()) {
++                    continue;  // placed next to its base below
++                }
++                adapterBaseInstalled = true;  // every failure below returns, so reaching the end means done
++                // Parse manifest JSON and register bundle.  libbms has no C++
++                // exceptions (OH 7.0.0.39): parse without throwing, then validate
++                // the structure once (AdapterValidateManifestJson) so that the
++                // value()/get<>() reads below cannot meet a type mismatch.
++                {
++                    const nlohmann::json &j = adapterMember.second;
++                    if (!AdapterValidateManifestJson(j)) {
++                        LOG_E(BMS_TAG_INSTALLER, "manifest JSON parse/validate failed for %{public}s", p.c_str());
++                        return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                    }
++                    std::string pkg = j.value("bundleName", std::string());
++                    if (pkg.empty()) {
++                        LOG_E(BMS_TAG_INSTALLER, "manifest JSON missing bundleName");
++                        return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                    }
++                    // dexIsa is mandatory: without it there is no correct dexopt target.
++                    if (j.value("dexIsa", std::string()).empty()) {
++                        LOG_E(BMS_TAG_INSTALLER, "manifest JSON missing dexIsa (stale libapk_installer?)");
++                        return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                    }
++                    // adapter v2: route all fs writes via InstalldClient IPC (installs
++                    // domain has write perms on data_app_el*_file; foundation does not).
++                    // Previous design leaked direct fs writes from foundation and
++                    // required setenforce 0 to actually work.
++                    std::string bundleRoot   = j.value("bundleRoot", std::string("/data/app/el1/bundle/public/") + pkg);
++                    std::string deployedDir  = j.value("deployedDir", bundleRoot + "/android");
++                    std::string deployedApk  = j.value("deployedApkPath", deployedDir + "/base.apk");
++                    std::string entryHapPath = j.value("entryHapPath", bundleRoot + "/entry.hap");
++                    std::string srcApkPath   = j.value("srcApkPath", p);
++                    auto installd = InstalldClient::GetInstance();
++                    if (installd == nullptr) {
++                        LOG_E(BMS_TAG_INSTALLER, "InstalldClient unavailable — cannot deploy APK");
++                        return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                    }
++                    // OH 7.0.0.39 installd validates every call against a per-scene
++                    // path allow-list (InstalldOperator::IsValidPathBy*Scene).
++                    // 1. Bundle root dir (data_app_el1_file label — CreateBundleDir
++                    //    removes if exists, creates fresh. foundation-readable.)
++                    //    Scene BUNDLE_CODE_DIR: under BUNDLE_CODE_DIR and contains pkg.
++                    ErrCode ec = installd->CreateBundleDir(pkg, BundleDirScene::BUNDLE_CODE_DIR, bundleRoot);
++                    if (ec != ERR_OK) {
++                        LOG_E(BMS_TAG_INSTALLER, "CreateBundleDir(%{public}s) failed: %{public}d", bundleRoot.c_str(), ec);
++                        return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                    }
++                    // 2. 'android/' subdir — holds adapter-specific files (base.apk, lib/, oat/).
++                    //    Created the way OH creates its own module dirs (CreateBundleDir,
++                    //    scene MODULE_DIR): mode 0755, owner installs:installs.  The app
++                    //    process (its own uid) can read but not modify it.
++                    ec = installd->CreateBundleDir(pkg, BundleDirScene::MODULE_DIR, deployedDir);
++                    if (ec != ERR_OK) {
++                        LOG_E(BMS_TAG_INSTALLER, "CreateBundleDir(%{public}s, MODULE_DIR) failed: %{public}d",
++                            deployedDir.c_str(), ec);
++                        return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                    }
++                    // 3. base.apk — copy from stream_install staging to persistent
++                    //    location via installs-domain CopyFile.  No OH scene admits a
++                    //    .apk (COPY_HAP_TO_INSTALL_PATH wants .hap/.hsp); the adapter
++                    //    scene ADAPTER_COPY_APK_TO_INSTALL_PATH admits only
++                    //    HAP_COPY_PATH/stream_install/...apk -> BUNDLE_CODE_DIR/.../android/...apk.
++                    ec = installd->CopyFile(srcApkPath, deployedApk, BundleDirScene::ADAPTER_COPY_APK_TO_INSTALL_PATH);
++                    if (ec != ERR_OK) {
++                        LOG_E(BMS_TAG_INSTALLER, "CopyFile(%{public}s -> %{public}s) failed: %{public}d",
++                            srcApkPath.c_str(), deployedApk.c_str(), ec);
++                        return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                    }
++                    // 4. Synthesize OH resources HAP directly at entry.hap location —
++                    //    installd loads libapk_installer.so (installs domain) and calls
++                    //    oh_adapter_build_resources_hap(apk, outPath). No fs work in BMS.
++                    ExtractParam ep;
++                    ep.bundleName = pkg;  // OH 7.0.0.39 installd rejects ExtractFiles without a valid bundleName
++                    ep.srcPath = srcApkPath;
++                    ep.targetPath = entryHapPath;
++                    ep.extractFileType = ExtractFileType::APK_RESOURCES_HAP;
++                    ec = installd->ExtractFiles(ep);
++                    if (ec != ERR_OK) {
++                        LOG_W(BMS_TAG_INSTALLER, "ExtractFiles(APK_RESOURCES_HAP) %{public}s -> %{public}s failed: %{public}d — launcher icon will fall back",
++                            srcApkPath.c_str(), entryHapPath.c_str(), ec);
++                    } else {
++                        LOG_I(BMS_TAG_INSTALLER, "ExtractFiles(APK_RESOURCES_HAP) OK %{public}s", entryHapPath.c_str());
++                    }
++
++                    // adapter: extract + DT_NEEDED-rewrite APK native .so into
++                    // deployedDir/lib/<abi> via installd (installs domain, write perm).
++                    // #131: the package ABI of the whole set (AdapterCheckApkSet); the base extracts
++                    // its libraries for it only when it carries any for that ABI.
++                    const std::string primaryAbi = adapterPackageAbi;
++                    if (AdapterMemberCarries(j, primaryAbi)) {
++                        ExtractParam epLibs;
++                        epLibs.bundleName = pkg;  // required by OH 7.0.0.39 installd
++                        epLibs.srcPath = srcApkPath;
++                        epLibs.targetPath = deployedDir + "/lib/" + primaryAbi;
++                        epLibs.cpuAbi = primaryAbi;
++                        epLibs.extractFileType = ExtractFileType::APK_NATIVE_LIBS;
++                        ec = installd->ExtractFiles(epLibs);
++                        if (ec != ERR_OK) {
++                            LOG_W(BMS_TAG_INSTALLER, "ExtractFiles(APK_NATIVE_LIBS) -> %{public}s failed: %{public}d", epLibs.targetPath.c_str(), ec);
++                        } else {
++                            LOG_I(BMS_TAG_INSTALLER, "ExtractFiles(APK_NATIVE_LIBS) OK -> %{public}s", epLibs.targetPath.c_str());
++                        }
++
++                    }
++
++                    // #131: place each split member of this base next to it as
++                    // android/split_<splitName>.apk (AOSP naming; the adapter copy scene admits any
++                    // <code dir>/.../android/*.apk target) and extract its native libraries, when it
++                    // carries any, into the same lib/<abi> dir.  The bundle is registered below from
++                    // the base alone; the runtime finds the splits by their file names.
++                    // Every member extracts its libraries for the one package ABI (AdapterCheckApkSet)
++                    // when it carries any for it; a split with libraries only for other ABIs
++                    // contributes none, as on AOSP.
++                    for (const auto *sp : adapterSplits) {
++                        const nlohmann::json &sj = sp->second;
++                        const std::string splitName = sj.value("splitName", std::string());
++                        const std::string splitSrc = sj.value("srcApkPath", sp->first);
++                        const std::string splitDst = deployedDir + "/split_" + splitName + ".apk";
++                        ec = installd->CopyFile(splitSrc, splitDst, BundleDirScene::ADAPTER_COPY_APK_TO_INSTALL_PATH);
++                        if (ec != ERR_OK) {
++                            LOG_E(BMS_TAG_INSTALLER, "CopyFile(split %{public}s -> %{public}s) failed: %{public}d",
++                                splitSrc.c_str(), splitDst.c_str(), ec);
++                            return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                        }
++                        LOG_I(BMS_TAG_INSTALLER, "split %{public}s placed at %{public}s", splitName.c_str(), splitDst.c_str());
++                        const std::string &splitAbi = primaryAbi;
++                        if (!AdapterMemberCarries(sj, splitAbi)) {
++                            LOG_I(BMS_TAG_INSTALLER, "split %{public}s carries no libraries for the package ABI %{public}s",
++                                splitName.c_str(), splitAbi.empty() ? "<none>" : splitAbi.c_str());
++                        } else {
++                            ExtractParam epSplitLibs;
++                            epSplitLibs.bundleName = pkg;
++                            epSplitLibs.srcPath = splitSrc;
++                            epSplitLibs.targetPath = deployedDir + "/lib/" + splitAbi;
++                            epSplitLibs.cpuAbi = splitAbi;
++                            epSplitLibs.extractFileType = ExtractFileType::APK_NATIVE_LIBS;
++                            ec = installd->ExtractFiles(epSplitLibs);
++                            if (ec != ERR_OK) {
++                                // A split whose job is native code is useless without it; failing
++                                // here beats a later UnsatisfiedLinkError in the app process.
++                                LOG_E(BMS_TAG_INSTALLER, "ExtractFiles(APK_NATIVE_LIBS, split %{public}s) -> %{public}s failed: %{public}d",
++                                    splitName.c_str(), epSplitLibs.targetPath.c_str(), ec);
++                                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                            }
++                            LOG_I(BMS_TAG_INSTALLER, "ExtractFiles(APK_NATIVE_LIBS) OK split %{public}s -> %{public}s",
++                                splitName.c_str(), epSplitLibs.targetPath.c_str());
++                        }
++                    }
++
++                    InnerBundleInfo innerBundleInfo;
++                    BundleInfo bundleInfo;
++                    bundleInfo.name = pkg;
++                    bundleInfo.vendor = "android";
++                    bundleInfo.versionCode = j.value("versionCode", 0);
++                    bundleInfo.versionName = j.value("versionName", std::string());
++                    bundleInfo.minSdkVersion = j.value("minSdkVersion", 0);
++                    bundleInfo.targetVersion = j.value("targetSdkVersion", 0);
++                    innerBundleInfo.SetBaseBundleInfo(bundleInfo);
++
++                    int32_t adapterUserId = AccountHelper::GetCurrentActiveUserId();
++                    auto dataMgr = DelayedSingleton<BundleMgrService>::GetInstance()->GetDataMgr();
++                    if (dataMgr == nullptr) {
++                        LOG_E(BMS_TAG_INSTALLER, "BundleDataMgr unavailable for register");
++                        return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                    }
++                    // adapter project (2026-09-16): updating an installed bundle follows
++                    // the native update path in two respects that this branch used to
++                    // skip (measured 2026-09-16: a running app updated underneath kept
++                    // its old token, and every later AttachAbilityThread was refused
++                    // "not self" -> LIFECYCLE_TIMEOUT):
++                    //   (a) ProcessModuleUpdate -> UpdateKillApplicationProcess: the
++                    //       bundle's running processes are killed when the caller asked
++                    //       for it (InstallParam.killProcess, bm's default);
++                    //   (b) InnerProcessUpdateHapToken: the existing AccessTokenIDEx is
++                    //       UPDATED, not re-allocated, so the token id (and the user's
++                    //       granted permission state) survive the update.
++                    InnerBundleInfo adapterOldInfo;
++                    const bool adapterHasOld = dataMgr->FetchInnerBundleInfo(pkg, adapterOldInfo);
++                    const uint64_t adapterOldTokenIdEx =
++                        adapterHasOld ? adapterOldInfo.GetAccessTokenIdEx(adapterUserId) : 0;
++                    if (adapterHasOld && installParam.GetKillProcess()) {
++                        const int32_t adapterOldUid = adapterOldInfo.GetUid(adapterUserId);
++                        if (!AbilityManagerHelper::UninstallApplicationProcesses(pkg, adapterOldUid, true)) {
++                            LOG_W(BMS_TAG_INSTALLER, "update: fail to kill running application %{public}s", pkg.c_str());
++                        } else {
++                            LOG_I(BMS_TAG_INSTALLER, "update: killed running processes of %{public}s (uid %{public}d)",
++                                pkg.c_str(), adapterOldUid);
++                        }
++                    }
++                    ApplicationInfo appInfo;
++                    appInfo.name = pkg;
++                    appInfo.bundleName = pkg;
++                    appInfo.label = j.value("appLabel", pkg);
++                    appInfo.codePath = j.value("deployedDir", std::string());
++                    appInfo.dataDir = std::string("/data/app/el2/") + std::to_string(adapterUserId) + "/base/" + pkg;
++                    appInfo.uid = j.value("uid", 10000);
++                    appInfo.debug = j.value("debuggable", false);
++                    appInfo.deviceId = "PHONE-001";
++                    // Icon path: launcher requires applicationInfo.iconPath OR
++                    // applicationInfo.iconResource non-empty to render the icon.
++                    // ApkInstaller writes a fallback icon.png to deployedDir at
++                    // install time (extracts from APK or uses generic placeholder).
++                    appInfo.iconPath = j.value("deployedDir", std::string()) + "/icon.png";
++                    appInfo.icon = appInfo.iconPath;
++                    // adapter project: app-level iconId/labelId from synthesized
++                    // resources.index (restool-generated AppScope-level entries):
++                    //   media:app_icon  -> 0x01000001
++                    //   string:app_name -> 0x01000000
++                    appInfo.iconId  = 0x01000001;
++                    appInfo.labelId = 0x01000000;
++                    // Mark as Android app so AMS routes spawn requests through
++                    // the AndroidSpawnClient branch (-> appspawn-x) instead of
++                    // standard OH appspawn (which expects HAP + ArkTS runtime).
++                    appInfo.bundleType = BundleType::APP_ANDROID;
++                    // adapter (2026-09-16): declare the OH API level the record is
++                    // compatible with.  Left at 0, WMS treats the app as pre-API-10
++                    // and lays the starting window out inside the safe area
++                    // (StartingWindow::ChangePropertyByApiVersion), which no longer
++                    // matches the fullscreen window the adapter creates.  Android
++                    // apps follow the fullscreen + insets model, i.e. API >= 10.
++                    appInfo.apiCompatibleVersion = 20;
++                    // adapter v3 (2026-05-01): allocate real HAP AccessTokenID at install
++                    // time. Without this, BMS stored accessTokenId=0 -> AMS retrieved 0 ->
++                    // appspawn-x's SetSelfTokenID(0) was rejected by kernel -> child kept
++                    // parent's inherited tokenID -> JudgeSelfCalled mismatch -> AMS
++                    // CHECK_PERMISSION_FAILED (2097177) on AbilityTransitionDone.
++                    // We allocate a fresh APL_NORMAL token; permList/permStateList stay
++                    // empty (Android permissions are mapped at runtime via
++                    // PermissionMapper, not at install time).
++                    Security::AccessToken::HapInfoParams hapInfo;
++                    hapInfo.userID = 100;
++                    hapInfo.bundleName = pkg;
++                    hapInfo.instIndex = 0;
++                    hapInfo.dlpType = 0;
++                    hapInfo.appIDDesc = pkg + "_apk_adapter";
++                    hapInfo.apiVersion = 14;
++                    hapInfo.isSystemApp = false;
++                    hapInfo.appDistributionType = "none";
++                    Security::AccessToken::HapPolicyParams hapPolicy;
++                    hapPolicy.apl = Security::AccessToken::APL_NORMAL;
++                    hapPolicy.domain = "android.adapter.domain";
++                    // Android <uses-permission> -> OH permissions, already mapped and
++                    // filtered to availableLevel "normal" by libapk_installer
++                    // (j["ohPermissions"], see oh_adapter_install_apk_c_entry.cpp).
++                    // This list is what AMS later reads: app_mgr_service_inner.cpp
++                    // calls VerifyAccessToken(token, ohos.permission.INTERNET) and
++                    // only then pushes supplementary GID 1097 (NETSYS_SOCKET_GROUPID)
++                    // into the spawn message. An empty permStateList therefore means
++                    // the App can never open a socket, whatever module.json declares
++                    // — observed as musl "create socket failed for family: 2, errno: 1".
++                    // system_grant permissions are granted here; user_grant ones are
++                    // declared but start denied, awaiting a runtime grant.
++                    if (j.contains("ohPermissions") && j["ohPermissions"].is_array()) {
++                        for (const auto &p : j["ohPermissions"]) {
++                            std::string permName = p.value("name", std::string());
++                            if (permName.empty()) {
++                                continue;
++                            }
++                            bool systemGrant = p.value("systemGrant", false);
++                            Security::AccessToken::PermissionStateFull permState;
++                            permState.permissionName = permName;
++                            permState.isGeneral = true;
++                            permState.resDeviceID = { "local" };
++                            permState.grantStatus = { systemGrant
++                                ? Security::AccessToken::PERMISSION_GRANTED
++                                : Security::AccessToken::PERMISSION_DENIED };
++                            permState.grantFlags = { systemGrant
++                                ? static_cast<int>(Security::AccessToken::PERMISSION_SYSTEM_FIXED)
++                                : static_cast<int>(Security::AccessToken::PERMISSION_DEFAULT_FLAG) };
++                            hapPolicy.permStateList.emplace_back(permState);
++                            // Above-normal user_grant permission from the adapter ACL
++                            // allow-list (e.g. READ_IMAGEVIDEO): the ACL only makes it
++                            // declarable; it stays DENIED until the app requests it and
++                            // the user allows.  Both AllocHapToken and UpdateHapToken
++                            // below take this same hapPolicy.
++                            if (p.value("acl", false)) {
++                                hapPolicy.aclRequestedList.emplace_back(permName);
++                            }
++                        }
++                        LOG_I(BMS_TAG_INSTALLER,
++                            "APK permissions -> token: %{public}zu state(s), %{public}zu acl",
++                            hapPolicy.permStateList.size(), hapPolicy.aclRequestedList.size());
++                    }
++                    Security::AccessToken::AccessTokenIDEx allocTokenIdEx;
++                    allocTokenIdEx.tokenIDEx = 0;
++                    if (adapterOldTokenIdEx != 0) {
++                        // Update (see above): same token id, new policy -- what
++                        // BundlePermissionMgr::UpdateHapToken does for a hap.  A
++                        // failure fails the install, as it does natively.
++                        allocTokenIdEx.tokenIDEx = adapterOldTokenIdEx;
++                        Security::AccessToken::UpdateHapInfoParams updateInfo;
++                        updateInfo.appIDDesc = hapInfo.appIDDesc;
++                        updateInfo.apiVersion = hapInfo.apiVersion;
++                        updateInfo.isSystemApp = hapInfo.isSystemApp;
++                        updateInfo.appDistributionType = hapInfo.appDistributionType;
++                        updateInfo.isAtomicService = false;
++                        updateInfo.dataRefresh = false;
++                        updateInfo.appProvisionType = "release";
++                        Security::AccessToken::HapInfoCheckResult updateCheck;
++                        const int32_t updateRc = Security::AccessToken::AccessTokenKit::UpdateHapToken(
++                            allocTokenIdEx, updateInfo, hapPolicy, updateCheck);
++                        if (updateRc != 0 || allocTokenIdEx.tokenIdExStruct.tokenID == 0) {
++                            LOG_E(BMS_TAG_INSTALLER,
++                                "UpdateHapToken failed for %{public}s rc=%{public}d (tokenID=0x%{public}x)",
++                                pkg.c_str(), updateRc,
++                                static_cast<uint32_t>(allocTokenIdEx.tokenIdExStruct.tokenID));
++                            return ERR_APPEXECFWK_INSTALL_GRANT_REQUEST_PERMISSIONS_FAILED;
++                        }
++                        LOG_I(BMS_TAG_INSTALLER,
++                            "UpdateHapToken OK %{public}s tokenID=0x%{public}x (kept)",
++                            pkg.c_str(),
++                            static_cast<uint32_t>(allocTokenIdEx.tokenIdExStruct.tokenID));
++                    } else {
++                        allocTokenIdEx = Security::AccessToken::AccessTokenKit::AllocHapToken(hapInfo, hapPolicy);
++                        if (allocTokenIdEx.tokenIdExStruct.tokenID == 0) {
++                            LOG_E(BMS_TAG_INSTALLER,
++                                "AllocHapToken returned 0 for %{public}s — token allocation failed",
++                                pkg.c_str());
++                            return ERR_APPEXECFWK_INSTALL_GRANT_REQUEST_PERMISSIONS_FAILED;
++                        }
++                        LOG_I(BMS_TAG_INSTALLER,
++                            "AllocHapToken OK %{public}s tokenID=0x%{public}x",
++                            pkg.c_str(),
++                            static_cast<uint32_t>(allocTokenIdEx.tokenIdExStruct.tokenID));
++                    }
++                    appInfo.accessTokenId   = allocTokenIdEx.tokenIdExStruct.tokenID;
++                    appInfo.accessTokenIdEx = allocTokenIdEx.tokenIDEx;
++                    innerBundleInfo.SetBaseApplicationInfo(appInfo);
++                    // Override the bundleType field on InnerBundleInfo itself
++                    // (used by GetApplicationBundleType() which AMS reads to dispatch).
++                    innerBundleInfo.SetApplicationBundleType(BundleType::APP_ANDROID);
++
++                    InnerModuleInfo moduleInfo;
++                    moduleInfo.name = "entry";
++                    moduleInfo.modulePackage = "entry";
++                    moduleInfo.moduleName = "entry";
++                    moduleInfo.modulePath = j.value("deployedDir", std::string());
++                    moduleInfo.isEntry = true;
++                    moduleInfo.installationFree = false;
++                    moduleInfo.distro.moduleType = "entry";
++                    moduleInfo.distro.installationFree = false;
++                    moduleInfo.distro.deliveryWithInstall = true;
++                    moduleInfo.distro.moduleName = "entry";
++                    // v2: entry.hap already synthesized by installd above via
++                    //     ExtractFiles(APK_RESOURCES_HAP). No BMS-side staging.
++                    moduleInfo.hapPath = entryHapPath;
++                    moduleInfo.moduleResPath = moduleInfo.hapPath;
++
++                    if (j.contains("abilities") && j["abilities"].is_array()) {
++                        for (const auto &ab : j["abilities"]) {
++                            std::string abilityName = ab.value("name", std::string());
++                            if (abilityName.empty()) continue;
++                            InnerAbilityInfo innerAbility;
++                            innerAbility.name = abilityName;
++                            innerAbility.bundleName = pkg;
++                            innerAbility.moduleName = "entry";
++                            innerAbility.package = "entry";
++                            innerAbility.applicationName = pkg;
++                            innerAbility.label = ab.value("label", abilityName);
++                            innerAbility.launchMode = static_cast<LaunchMode>(
++                                ab.value("launchMode", 0));
++                            // 2026-07-01: orientation pre-mapped to OH DisplayOrientation by
++                            // installAPK (oh_adapter_install_apk_c_entry.cpp). Plain read, no
++                            // mapping logic. See apk_installation_design.html 4.16.
++                            innerAbility.orientation = static_cast<DisplayOrientation>(
++                                ab.value("orientation", 0));
++                            // OH InnerAbilityInfo defaults: visible=false, enabled=false,
++                            // isLauncherAbility=false. All three need to be true for
++                            // launcher's QueryLauncherAbilityInfos to surface this ability.
++                            innerAbility.visible = true;
++                            innerAbility.enabled = true;
++                            innerAbility.isLauncherAbility = ab.value("isMainAbility", false);
++                            innerAbility.kind = "page";
++                            innerAbility.type = AbilityType::PAGE;
++                            innerAbility.codePath = j.value("deployedDir", std::string());
++                            innerAbility.deviceId = "PHONE-001";
++                            innerAbility.iconPath = j.value("deployedDir", std::string()) + "/icon.png";
++                            // adapter project: iconId / labelId match the synthesized
++                            // resources.index inside entry.hap (restool-generated):
++                            //   media:icon  -> 0x01000005
++                            //   string:EntryAbility_label -> 0x01000003
++                            // OH launcher's getAppIconWithCache requires iconId > 0
++                            // and ResourceManager.getMediaBase64(iconId) succeeds.
++                            innerAbility.iconId  = 0x01000005;
++                            innerAbility.labelId = 0x01000003;
++                            // adapter project (starting_window_adapter_design 5.2): the
++                            // installer resolved this Activity's Android theme into the
++                            // starting-window rules and appended one colour record per
++                            // Activity (plus custom raster splash icons) to the same
++                            // resources.index; the ids are a pure function of the APK so
++                            // both sides agree.  Missing keys (older installer) -> 0 ->
++                            // OH keeps its own fallback.  AMS reads the two metadata
++                            // items to decide "no starting window" (translucent /
++                            // floating / disablePreview themes) and icon preference.
++                            innerAbility.startWindowBackgroundId = ab.value("splashBgColorId", 0u);
++                            innerAbility.startWindowIconId = ab.value("splashIconId", 0u);
++                            // adapter project (2026-11-11 split): the installer decides the
++                            // ability metadata (ohAdapter.startingWindow, ohAdapter.splashIcon-
++                            // Preferred, enable.remove.starting.window -- see
++                            // oh_adapter_install_apk_c_entry.cpp); this patch names none of them
++                            // and copies the array verbatim (shape checked above).
++                            if (ab.contains("metadata") && ab["metadata"].is_array()) {
++                                for (const auto &m : ab["metadata"]) {
++                                    Metadata meta;
++                                    meta.name = m.value("name", std::string());
++                                    meta.value = m.value("value", std::string());
++                                    if (!meta.name.empty()) {
++                                        innerAbility.metadata.push_back(meta);
++                                    }
++                                }
++                            }
++                            innerAbility.hapPath = entryHapPath;
++                            innerAbility.resourcePath = innerAbility.hapPath;
++                            // Translate Android intent-filter to OH skills.
++                            // Crucially: when Android MAIN+LAUNCHER are present (isMainAbility=true)
++                            // we also add ohos.want.action.home so OH launcher's QueryLauncherAbilityInfos
++                            // (which filters by Want::ACTION_HOME = "ohos.want.action.home") finds this ability.
++                            Skill skill;
++                            if (ab.contains("actions") && ab["actions"].is_array()) {
++                                for (const auto &act : ab["actions"]) {
++                                    skill.actions.push_back(act.get<std::string>());
++                                }
++                            }
++                            if (ab.contains("categories") && ab["categories"].is_array()) {
++                                for (const auto &cat : ab["categories"]) {
++                                    skill.entities.push_back(cat.get<std::string>());
++                                }
++                            }
++                            if (ab.value("isMainAbility", false)) {
++                                skill.actions.push_back("ohos.want.action.home");
++                                skill.entities.push_back("entity.system.home");
++                            }
++                            innerAbility.skills.push_back(skill);
++                            std::string key = pkg + ".entry." + abilityName;
++                            innerBundleInfo.InsertAbilitiesInfo(key, innerAbility);
++                            // First launcher entry wins.  An unconditional assign
++                            // would silently let the LAST MAIN+LAUNCHER ability in
++                            // manifest order become mainAbility, which is arbitrary
++                            // for APKs that legitimately declare several entries.
++                            if (ab.value("isMainAbility", false) && moduleInfo.mainAbility.empty()) {
++                                moduleInfo.mainAbility = abilityName;
++                                moduleInfo.entryAbilityKey = key;
++                            }
++                        }
++                    }
++                    // Mirror the same list into InnerModuleInfo so it is visible to
++                    // `bm dump -n <bundle>` and to anything reading BundleInfo. The
++                    // token above is what is ENFORCED; this is what is REPORTED.
++                    // OH 7.0.0.39 stores a module's requested permissions as
++                    // BundlePermissions (bundle_permissions.h); InnerModuleInfo has no
++                    // requestPermissions member any more.
++                    if (j.contains("ohPermissions") && j["ohPermissions"].is_array()) {
++                        std::vector<RequestPermission> adapterReqPerms;
++                        for (const auto &p : j["ohPermissions"]) {
++                            std::string permName = p.value("name", std::string());
++                            if (permName.empty()) {
++                                continue;
++                            }
++                            RequestPermission reqPerm;
++                            reqPerm.name = permName;
++                            reqPerm.moduleName = "entry";
++                            adapterReqPerms.emplace_back(reqPerm);
++                        }
++                        moduleInfo.bundlePermissions = ToBundlePermissions(adapterReqPerms);
++                    }
++                    innerBundleInfo.InsertInnerModuleInfo("entry", moduleInfo);
++
++                    // dataMgr acquired above (update handling needs it before the token step).
++                    // adapter project: support reinstall/update. OH BMS state machine
++                    // (transferStates_) forbids INSTALL_SUCCESS -> INSTALL_START, so an
++                    // already-registered bundle must take the UPDATING path
++                    // (INSTALL_SUCCESS -> UPDATING_START -> UPDATING_SUCCESS). Detect
++                    // existence and pick the state; fresh install keeps INSTALL_START.
++                    bool adapterIsUpdate = dataMgr->IsBundleExist(pkg);
++                    InstallState adapterStartState = adapterIsUpdate
++                        ? InstallState::UPDATING_START : InstallState::INSTALL_START;
++                    if (!dataMgr->UpdateBundleInstallState(pkg, adapterStartState)) {
++                        LOG_E(BMS_TAG_INSTALLER, "UpdateBundleInstallState %{public}s failed for %{public}s",
++                            adapterIsUpdate ? "UPDATING_START" : "INSTALL_START", pkg.c_str());
++                        return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                    }
++                    // adapter project: register InnerBundleUserInfo ONLY for the current
++                    // active user (100). Previously userId 0 (system) was also registered
++                    // so some AMS/AppMS internal lookups would resolve, but that made the
++                    // bundle multi-user: a normal uninstall (user 100) then took the
++                    // user-level branch (isMultiUser==true -> "only delete userinfo") and
++                    // left the userId-0 entry behind, so the bundle stayed in BMS (still in
++                    // `bm dump -a`) and reloaded on reboot. Single-user registration makes
++                    // GetInnerBundleUserInfos().size()==1 -> uninstall takes the full-bundle
++                    // removal path -> symmetric install/uninstall.
++                    // NOTE: if a future launch path needs a userId-0 entry (old comment
++                    // referenced CheckLaunchApplicationParams), resolve it AMS-side against
++                    // the active user rather than re-introducing the dual registration.
++                    auto installTime = std::chrono::duration_cast<std::chrono::milliseconds>(
++                        std::chrono::system_clock::now().time_since_epoch()).count();
++                    // adapter (dexopt P1): the bundle uid is generated inside the loop
++                    // below; the install-time dexopt needs it for the ART profile
++                    // directories, so that call now follows the loop.
++                    int32_t adapterAppUid = -1;
++                    for (int32_t uid_user : {AccountHelper::GetCurrentActiveUserId()}) {
++                        InnerBundleUserInfo userInfo;
++                        userInfo.bundleName = pkg;
++                        userInfo.bundleUserInfo.userId = uid_user;
++                        userInfo.bundleUserInfo.enabled = true;
++                        // OH-native uid/gid: uid = bundleUserInfo.userId*BASE_USER_RANGE + GenerateBundleId()
++                        dataMgr->GenerateUidAndGid(userInfo);
++                        adapterAppUid = userInfo.uid;
++                        // adapter: create the OH-native app data dir
++                        // (el1+el2/<userId>/base/<pkg>) via installd — replaces the
++                        // skipped native CreateBundleDataDir so dataDir exists at
++                        // install time with real uid + appdat SELinux label, instead
++                        // of relying on runtime ASB probing.
++                        CreateDirParam adapterDdp;
++                        adapterDdp.bundleName = pkg;
++                        adapterDdp.userId = uid_user;
++                        adapterDdp.uid = userInfo.uid;
++                        adapterDdp.gid = userInfo.uid;
++                        adapterDdp.apl = "normal";
++                        adapterDdp.isPreInstallApp = false;
++                        adapterDdp.debug = appInfo.debug;
++                        ErrCode adapterDdEc = InstalldClient::GetInstance()->CreateBundleDataDir(adapterDdp);
++                        if (adapterDdEc != ERR_OK) {
++                            LOG_E(BMS_TAG_INSTALLER, "adapter CreateBundleDataDir(%{public}s) uid=%{public}d failed: %{public}d",
++                                pkg.c_str(), userInfo.uid, adapterDdEc);
++                        }
++                        userInfo.installTime = installTime;
++                        userInfo.updateTime = installTime;
++                        // adapter v3: persist allocated HAP token into the per-userId
++                        // InnerBundleUserInfo so InnerBundleInfo::GetAccessTokenId(userId)
++                        // (called by AMS to populate bundleInfo.applicationInfo.accessTokenId)
++                        // returns the real allocated token, not 0.
++                        userInfo.accessTokenId = allocTokenIdEx.tokenIdExStruct.tokenID;
++                        userInfo.accessTokenIdEx = allocTokenIdEx.tokenIDEx;
++                        innerBundleInfo.AddInnerBundleUserInfo(userInfo);
++                        // Also set via official setter so any side-state inside
++                        // InnerBundleInfo (e.g. cached lookup tables) stays consistent.
++                        innerBundleInfo.SetAccessTokenIdEx(allocTokenIdEx, uid_user);
++                    }
++
++                    // adapter: install-time dexopt on the DEPLOYED apk (the copy ART
++                    // loads).  ART derives the odex path from the dex location's own
++                    // directory, so the artifacts must land in that apk's sibling
++                    // oat/<isa>/ -- anywhere else and nothing ever loads them.
++                    // Runs after GenerateUidAndGid on purpose: installd also prepares
++                    // /data/misc/profiles/{cur/<n>,ref}/<pkg> for this uid (dexopt design
++                    // 6.3.1), and it runs for every APK, native libs or not.  The ISA is
++                    // the device runtime's, reported by libapk_installer as "dexIsa"
++                    // (2026-11-09: it used to be derived from primaryAbi, so a pure-Java
++                    // APK got "arm" on the 64-bit-only board -- an oat/arm/ the 64-bit VM
++                    // never reads).  The compiler filter and the debuggable /
++                    // useEmbeddedDex gates live in the engine (libapk_installer,
++                    // reason="install").  Non-fatal by design.
++                    {
++                        const std::string dexIsa = j.value("dexIsa", std::string());
++                        ExtractParam epDex;
++                        epDex.srcPath = deployedApk;
++                        epDex.targetPath = deployedDir + "/oat/" + dexIsa;
++                        epDex.cpuAbi = dexIsa;
++                        epDex.extractFileType = ExtractFileType::APK_DEXOPT;
++                        epDex.uid = adapterAppUid;
++                        epDex.bundleName = pkg;
++                        epDex.reason = "install";
++                        ec = installd->ExtractFiles(epDex);
++                        if (ec != ERR_OK) {
++                            LOG_W(BMS_TAG_INSTALLER, "ExtractFiles(APK_DEXOPT) -> %{public}s failed: %{public}d",
++                                epDex.targetPath.c_str(), ec);
++                        } else {
++                            LOG_I(BMS_TAG_INSTALLER, "ExtractFiles(APK_DEXOPT) OK -> %{public}s uid=%{public}d",
++                                epDex.targetPath.c_str(), adapterAppUid);
++                        }
++                    }
++                    // adapter project: fresh install adds a new entry; update replaces it
++                    // in-place. AddInnerBundleInfo enforces state==INSTALL_START and would
++                    // reject the UPDATING path, so use UpdateInnerBundleInfo when updating.
++                    bool adapterAddOk = adapterIsUpdate
++                        ? dataMgr->UpdateInnerBundleInfo(innerBundleInfo, true)
++                        : dataMgr->AddInnerBundleInfo(pkg, innerBundleInfo, true);
++                    if (!adapterAddOk) {
++                        LOG_E(BMS_TAG_INSTALLER, "%{public}s failed for %{public}s",
++                            adapterIsUpdate ? "UpdateInnerBundleInfo" : "AddInnerBundleInfo", pkg.c_str());
++                        dataMgr->UpdateBundleInstallState(pkg,
++                            adapterIsUpdate ? InstallState::UPDATING_FAIL : InstallState::INSTALL_FAIL);
++                        return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++                    }
++                    // v2 R.3.8 fix: persist to dataStorage so bundle survives reboot.
++                    // HAP install path in base_bundle_installer.cpp (lines 2197/2428/7938)
++                    // calls SaveInnerBundleInfo explicitly; the older adapter patch omitted
++                    // it, leaving RAM-only state that vanished on BMS restart.
++                    if (!dataMgr->SaveInnerBundleInfo(innerBundleInfo)) {
++                        LOG_E(BMS_TAG_INSTALLER, "SaveInnerBundleInfo failed for %{public}s — bundle will be lost on reboot", pkg.c_str());
++                    }
++                    InstallState adapterSuccessState = adapterIsUpdate
++                        ? InstallState::UPDATING_SUCCESS : InstallState::INSTALL_SUCCESS;
++                    if (!dataMgr->UpdateBundleInstallState(pkg, adapterSuccessState)) {
++                        LOG_E(BMS_TAG_INSTALLER, "UpdateBundleInstallState success(%{public}d) failed for %{public}s",
++                            static_cast<int32_t>(adapterSuccessState), pkg.c_str());
++                    }
++                    LOG_I(BMS_TAG_INSTALLER, "registered %{public}s in BMS for userId=100 (persistent)", pkg.c_str());
++                    // Fire COMMON_EVENT_PACKAGE_ADDED broadcast so launcher / Sceneboard
++                    // refresh and add the icon dynamically. Without this, launcher only
++                    // re-queries BMS at startup and won't notice our manual register.
++                    NotifyBundleEvents installRes;
++                    installRes.type           = NotifyType::INSTALL;
++                    installRes.resultCode     = ERR_OK;
++                    installRes.bundleName     = pkg;
++                    installRes.modulePackage  = "entry";
++                    installRes.uid            = innerBundleInfo.GetUid(AccountHelper::GetCurrentActiveUserId());
++                    installRes.userId         = AccountHelper::GetCurrentActiveUserId();
++                    installRes.isAppUpdate    = false;
++                    // adapter v3 (A+ fix 2026-05-09): launcher consumes these two
++                    // fields directly from the broadcast event JSON (without a BMS
++                    // re-query). Hardcoding bundleType=0 / accessTokenId=0 made
++                    // launcher silent-skip the view refresh — icon only appeared
++                    // after a reboot's full re-scan. Carry the real values written
++                    // by AllocHapToken + SetApplicationBundleType above.
++                    installRes.bundleType     = static_cast<int32_t>(BundleType::APP_ANDROID);
++                    installRes.accessTokenId  = allocTokenIdEx.tokenIdExStruct.tokenID;
++                    installRes.appDistributionType = "none";
++                    if (NotifyBundleStatus(installRes) != ERR_OK) {
++                        LOG_W(BMS_TAG_INSTALLER, "NotifyBundleStatus(INSTALL) failed for %{public}s — launcher may not refresh", pkg.c_str());
++                    } else {
++                        LOG_I(BMS_TAG_INSTALLER, "broadcast COMMON_EVENT_PACKAGE_ADDED for %{public}s", pkg.c_str());
++                    }
++                    // Android app processes never receive the broadcast above
++                    // (system-subscriber only); tell them through the adapter
++                    // namespace, after the state is committed so a subscriber
++                    // that evicts and re-queries sees this install.
++                    AdapterPublishPackageEvent(adapterIsUpdate ? "CHANGED" : "ADDED", pkg,
++                        AccountHelper::GetCurrentActiveUserId());
++                    // Directly write ResourceInfo into BundleResourceRdb with the
++                    // PNG bytes already extracted by ApkInstaller to
++                    // /data/app/android/<pkg>/icon.png. Bypass
++                    // BundleResourceManager::AddResourceInfoByBundleNameWhenInstall
++                    // because it tries to parse resources.index (always missing for
++                    // .apk) and ProcessResourceInfoWhenParseFailed substitutes a
++                    // generic default icon instead of our extracted PNG.
++                    {
++                        std::vector<uint8_t> iconBytes;
++                        // Try install dir first, then a stable staging path (so the
++                        // icon can be pre-placed by the user / a future ApkInstaller
++                        // extract step and survive across uninstalls).
++                        std::vector<std::string> candidates = {
++                            deployedDir + "/icon.png",
++                            std::string("/data/local/tmp/") + pkg + "_icon.png"
++                        };
++                        for (const auto &iconFile : candidates) {
++                            std::ifstream icf(iconFile, std::ios::binary | std::ios::ate);
++                            if (!icf) continue;
++                            std::streamsize sz = icf.tellg();
++                            if (sz <= 0 || sz >= (10 * 1024 * 1024)) continue;
++                            icf.seekg(0);
++                            iconBytes.resize(static_cast<size_t>(sz));
++                            if (icf.read(reinterpret_cast<char*>(iconBytes.data()), sz)) {
++                                LOG_I(BMS_TAG_INSTALLER, "loaded icon %{public}s (%{public}zu bytes)", iconFile.c_str(), iconBytes.size());
++                                break;
++                            }
++                            iconBytes.clear();
++                        }
++                        if (iconBytes.empty()) {
++                            LOG_W(BMS_TAG_INSTALLER, "no icon file found for %{public}s — RDB row will lack icon", pkg.c_str());
++                        }
++                        // OH launcher reads the ICON TEXT column which holds a
++                        // "data:image/png;base64,..." URI, NOT the FOREGROUND BLOB.
++                        // Inline base64 encode iconBytes into a data URI so the row
++                        // matches what BundleResourceParser would produce for a HAP.
++                        std::string iconDataUri;
++                        if (!iconBytes.empty()) {
++                            static const char b64[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
++                            std::string b64str;
++                            b64str.reserve(((iconBytes.size() + 2) / 3) * 4);
++                            size_t i = 0;
++                            for (; i + 2 < iconBytes.size(); i += 3) {
++                                uint32_t n = (uint32_t(iconBytes[i]) << 16) | (uint32_t(iconBytes[i+1]) << 8) | uint32_t(iconBytes[i+2]);
++                                b64str.push_back(b64[(n >> 18) & 0x3F]);
++                                b64str.push_back(b64[(n >> 12) & 0x3F]);
++                                b64str.push_back(b64[(n >> 6)  & 0x3F]);
++                                b64str.push_back(b64[n & 0x3F]);
++                            }
++                            if (i < iconBytes.size()) {
++                                uint32_t n = uint32_t(iconBytes[i]) << 16;
++                                if (i + 1 < iconBytes.size()) n |= uint32_t(iconBytes[i+1]) << 8;
++                                b64str.push_back(b64[(n >> 18) & 0x3F]);
++                                b64str.push_back(b64[(n >> 12) & 0x3F]);
++                                b64str.push_back(i + 1 < iconBytes.size() ? b64[(n >> 6) & 0x3F] : '=');
++                                b64str.push_back('=');
++                            }
++                            iconDataUri = std::string("data:image/png;base64,") + b64str;
++                        }
++                        BundleResourceRdb rdb;
++                        // App-level row (abilityName empty).
++                        ResourceInfo appRes;
++                        appRes.bundleName_     = pkg;
++                        appRes.moduleName_     = "entry";
++                        appRes.abilityName_    = "";
++                        appRes.label_          = j.value("appLabel", pkg);
++                        appRes.iconNeedParse_  = false;
++                        appRes.labelNeedParse_ = false;
++                        appRes.icon_           = iconDataUri;
++                        if (!iconBytes.empty()) {
++                            appRes.foreground_ = iconBytes;
++                        }
++                        if (!rdb.AddResourceInfo(appRes)) {
++                            LOG_W(BMS_TAG_INSTALLER, "BundleResourceRdb app-level Add fail %{public}s", pkg.c_str());
++                        } else {
++                            LOG_I(BMS_TAG_INSTALLER, "BundleResourceRdb app-level Add OK %{public}s", pkg.c_str());
++                        }
++                        // Per-ability rows (one per launcher activity so
++                        // GetLauncherAbilityResourceInfo returns a list).
++                        for (const auto &abilityJson : j["abilities"]) {
++                            ResourceInfo aRes = appRes;
++                            aRes.abilityName_ = abilityJson.value("name", std::string(""));
++                            std::string aLabel = abilityJson.value("label", j.value("appLabel", pkg));
++                            if (!aLabel.empty()) {
++                                aRes.label_ = aLabel;
++                            }
++                            if (aRes.abilityName_.empty()) continue;
++                            if (!rdb.AddResourceInfo(aRes)) {
++                                LOG_W(BMS_TAG_INSTALLER, "BundleResourceRdb ability Add fail %{public}s/%{public}s", pkg.c_str(), aRes.abilityName_.c_str());
++                            } else {
++                                LOG_I(BMS_TAG_INSTALLER, "BundleResourceRdb ability Add OK %{public}s/%{public}s", pkg.c_str(), aRes.abilityName_.c_str());
++                            }
++                        }
++                    }
++                }
++            }
++            if (!adapterBaseInstalled) {  // AdapterCheckApkSet guarantees a base; never report an empty install as done
++                LOG_E(BMS_TAG_INSTALLER, "adapter .apk install: no base member was installed");
++                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++            }
++            LOG_I(BMS_TAG_INSTALLER, "adapter .apk install + register completed");
++            return ERR_OK;
++        }
++    }
++#endif
++
+     // copy the haps to the dir which cannot be accessed from caller
+     result = CopyHapsToSecurityDir(installParam, bundlePaths);
+     CHECK_RESULT(result, "copy file failed %{public}d");

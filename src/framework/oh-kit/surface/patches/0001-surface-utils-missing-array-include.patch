@@ -1,0 +1,19 @@
+# oh-shim patch - surface_utils.h missing <array>
+#
+# surface_utils.h:49 declares MatrixProduct over std::array<float, 16> but
+# never includes <array>; OH's libc++ headers hand it over transitively,
+# the shim toolchain's libc++ (AOSP external/libcxx) only forward-declares
+# std::array in __tuple, so the TU dies on "implicit instantiation of
+# undefined template". Same nature as the rs module's 0001
+# (rp_hgm_config_data.h missing <unordered_map>).
+# Regenerated 2026-11-02 against OH 7.0.0.39 (OH U4 step 4).
+--- a/foundation/graphic/graphic_surface/interfaces/inner_api/surface/surface_utils.h
++++ b/foundation/graphic/graphic_surface/interfaces/inner_api/surface/surface_utils.h
+@@ -17,6 +17,7 @@
+ #define INTERFACES_INNERKITS_SURFACE_SURFACE_UTILS_H
+ 
+ #include <utility>
++#include <array>
+ #include <unordered_map>
+ #include <mutex>
+ #include <vector>

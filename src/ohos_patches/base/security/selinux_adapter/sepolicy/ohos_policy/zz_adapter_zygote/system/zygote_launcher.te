@@ -1,0 +1,42 @@
+# Copyright (c) 2026 adapter project
+#
+# zygote launcher (B′) -- see public/type.te.
+#   - init execs /system/bin/zygote (zygote_launcher_exec) into zygote_launcher;
+#   - the launcher execs /system/bin/app_process64 (appspawn_exec) into appspawn.
+# noatsecure is not granted on either hop (domain_transition_pattern only dontaudits it, and OH's
+# init.te neverallows it for init), so AT_SECURE stays 1 for the launcher and for the zygote.
+init_daemon_domain(zygote_launcher)
+domain_auto_transition_pattern(zygote_launcher, appspawn_exec, appspawn)
+
+# The zygote's two listening sockets (Zygote, UsapPoolPrimary) carry the service's secon as their SID:
+# OH init's CreateSocketForService sets setsockcreatecon(<service secon>) around each socket it creates
+# (init_service_socket.c; selinux_adp.c SetSockCreateCon).  With secon u:r:zygote_launcher:s0 they are
+# zygote_launcher sockets, where they used to be appspawn sockets.  Every unix_stream_socket rule the
+# deployed policy (da472de0) has toward appspawn sockets is mirrored here onto zygote_launcher, same
+# source, same permissions, nothing more (derived from its CIL, REBUILD-ROUTE.md): the zygote's own use
+# after the exec into appspawn (flush_unauthorized_files checks read / write on inherited socket fds),
+# the clients' connectto (checked against the listening socket's SID), and the spawners' / haps' access.
+allow appspawn zygote_launcher:unix_stream_socket { ioctl read write create getattr lock append map bind connect listen accept getopt setopt shutdown connectto };
+allow app_fwk_update_service zygote_launcher:unix_stream_socket connectto;
+allow devicedebug zygote_launcher:unix_stream_socket connectto;
+allow foundation zygote_launcher:unix_stream_socket connectto;
+allow storage_manager zygote_launcher:unix_stream_socket connectto;
+allow nativespawn zygote_launcher:unix_stream_socket { read write getattr listen accept getopt setopt };
+allow nwebspawn zygote_launcher:unix_stream_socket { read write getattr listen accept getopt setopt };
+allow normal_hap_attr zygote_launcher:unix_stream_socket { read write };
+allow print_isolate_hap zygote_launcher:unix_stream_socket { read write };
+allow system_basic_hap_attr zygote_launcher:unix_stream_socket { read write };
+allow system_core_hap_attr zygote_launcher:unix_stream_socket { read write };
+allow vpn_isolate_hap zygote_launcher:unix_stream_socket { read write };
+
+# init creates, binds and sets options on every service socket through `allow init domain:unix_stream_socket
+# { create bind setopt }` (zygote_launcher is a domain).  For an ondemand service it also listen()s on the socket
+# before the service starts (init_service_socket.c CreateSocketForService) -- on the socket's SID, zygote_launcher.
+allow init zygote_launcher:unix_stream_socket { listen };
+
+# A named installs-only object coordinates the single pilot's code replacement.
+type_transition installs data_app_el1_file:file nh_page_apk_lease ".nh_page_lease";
+allow installs nh_page_apk_lease:file { create getattr open read unlink };
+allow { appspawn foundation } nh_page_apk_lease:file { getattr open read lock };
+# A normal HAP can inspect its inherited descriptor, with no pathname open.
+allow normal_hap_attr nh_page_apk_lease:file { getattr read };

@@ -1,0 +1,54 @@
+# oh-shim/wm patch 0013 - display_manager_adapter: ffrt::recursive_mutex -> std::recursive_mutex.
+# 7.0.0.39 adds a ffrt::recursive_mutex member (:875) locked at :882/:982/:992 and
+# includes ffrt.h. ffrt is not ported (B2, gated off in every shim build).
+# ffrt::recursive_mutex is a recursive mutex that, inside an ffrt coroutine task,
+# yields the coroutine instead of blocking the worker; the app process has no
+# ffrt workers - every caller is an ordinary thread - so std::recursive_mutex has
+# the identical semantics (re-entrant, mutual exclusion). Same family as the other
+# per-site ffrt replacements (bms 0001, ces, vsync). Added 2026-11-05.
+--- a/foundation/window/window_manager/dm/src/display_manager_adapter.cpp
++++ b/foundation/window/window_manager/dm/src/display_manager_adapter.cpp
+@@ -26,7 +26,7 @@
+ #include "window_manager_hilog.h"
+ #include "zidl/screen_session_manager_interface.h"
+ #include "dms_global_mutex.h"
+-#include "ffrt.h"
++#include <mutex>
+ namespace OHOS::Rosen {
+ WM_IMPLEMENT_SINGLE_INSTANCE(DisplayManagerAdapter)
+ WM_IMPLEMENT_SINGLE_INSTANCE(ScreenManagerAdapter)
+@@ -851,14 +851,14 @@
+ }
+ class BaseAdapter::Impl {
+ public:
+-    ffrt::recursive_mutex mutex_;
++    std::recursive_mutex mutex_;
+ };
+ 
+ BaseAdapter::BaseAdapter() : pImpl_(std::make_unique<Impl>()) {}
+ 
+ bool BaseAdapter::InitDMSProxy()
+ {
+-    std::lock_guard<ffrt::recursive_mutex> lock(pImpl_->mutex_);
++    std::lock_guard<std::recursive_mutex> lock(pImpl_->mutex_);
+     if (isProxyValid_) {
+         return true;
+     }
+@@ -959,7 +959,7 @@
+ BaseAdapter::~BaseAdapter()
+ {
+     TLOGI(WmsLogTag::DMS, "destroy!");
+-    std::lock_guard<ffrt::recursive_mutex> lock(pImpl_->mutex_);
++    std::lock_guard<std::recursive_mutex> lock(pImpl_->mutex_);
+     Clear();
+     screenSessionManagerServiceProxy_ = nullptr;
+     displayManagerServiceProxy_ = nullptr;
+@@ -969,7 +969,7 @@
+ void BaseAdapter::Clear()
+ {
+     TLOGD(WmsLogTag::DMS, "Clear!");
+-    std::lock_guard<ffrt::recursive_mutex> lock(pImpl_->mutex_);
++    std::lock_guard<std::recursive_mutex> lock(pImpl_->mutex_);
+     if ((screenSessionManagerServiceProxy_ != nullptr) && (screenSessionManagerServiceProxy_->AsObject() != nullptr)) {
+         screenSessionManagerServiceProxy_->AsObject()->RemoveDeathRecipient(dmsDeath_);
+     }

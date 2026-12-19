@@ -1,0 +1,16 @@
+--- a/system/logging/liblog/liblog.map.txt
++++ b/system/logging/liblog/liblog.map.txt
+@@ -85,6 +85,13 @@
+     __android_log_logd_logger_with_timestamp;
+ };
+ 
++LIBLOG_OH { # oh-adapter T-7 Adapter_Probe switch (framework/app-bridge/liblog-hilog/oh_hilog_transport.cpp)
++  global:
++    oh_adapter_probe_on;
++    oh_log_mark_zygote;
++    oh_log_is_zygote;
++} LIBLOG_R;
++
+ LIBLOG_PRIVATE {
+   global:
+     __android_log_pmsg_file_read;

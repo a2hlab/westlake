@@ -1,0 +1,31 @@
+
+# Regenerated 2026-11-02 against OH 7.0.0.39 (OH U4 step 4).
+--- a/foundation/multimedia/audio_framework/frameworks/native/audioutils/src/audio_utils.cpp
++++ b/foundation/multimedia/audio_framework/frameworks/native/audioutils/src/audio_utils.cpp
+@@ -39,8 +39,7 @@
+ #include "access_token.h"
+ #include "accesstoken_kit.h"
+ #include "privacy_kit.h"
+-#include "xcollie/xcollie.h"
+-#include "xcollie/xcollie_define.h"
++// oh-kit(audio_policy): hicollie watchdog dropped (DFX side channel, no SA client in the App process)
+ #include "securec.h"
+ 
+ using OHOS::Security::AccessToken::AccessTokenKit;
+@@ -493,7 +492,7 @@
+ {
+     AUDIO_DEBUG_LOG("Start AudioXCollie, tag: %{public}s, timeoutSeconds: %{public}u, flag: %{public}u",
+         tag.c_str(), timeoutSeconds, flag);
+-    id_ = HiviewDFX::XCollie::GetInstance().SetTimer(tag, timeoutSeconds, func, arg, flag);
++    id_ = -1;  // oh-kit: no watchdog timer
+     tag_ = tag;
+     isCanceled_ = false;
+ }
+@@ -506,7 +505,6 @@
+ void AudioXCollie::CancelXCollieTimer()
+ {
+     if (!isCanceled_) {
+-        HiviewDFX::XCollie::GetInstance().CancelTimer(id_);
+         isCanceled_ = true;
+         AUDIO_DEBUG_LOG("CancelXCollieTimer: cancel timer %{public}s", tag_.c_str());
+     }

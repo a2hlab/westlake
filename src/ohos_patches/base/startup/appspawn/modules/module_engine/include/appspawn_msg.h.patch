@@ -1,0 +1,15 @@
+--- a/base/startup/appspawn/modules/module_engine/include/appspawn_msg.h
++++ b/base/startup/appspawn/modules/module_engine/include/appspawn_msg.h
+@@ -34,6 +34,12 @@
+ #define SPAWN_LISTEN_FD_NAME "SpawnListenFd"
+ #define HYBRIDSPAWN_SOCKET_NAME "HybridSpawn"
+ #define APPSPAWNDF_SOCKET_NAME "AppSpawndf"
++// adapter project: Android APK spawner socket.  Direction 2 (zygote-x): the
++// androidSpawnClient_ route now targets the AOSP zygote's init socket "Zygote"
++// (zygote.cfg; zygote_x_design.html section 9).  The retired appspawn-x
++// baseline socket "AppSpawnX" still exists on device for regression fallback:
++// switching back = restoring the literal here and rebuilding appspawn_client.
++#define APPSPAWNX_SOCKET_NAME "Zygote"
+ 
+ #define APPSPAWN_ALIGN(len) (((len) + 0x03) & (~0x03))
+ #define APPSPAWN_TLV_NAME_LEN 32

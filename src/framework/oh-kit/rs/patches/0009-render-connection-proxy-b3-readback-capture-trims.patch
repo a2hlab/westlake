@@ -1,0 +1,172 @@
+# oh-shim patch - B3 method-level trims in
+# render_service_base/src/platform/ohos/transaction/zidl/rs_client_to_render_connection_proxy.cpp
+#
+# Three server-facing readback/capture methods with ZERO callers in this
+# source set (grep-verified) had bodies replaced with a loud ROSEN_LOGE +
+# error return. Definitions stay: they override virtuals and the vtable
+# needs them. What each trim cuts from the link:
+#   GetBitmap                 -> RSMarshallingHelper::Unmarshalling(Drawing::Bitmap&)
+#   GetPixelmap               -> RSMarshallingHelper::Marshalling(DrawCmdList,int),
+#                                Unmarshalling(PixelMap) (one of two refs),
+#                                plus its MarshallingTransactionVer reference
+#   TakeSurfaceCaptureSoloNode-> the Unmarshalling<vector<pair<NodeId,PixelMap>>>
+#                                template instantiation and its uint32/uint64/
+#                                PixelMap scalar codecs
+# A future caller of any of these gets an ERROR log and an error code -
+# honest, observable, and it resurfaces in review; the wire is never touched
+# with a half-baked payload.
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1, design SceneBoard_Window_Bridge_P1 4.3).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/transaction/zidl/rs_client_to_render_connection_proxy.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/transaction/zidl/rs_client_to_render_connection_proxy.cpp
+@@ -463,39 +463,15 @@
+ 
+ ErrCode RSClientToRenderConnectionProxy::GetBitmap(NodeId id, Drawing::Bitmap& bitmap, bool& success)
+ {
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(RSIClientToRenderConnection::GetDescriptor())) {
+-        ROSEN_LOGE("GetBitmap: WriteInterfaceToken GetDescriptor err.");
+-        success = false;
+-        return ERR_INVALID_VALUE;
+-    }
+-    option.SetFlags(MessageOption::TF_SYNC);
+-    if (!data.WriteUint64(id)) {
+-        ROSEN_LOGE("GetBitmap: WriteUint64 id err.");
+-        success = false;
+-        return ERR_INVALID_VALUE;
+-    }
+-    uint32_t code = static_cast<uint32_t>(RSIClientToRenderConnectionInterfaceCode::GET_BITMAP);
+-    int32_t err = SendRequest(code, data, reply, option);
+-    if (err != NO_ERROR) {
+-        success = false;
+-        return ERR_INVALID_VALUE;
+-    }
+-    bool result{false};
+-    if (!reply.ReadBool(result)) {
+-        success = false;
+-        ROSEN_LOGE("RSClientToRenderConnectionProxy::GetBitmap Read result failed");
+-        return READ_PARCEL_ERR;
+-    }
+-    if (!result || !RSMarshallingHelper::Unmarshalling(reply, bitmap)) {
+-        RS_LOGE("RSClientToRenderConnectionProxy::GetBitmap: Unmarshalling failed");
+-        success = false;
+-        return ERR_INVALID_VALUE;
+-    }
+-    success = true;
+-    return ERR_OK;
++    // oh-shim B3 trim: bitmap readback is server-facing capability outside the
++    // adapter use face; the body is removed to cut
++    // RSMarshallingHelper::Unmarshalling(Drawing::Bitmap&) from the link.
++    // Loud failure; the definition stays for the vtable.
++    (void)id;
++    (void)bitmap;
++    ROSEN_LOGE("RSClientToRenderConnectionProxy::GetBitmap: not carried by oh-shim (B3 trim)");
++    success = false;
++    return ERR_INVALID_VALUE;
+ }
+ 
+ ErrCode RSClientToRenderConnectionProxy::SetGlobalDarkColorMode(bool isDark)
+@@ -524,47 +500,18 @@
+ ErrCode RSClientToRenderConnectionProxy::GetPixelmap(NodeId id, std::shared_ptr<Media::PixelMap> pixelmap,
+     const Drawing::Rect* rect, std::shared_ptr<Drawing::DrawCmdList> drawCmdList, bool& success)
+ {
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(RSIClientToRenderConnection::GetDescriptor())) {
+-        ROSEN_LOGE("GetPixelmap: WriteInterfaceToken GetDescriptor err.");
+-        success = false;
+-        return ERR_INVALID_VALUE;
+-    }
+-    RSMarshallingHelper::MarshallingTransactionVer(data);
+-    option.SetFlags(MessageOption::TF_SYNC);
+-    if (!data.WriteUint64(id)) {
+-        ROSEN_LOGE("GetPixelmap: WriteUint64 id err.");
+-        success = false;
+-        return ERR_INVALID_VALUE;
+-    }
+-    if (!data.WriteParcelable(pixelmap.get())) {
+-        ROSEN_LOGE("GetPixelmap: WriteParcelable pixelmap.get() err.");
+-        success = false;
+-        return ERR_INVALID_VALUE;
+-    }
+-    RSMarshallingHelper::Marshalling(data, *rect);
+-    RSMarshallingHelper::Marshalling(data, drawCmdList);
+-    uint32_t code = static_cast<uint32_t>(RSIClientToRenderConnectionInterfaceCode::GET_PIXELMAP);
+-    int32_t err = SendRequest(code, data, reply, option);
+-    if (err != NO_ERROR) {
+-        success = false;
+-        return ERR_INVALID_VALUE;
+-    }
+-    bool result{false};
+-    if (!reply.ReadBool(result)) {
+-        ROSEN_LOGE("RSClientToRenderConnectionProxy::GetPixelmap Read result failed");
+-        success = false;
+-        return READ_PARCEL_ERR;
+-    }
+-    if (!result || !RSMarshallingHelper::Unmarshalling(reply, pixelmap)) {
+-        RS_LOGD_IF(DEBUG_IPC, "RSClientToRenderConnectionProxy::GetPixelmap: GetPixelmap failed");
+-        success = false;
+-        return ERR_INVALID_VALUE;
+-    }
+-    success = true;
+-    return ERR_OK;
++    // oh-shim B3 trim: pixelmap readback is server-facing capability outside
++    // the adapter use face; the body is removed to cut
++    // RSMarshallingHelper::Marshalling(DrawCmdList) and
++    // Unmarshalling(PixelMap) from the link. Loud failure; the definition
++    // stays for the vtable.
++    (void)id;
++    (void)pixelmap;
++    (void)rect;
++    (void)drawCmdList;
++    ROSEN_LOGE("RSClientToRenderConnectionProxy::GetPixelmap: not carried by oh-shim (B3 trim)");
++    success = false;
++    return ERR_INVALID_VALUE;
+ }
+ 
+ ErrCode RSClientToRenderConnectionProxy::SetSystemAnimatedScenes(
+@@ -776,33 +723,15 @@
+ RSClientToRenderConnectionProxy::TakeSurfaceCaptureSoloNode(
+     NodeId id, const RSSurfaceCaptureConfig& captureConfig, RSSurfaceCapturePermissions)
+ {
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    std::vector<std::pair<NodeId, std::shared_ptr<Media::PixelMap>>> pixelMapIdPairVector;
+-    option.SetFlags(MessageOption::TF_SYNC | MessageOption::TF_IMAGE);
+-    if (!data.WriteInterfaceToken(RSIClientToRenderConnection::GetDescriptor())) {
+-        ROSEN_LOGE("RSClientToRenderConnectionProxy::TakeSurfaceCaptureSoloNode: WriteInterfaceToken err.");
+-        return pixelMapIdPairVector;
+-    }
+-    if (!data.WriteUint64(id)) {
+-        ROSEN_LOGE("%{public}s write id failed", __func__);
+-        return pixelMapIdPairVector;
+-    }
+-    if (!WriteSurfaceCaptureConfig(captureConfig, data)) {
+-        ROSEN_LOGE("%{public}s write captureConfig failed", __func__);
+-        return pixelMapIdPairVector;
+-    }
+-    uint32_t code = static_cast<uint32_t>(RSIClientToRenderConnectionInterfaceCode::TAKE_SURFACE_CAPTURE_SOLO);
+-    int32_t err = SendRequest(code, data, reply, option);
+-    if (err != NO_ERROR) {
+-        ROSEN_LOGE("%{public}s SendRequest() error[%{public}d]", __func__, err);
+-        return pixelMapIdPairVector;
+-    }
+-    if (!RSMarshallingHelper::Unmarshalling(reply, pixelMapIdPairVector)) {
+-        ROSEN_LOGE("RSClientToRenderConnectionProxy::TakeSurfaceCaptureSoloNode Unmarshalling failed");
+-    }
+-    return pixelMapIdPairVector;
++    // oh-shim B3 trim: solo-node surface capture is server-facing capability
++    // outside the adapter use face; the body is removed to cut the
++    // RSMarshallingHelper::Unmarshalling<vector<pair<NodeId, PixelMap>>>
++    // instantiation (and the uint32/uint64/PixelMap scalar codecs it needs)
++    // from the link. Loud failure; the definition stays for the vtable.
++    (void)id;
++    (void)captureConfig;
++    ROSEN_LOGE("RSClientToRenderConnectionProxy::TakeSurfaceCaptureSoloNode: not carried by oh-shim (B3 trim)");
++    return {};
+ }
+ 
+ 

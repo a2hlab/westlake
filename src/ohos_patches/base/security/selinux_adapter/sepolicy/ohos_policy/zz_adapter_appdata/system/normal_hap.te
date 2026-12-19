@@ -1,0 +1,33 @@
+# Copyright (c) 2026 adapter project
+#
+# normal_hap -> appdat: named FIFOs in the app's own data directory (T91, Realm).
+#
+# Realm (realm-java / realm-core) creates its inter-process condition variables
+# as named FIFOs under <app files>/.realm.temp (realm-core make_named_fifo):
+#   mkfifo(path, 0600)            -> create
+#   stat(path) on EEXIST          -> getattr
+#   open(path, O_RDWR)            -> open, read, write
+#   write(fd, 1 byte) to notify   -> write
+#   read / poll to wait           -> read
+#   unlink when the file closes   -> unlink
+# Android apps run in normal_hap and their data directory is appdat
+# (/data/app/el2/<user>/base/<package>/files/.realm.temp, read back on the board:
+# all three levels u:object_r:appdat:s0).  OH's policy has no fifo_file allow
+# for normal_hap -> appdat through any attribute (C760: the source closure
+# {domain, hap_domain, normal_hap, normal_hap_attr} x the target closure
+# {appdat, data_file_attr, file_attr, hap_file_attr, normal_hap_data_file_attr}
+# holds 0 fifo_file allows), and no dontaudit covers fifo_file.  On the board
+# the mkfifo fails with EACCES (C752, node9 m09-d04, r12, Days Matter pid 19595:
+# "Failed to create fifo at '.../files/.realm.temp/realm_*.cv': Permission
+# denied (13)"), and Realm aborts the app's init.
+#
+# The permission set is INFERRED from Realm's FIFO use above, not from captured
+# AVCs: no kernel AVC for this denial was ever captured (C752's streamed dmesg
+# read shows none).  No ioctl, setattr or lock: Realm does none of them on its
+# FIFOs.  The board gate (the nine T91 apps past the .realm.temp FIFO) is the
+# proof.  The directory side (search / write / add_name / remove_name on appdat)
+# is already granted to hap domains by OH.
+#
+# Pure addition: no existing rule is changed or removed.
+
+allow normal_hap appdat:fifo_file { create open read write getattr unlink };

@@ -1,0 +1,43 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/ipc/installd_host.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/ipc/installd_host.cpp
+@@ -16,6 +16,7 @@
+ #include "ipc/installd_host.h"
+ 
+ #include <atomic>
++#include <unistd.h>
+ 
+ #include "app_log_tag_wrapper.h"
+ #include "ashmem.h"
+@@ -212,6 +213,9 @@
+         case static_cast<uint32_t>(InstalldInterfaceCode::MKDIR):
+             result = this->HandleMkdir(data, reply);
+             break;
++        case static_cast<uint32_t>(InstalldInterfaceCode::ADAPTER_OPEN_GALLERY_INSTALL_FILE):
++            result = HandleOpenGalleryInstallFile(data, reply);
++            break;
+         case static_cast<uint32_t>(InstalldInterfaceCode::GET_FILE_STAT):
+             result = this->HandleGetFileStat(data, reply);
+             break;
+@@ -999,6 +1003,22 @@
+     return true;
+ }
+ 
++bool InstalldHost::HandleOpenGalleryInstallFile(MessageParcel &data, MessageParcel &reply)
++{
++    int32_t fd = -1;
++    const auto path = Str16ToStr8(data.ReadString16());
++    int32_t userId = -1;
++    if (!data.ReadInt32(userId)) {
++        return false;
++    }
++    const ErrCode result = OpenGalleryInstallFile(path, userId, fd);
++    const bool written = reply.WriteInt32(result) && (result != ERR_OK || reply.WriteFileDescriptor(fd));
++    if (fd >= 0) {
++        close(fd);
++    }
++    return written;
++}
++
+ bool InstalldHost::HandleGetFileStat(MessageParcel &data, MessageParcel &reply)
+ {
+     std::string file = Str16ToStr8(data.ReadString16());

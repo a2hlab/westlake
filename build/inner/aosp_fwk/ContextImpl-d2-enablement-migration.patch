@@ -1,0 +1,15 @@
+--- a/frameworks/base/core/java/android/app/ContextImpl.java
++++ b/frameworks/base/core/java/android/app/ContextImpl.java
+@@ -3875,7 +3875,11 @@
+ 
+     @RavenwoodKeep
+     static boolean d2StorageEnabled() {
+-        return false;
++        try {
++            return android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", false);
++        } catch (IllegalArgumentException denied) {
++            return false;
++        }
+     }
+ 
+     private void checkD2StorageOwner() {

@@ -1,0 +1,20 @@
+diff --git a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/installd/installd_constants.h b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/installd/installd_constants.h
+index 4510b75..382efa8 100644
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/installd/installd_constants.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/installd/installd_constants.h
+@@ -170,6 +170,15 @@ enum class BundleDirScene : int32_t {
+     CLEAN_SHADER_CACHE_DIR = 1901,
+     CLEAN_ARK_STARTUP_CACHE_DIR = 1902,
+     CLEAN_EL1_CACHE_DIR = 1903,
++    // adapter project (2026-11-05, OH 7.0.0.39): Android APK install scenes.
++    // Kept in their own 9000 range, away from upstream values.  libbms and
++    // libinstalls are always built and deployed together, so both sides of the
++    // installd IPC agree on these values.
++    // CopyFile: HAP_COPY_PATH/stream_install/...apk -> BUNDLE_CODE_DIR/<pkg>/android/...apk
++    ADAPTER_COPY_APK_TO_INSTALL_PATH = 9001,
++    // RemoveDir: /data/misc/profiles/... paths containing the bundle name (ART profiles)
++    ADAPTER_REMOVE_ART_PROFILE_DIR = 9002,
++    ADAPTER_COPY_PAGE_APK_TO_INSTALL_PATH = 9003,
+ };
+ 
+ const std::unordered_map<int32_t, int32_t> CODE_SIGNATURE_ERR_MAP = {

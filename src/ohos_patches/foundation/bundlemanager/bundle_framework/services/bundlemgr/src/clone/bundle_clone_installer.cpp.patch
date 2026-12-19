@@ -1,0 +1,141 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/clone/bundle_clone_installer.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/clone/bundle_clone_installer.cpp
+@@ -90,17 +90,23 @@
+ ErrCode BundleCloneInstaller::UninstallCloneApp(const std::string &bundleName, const int32_t userId,
+     const int32_t appIndex, bool sync, const DestroyAppCloneParam &destroyAppCloneParam)
+ {
++    return UninstallCloneApp(bundleName, userId, appIndex, sync, destroyAppCloneParam, nullptr);
++}
++
++ErrCode BundleCloneInstaller::UninstallCloneApp(const std::string &bundleName, int32_t userId, int32_t appIndex,
++    bool sync, const DestroyAppCloneParam &destroyAppCloneParam, const InnerBundleCloneInfo *expected)
++{
+     HITRACE_METER_NAME_EX(HITRACE_LEVEL_INFO, HITRACE_TAG_APP, __PRETTY_FUNCTION__, nullptr);
+     APP_LOGD("UninstallCloneApp %{public}s _ %{public}d begin", bundleName.c_str(), appIndex);
+ 
+     PerfProfile::GetInstance().SetBundleUninstallStartTime(GetTickCount());
+     startTime_ = BundleUtil::GetCurrentTimeMs();
+ 
+-    ErrCode result = ProcessCloneBundleUninstall(bundleName, userId, appIndex, sync, destroyAppCloneParam);
++    ErrCode result = ProcessCloneBundleUninstall(bundleName, userId, appIndex, sync, destroyAppCloneParam, expected);
+     auto iter = destroyAppCloneParam.parameters.find(ServiceConstants::BMS_PARA_CLONE_IS_KEEP_DATA);
+     bool isKeepData_ = (iter != destroyAppCloneParam.parameters.end() &&
+         iter->second == ServiceConstants::BMS_TRUE);
+-    if (!isKeepData_ && (result == ERR_APPEXECFWK_CLONE_UNINSTALL_APP_NOT_EXISTED ||
++    if (expected == nullptr && !isKeepData_ && (result == ERR_APPEXECFWK_CLONE_UNINSTALL_APP_NOT_EXISTED ||
+         result == ERR_APPEXECFWK_CLONE_UNINSTALL_NOT_INSTALLED_AT_SPECIFIED_USERID ||
+         result == ERR_APPEXECFWK_CLONE_UNINSTALL_APP_NOT_CLONED) &&
+         DeleteUninstalledCloneData(bundleName, userId, appIndex)) {
+@@ -152,6 +158,12 @@
+ ErrCode BundleCloneInstaller::UninstallAllCloneApps(const std::string &bundleName, bool sync, bool isKeepData,
+     int32_t userId)
+ {
++    return UninstallAllCloneApps(bundleName, sync, isKeepData, userId, nullptr);
++}
++
++ErrCode BundleCloneInstaller::UninstallAllCloneApps(const std::string &bundleName, bool sync, bool isKeepData,
++    int32_t userId, const InnerBundleUserInfo *expectedUser)
++{
+     // All clone will be uninstalled when the original application is updated or uninstalled
+     APP_LOGI_NOFUNC("UninstallAllCloneApps begin");
+     if (bundleName.empty()) {
+@@ -177,18 +189,27 @@
+         APP_LOGE_NOFUNC("the origin application is not installed at current user");
+         return ERR_APPEXECFWK_CLONE_UNINSTALL_NOT_INSTALLED_AT_SPECIFIED_USERID;
+     }
++    const auto &clones = expectedUser == nullptr ? userInfo.cloneInfos : expectedUser->cloneInfos;
++    if (expectedUser != nullptr && clones.size() != userInfo.cloneInfos.size()) {
++        return ERR_APPEXECFWK_CLONE_UNINSTALL_INTERNAL_ERROR;
++    }
+     ErrCode result = ERR_OK;
+     DestroyAppCloneParam destroyAppCloneParam;
+     if (isKeepData) {
+         destroyAppCloneParam.parameters.emplace(ServiceConstants::BMS_PARA_CLONE_IS_KEEP_DATA,
+             ServiceConstants::BMS_TRUE);
+     }
+-    for (auto it = userInfo.cloneInfos.begin(); it != userInfo.cloneInfos.end(); it++) {
+-        if (UninstallCloneApp(bundleName, userId, atoi(it->first.c_str()), sync, destroyAppCloneParam) != ERR_OK) {
+-            APP_LOGE("UninstallCloneApp failed, appIndex %{public}s", it->first.c_str());
++    for (const auto &[index, clone] : clones) {
++        const auto *expected = expectedUser == nullptr ? nullptr : &clone;
++        if (UninstallCloneApp(bundleName, userId, atoi(index.c_str()), sync, destroyAppCloneParam, expected) != ERR_OK) {
++            APP_LOGE("UninstallCloneApp failed, appIndex %{public}s", index.c_str());
+             result = ERR_APPEXECFWK_CLONE_UNINSTALL_INTERNAL_ERROR;
+         }
+     }
++    if (expectedUser != nullptr &&
++        (!dataMgr_->HasUserId(userId) || !dataMgr_->GetCloneAppIndexes(bundleName, userId).empty())) {
++        return ERR_APPEXECFWK_CLONE_UNINSTALL_INTERNAL_ERROR;
++    }
+     APP_LOGI_NOFUNC("UninstallAllCloneApps end");
+     return result;
+ }
+@@ -208,6 +229,15 @@
+         return ERR_APPEXECFWK_NULL_PTR;
+     }
+ 
++#ifdef OH_ADAPTER_ANDROID
++    std::unique_lock<std::mutex> gmsPackageLock;
++    if (BundleDataMgr::IsGmsPackage(bundleName)) {
++        gmsPackageLock = std::unique_lock<std::mutex>(dataMgr->GetBundleMutex(bundleName));
++        if (dataMgr->IsGmsUidMember(bundleName)) {
++            return ERR_APPEXECFWK_CLONE_INSTALL_PARAM_ERROR;
++        }
++    }
++#endif
+     std::lock_guard<std::mutex> cloneGuard(gCloneInstallerMutex);
+     // 1. check whether original application installed or not
+     InnerBundleInfo info;
+@@ -337,7 +367,8 @@
+ }
+ 
+ ErrCode BundleCloneInstaller::ProcessCloneBundleUninstall(const std::string &bundleName,
+-    int32_t userId, int32_t appIndex, bool sync, const DestroyAppCloneParam &destroyAppCloneParam)
++    int32_t userId, int32_t appIndex, bool sync, const DestroyAppCloneParam &destroyAppCloneParam,
++    const InnerBundleCloneInfo *expected)
+ {
+     if (bundleName.empty()) {
+         APP_LOGE("UninstallCloneApp failed due to empty bundle name");
+@@ -374,6 +405,10 @@
+         APP_LOGE("the clone app is not installed");
+         return ERR_APPEXECFWK_CLONE_UNINSTALL_APP_NOT_CLONED;
+     }
++    if (expected != nullptr && (it->second.uid != expected->uid ||
++        it->second.accessTokenId != expected->accessTokenId || it->second.accessTokenIdEx != expected->accessTokenIdEx)) {
++        return ERR_APPEXECFWK_CLONE_UNINSTALL_INTERNAL_ERROR;
++    }
+     uid_ = it->second.uid;
+     accessTokenId_ = it->second.accessTokenId;
+     versionCode_ = info.GetVersionCode();
+@@ -381,6 +416,19 @@
+     appIdentifier_ = info.GetAppIdentifier();
+     if (!AbilityManagerHelper::UninstallApplicationProcesses(bundleName, uid_, false, appIndex)) {
+         APP_LOGE("fail to kill running application");
++    }
++    const auto keepDataOption = destroyAppCloneParam.parameters.find(ServiceConstants::BMS_PARA_CLONE_IS_KEEP_DATA);
++    const bool keepData = keepDataOption != destroyAppCloneParam.parameters.end() &&
++        keepDataOption->second == ServiceConstants::BMS_TRUE;
++    // Keep an account removal's clone registered until its synchronous data cleanup succeeds.
++    // A retry must still see the clone if Installd failed.
++    const bool cleanBeforeUnregister = expected != nullptr && !keepData;
++    if (cleanBeforeUnregister) {
++        const ErrCode cleanup = RemoveCloneDataDir(bundleName, userId, appIndex, sync);
++        if (cleanup != ERR_OK) {
++            APP_LOGW("Account clone data cleanup failed for appIndex %{public}d", appIndex);
++            return cleanup;
++        }
+     }
+     if (dataMgr_->RemoveCloneBundle(bundleName, userId, appIndex)) {
+         APP_LOGE("RemoveCloneBundle failed");
+@@ -397,9 +445,8 @@
+     }
+ #endif
+ 
+-    auto iter = destroyAppCloneParam.parameters.find(ServiceConstants::BMS_PARA_CLONE_IS_KEEP_DATA);
+-    if (iter == destroyAppCloneParam.parameters.end() || iter->second != ServiceConstants::BMS_TRUE) {
+-        if (RemoveCloneDataDir(bundleName, userId, appIndex, sync) != ERR_OK) {
++    if (!keepData) {
++        if (!cleanBeforeUnregister && RemoveCloneDataDir(bundleName, userId, appIndex, sync) != ERR_OK) {
+             APP_LOGW("RemoveCloneDataDir failed");
+         }
+         RemoveEl5Dir(userInfo, userId, appIndex);

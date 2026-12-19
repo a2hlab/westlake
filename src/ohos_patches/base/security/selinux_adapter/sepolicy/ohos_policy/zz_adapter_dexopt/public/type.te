@@ -1,0 +1,24 @@
+# Copyright (c) 2026 adapter project
+#
+# Type for the install-time dexopt output (base.odex / base.vdex and the
+# dex2oat.log beside them), living at
+#   /data/app/el1/bundle/public/<pkg>/android/oat/<isa>/
+#
+# It cannot be the generic data_app_el1_file: OH forbids every domain except
+# the installer from writing that type
+#   (ohos_policy/bundlemanager/.../installs.te:
+#    neverallow { domain -installs ... } data_app_el1_file:file { write };)
+# and the compiler must not run inside the installer domain.  OH solves the
+# same problem for its own AOT output with a dedicated type
+#   (ohos_policy/arkcompiler/ets_runtime/public/type.te:
+#    type data_app_el1_arkcache, file_attr, data_file_attr;)
+# and AOSP does the same with dalvikcache_data_file.  This is that type for the
+# Android side.
+type data_app_el1_androidoat, file_attr, data_file_attr;
+
+# ART profiles (dexopt design 6.3): /data/misc/profiles/{cur/<n>/<pkg>,ref/<pkg>}.
+# Mirrors AOSP user_profile_data_file.  Written by the app itself (ProfileSaver,
+# androidx.profileinstaller -> cur), by profman/dex2oat in the dex2oat domain
+# (ref), and created/labelled by installd.  data_file_attr so hap_domain may
+# write it (hap_domain.te forbids writes to { file_attr -data_file_attr }).
+type data_misc_androidprof, file_attr, data_file_attr;

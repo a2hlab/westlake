@@ -1,0 +1,23 @@
+# oh-shim patch - add missing standard include(s) to
+# foundation/graphic/graphic_surface/interfaces/inner_api/surface_hdrs/surface_type.h
+#
+# Added: <cmath>, <limits>
+#
+# The file uses those templates but never includes their headers; it
+# compiles in the OH tree only via transitive includes of OH's libc++
+# header layout. AOSP libc++ (external/libcxx) forward-declares them in
+# <iosfwd> only, so the shim build surfaces the latent bug. Pure include
+# hygiene, zero semantic change.
+#
+# Generated mechanically by build/tools/gen_missing_include_patch.py
+--- a/foundation/graphic/graphic_surface/interfaces/inner_api/surface_hdrs/surface_type.h	2026-08-05 15:22:41.996107279 +0800
++++ b/foundation/graphic/graphic_surface/interfaces/inner_api/surface_hdrs/surface_type.h	2026-08-05 15:28:03.466221769 +0800
+@@ -20,6 +20,8 @@
+ #include <string>
+ #include <vector>
+ #include <graphic_common.h>
++#include <cmath>
++#include <limits>
+ 
+ namespace OHOS {
+ #define SURFACE_MAX_USER_DATA_COUNT 1000

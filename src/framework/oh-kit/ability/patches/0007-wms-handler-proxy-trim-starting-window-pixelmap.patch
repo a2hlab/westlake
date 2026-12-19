@@ -1,0 +1,86 @@
+# oh-shim/ability patch 0007 - method-level trim of the two
+# WindowManagerServiceHandlerProxy::StartingWindow overloads.
+# 7.0.0.39 writes the starting-window PixelMap through PixelMapBridge, which
+# dlopens the musl libimage_native_wrap.z.so at runtime - not loadable into the
+# single-Bionic app process.  StartingWindow is an AMS->WMS server-side call;
+# the adapter has no caller (no WindowManagerServiceHandler reference in
+# framework/ outside oh-kit pristine).  The TU itself stays: the compiled
+# ability_manager_proxy.cpp references IWindowManagerServiceHandler.
+# NOT a stub: the trimmed bodies log at ERROR and send nothing, so a future
+# caller fails loudly.  Same basis as patch 0003 (user decision 2026-11-04).
+# Added 2026-11-04 against OH 7.0.0.39.
+--- a/foundation/ability/ability_runtime/interfaces/inner_api/ability_manager/src/window_manager_service_handler_proxy.cpp
++++ b/foundation/ability/ability_runtime/interfaces/inner_api/ability_manager/src/window_manager_service_handler_proxy.cpp
+@@ -83,55 +83,28 @@
+ void WindowManagerServiceHandlerProxy::StartingWindow(sptr<AbilityTransitionInfo> info,
+     std::shared_ptr<Media::PixelMap> pixelMap, uint32_t bgColor)
+ {
+-    TAG_LOGD(AAFwkTag::ABILITYMGR, "called");
+-    MessageParcel data;
+-    if (!data.WriteInterfaceToken(IWindowManagerServiceHandler::GetDescriptor())) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "Failed to write token");
+-        return;
+-    }
+-    if (!data.WriteParcelable(info.GetRefPtr())) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "Write info failed");
+-        return;
+-    }
+-    if (!PixelMapBridge::GetInstance().WritePixelMapToParcel(pixelMap.get(), &data)) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "Write pixelMap failed");
+-        return;
+-    }
+-    if (!data.WriteUint32(bgColor)) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "Failed to write bgColor");
+-        return;
+-    }
+-    MessageParcel reply;
+-    MessageOption option(MessageOption::TF_ASYNC);
+-    int error = SendTransactCmd(WMSCmd::ON_COLD_STARTING_WINDOW, data, reply, option);
+-    if (error != ERR_OK) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "SendRequest error: %{public}d", error);
+-    }
++    /* oh-shim trim (patch 0007): .39 writes the PixelMap through
++     * PixelMapBridge (dlopen of the musl libimage_native_wrap.z.so), which
++     * cannot load into the Bionic app process; AMS->WMS starting-window
++     * call, the adapter never calls it (same basis as patch 0003). */
++    (void)info;
++    (void)pixelMap;
++    (void)bgColor;
++    TAG_LOGE(AAFwkTag::ABILITYMGR, "StartingWindow unavailable in oh-shim build");
++    return;
+ }
+ 
+ void WindowManagerServiceHandlerProxy::StartingWindow(sptr<AbilityTransitionInfo> info,
+     std::shared_ptr<Media::PixelMap> pixelMap)
+ {
+-    TAG_LOGD(AAFwkTag::ABILITYMGR, "called");
+-    MessageParcel data;
+-    if (!data.WriteInterfaceToken(IWindowManagerServiceHandler::GetDescriptor())) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "Write token failed");
+-        return;
+-    }
+-    if (!data.WriteParcelable(info.GetRefPtr())) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "Write info failed");
+-        return;
+-    }
+-    if (!PixelMapBridge::GetInstance().WritePixelMapToParcel(pixelMap.get(), &data)) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "Failed to write pixelMap");
+-        return;
+-    }
+-    MessageParcel reply;
+-    MessageOption option(MessageOption::TF_ASYNC);
+-    int error = SendTransactCmd(WMSCmd::ON_HOT_STARTING_WINDOW, data, reply, option);
+-    if (error != ERR_OK) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "SendRequest error: %{public}d", error);
+-    }
++    /* oh-shim trim (patch 0007): .39 writes the PixelMap through
++     * PixelMapBridge (dlopen of the musl libimage_native_wrap.z.so), which
++     * cannot load into the Bionic app process; AMS->WMS starting-window
++     * call, the adapter never calls it (same basis as patch 0003). */
++    (void)info;
++    (void)pixelMap;
++    TAG_LOGE(AAFwkTag::ABILITYMGR, "StartingWindow unavailable in oh-shim build");
++    return;
+ }
+ 
+ void WindowManagerServiceHandlerProxy::CancelStartingWindow(sptr<IRemoteObject> abilityToken)

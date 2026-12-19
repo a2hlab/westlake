@@ -1,0 +1,56 @@
+# ============================================================================
+# oh-shim module manifest — eventhandler
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: oh_interface_bionic_impl_design_v2.html §2.1 (framework) / §3.3-G
+#
+# Not an IPC module: a base library. It lands before window_manager because
+# the wm client (dm/src/display.cpp, utils/src/vsync_station.cpp) and the MMI
+# consumer both need a real EventRunner/EventHandler at LINK level.
+# ============================================================================
+
+SHIM_NAME=eventhandler
+SHIM_SA_ID=-
+SHIM_TOKEN=-
+
+SHIM_OUTBOUND=()
+SHIM_REVERSE=()
+SHIM_VALUES=("EventRunner" "EventHandler" "InnerEvent" "FileDescriptorListener")
+
+SHIM_TRIMS=(
+    "B2 event_queue_ffrt.cpp + ffrt_descriptor_listener.cpp: the ffrt-backed
+     queue. OH gates it behind eventhandler_ffrt_usage / FFRT_USAGE_ENABLE and
+     shim builds never define it, so the epoll queue is the only path."
+)
+
+SHIM_DEPS=(utils hilog begetutil ipc)   # ipc carries the hitracechain client (HiTraceId)
+
+EHROOT=base/notification/eventhandler
+
+SHIM_SRC_GLOBS=(
+    "$EHROOT/frameworks/eventhandler/src/*.cpp"
+)
+
+SHIM_SRC_EXCLUDE=(
+    event_queue_ffrt.cpp             # B2: ffrt queue, gated off (see trim note)
+    ffrt_descriptor_listener.cpp     # B2: its listener half
+)
+
+SHIM_INC_TREES=(
+    "$EHROOT/interfaces/inner_api"
+    "$EHROOT/frameworks/eventhandler/include"
+)
+
+SHIM_INC_DIRS=(
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include/syspara"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace"
+)
+
+# Device-platform gate (OH device builds always set it). ffrt / hichecker /
+# hitrace-meter / res-sched gates stay undefined, matching the trims above.
+SHIM_DEFINES=(-D__OHOS__)
+SHIM_EXCEPTIONS=0

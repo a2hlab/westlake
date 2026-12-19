@@ -1,0 +1,228 @@
+# R-ADP-074 A-1: every IWifiManager.aidl method (AOSP 17), the check WifiServiceImpl performs first, and the A-1 answer for an ordinary app with Wi-Fi DISABLED.
+# Generated with WifiManagerAdapter.java; tool/tests/host_wifi_test.py checks both against the AIDL and each other.
+# columns: method, WifiServiceImpl decl line, oneway, status (A-1 exact for the modelled state | A-2 not fully determined, logged [PARTIAL]), AOSP check, A-1 result, WifiLogic calls in order, note
+isFeatureSupported	3822		A-1	enforceAccessPermission	false	enforceAccessPermission	no chip ever reported a feature: ActiveModeWarden.mSupportedFeatureSet empty
+getWifiActivityEnergyInfoAsync	3835	oneway	A-1	IAE listener; enforceAccessPermission (oneway)	listener.onWifiActivityEnergyInfo(null)	checkArgument,enforceAccessPermission	
+setNetworkSelectionConfig	4071		A-1	IAE null/invalid; MANAGE_WIFI_NETWORK_SELECTION|NETWORK_SETTINGS (uid)	SecurityException	checkArgument,checkArgument,denyUnlessUid,privileged	
+getNetworkSelectionConfig	4105		A-1	IAE listener; MANAGE_WIFI_NETWORK_SELECTION|NETWORK_SETTINGS (uid)	SecurityException	checkArgument,denyUnlessUid,privileged	
+setThirdPartyAppEnablingWifiConfirmationDialogEnabled	4153		A-1	NETWORK_SETTINGS|NETWORK_SETUP_WIZARD (uid)	SecurityException	denyUnlessUid,privileged	
+isThirdPartyAppEnablingWifiConfirmationDialogEnabled	4183		A-1	NETWORK_SETTINGS|NETWORK_SETUP_WIZARD (uid)	SecurityException	denyUnlessUid,privileged	
+setScreenOnScanSchedule	4198		A-1	IAE arguments; MANAGE_WIFI_NETWORK_SELECTION|NETWORK_SETTINGS (uid)	SecurityException	checkArgument,checkArgument,checkArgument,checkArgument,denyUnlessUid,privileged	
+setOneShotScreenOnConnectivityScanDelayMillis	4269		A-1	IAE delay; MANAGE_WIFI_NETWORK_SELECTION|NETWORK_SETTINGS (uid)	SecurityException	checkArgument,denyUnlessUid,privileged	
+getConfiguredNetworks	3898		A-1	enforceAccessPermission; checkPackage; enforceCanAccessScanResults unless callerNetworksOnly (DO/PO/privileged)	empty list (no saved network)	getConfiguredNetworks	
+getPrivilegedConfiguredNetworks	3978		A-1	READ_WIFI_CREDENTIAL; enforceAccessPermission	SecurityException	enforceReadCredentialPermission,enforceAccessPermission,privileged	
+getPrivilegedConnectedNetwork	4025		A-1	READ_WIFI_CREDENTIAL; enforceAccessPermission	SecurityException (networkId < 0 -> null past it)	enforceReadCredentialPermission,enforceAccessPermission,privileged	
+setSsidsAllowlist	4324		A-1	checkPackage; NETWORK_SETTINGS|DO/PO|MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	checkPackage,denyUnlessUid,privileged	
+getSsidsAllowlist	4348		A-1	checkPackage; NETWORK_SETTINGS|DO/PO|MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	checkPackage,denyUnlessUid,privileged	
+getMatchingOsuProviders	4375		A-1	isSettingsOrSuw	SecurityException	requireSettingsOrSuw,privileged	
+getMatchingPasspointConfigsForOsuProviders	4399		A-1	isSettingsOrSuw	SecurityException	requireSettingsOrSuw,privileged	
+addOrUpdateNetwork	4512		A-2	enforceChangePermission; checkPackage; BSSID allowlist; isTargetSdkLessThanQOrPrivileged	-1 (Q+: exact; pre-Q: AOSP saves the network, not modelled)	enforceChangePermission,checkPackage,isPrivilegedSystemOrAdmin,isTargetSdkLessThanQOrPrivileged,a2	appId SYSTEM_UID attribution branch (:4519) unreachable for app uids
+addOrUpdateNetworkPrivileged	4484		A-2	checkPackage; privileged|DO/PO|system app	SecurityException; system app: STATUS_ADD_WIFI_CONFIG_FAILURE (not modelled)	checkPackage,isPrivilegedSystemOrAdmin,a2	
+addOrUpdatePasspointConfiguration	5472		A-2	enforceChangePermission; checkPackage; isTargetSdkLessThanROrPrivileged	false (R+: exact; pre-R: AOSP installs the profile, not modelled)	enforceChangePermission,checkPackage,isTargetSdkLessThanROrPrivileged,a2	
+removePasspointConfiguration	5531		A-1	checkPackage	false (no provider installed)	checkPackage	
+getPasspointConfigurations	5566		A-1	checkPackage	empty list (no provider installed)	checkPackage	
+getWifiConfigsForPasspointProfiles	4428		A-1	isSettingsOrSuw	SecurityException	requireSettingsOrSuw,privileged	
+queryPasspointIcon	5590		A-1	enforceAccessPermission	void (DefaultClientModeManager.syncQueryPasspointIcon no-op)	enforceAccessPermission	
+matchProviderWithCurrentNetwork	5604		A-1	none	0 (AOSP stub value)		
+removeNetwork	4707		A-1	enforceChangePermission; checkPackage; isTargetSdkLessThanQOrPrivileged	false (no saved network)	legacyNetworkCall	
+removeNonCallerConfiguredNetworks	4725		A-1	CHANGE_WIFI_STATE (throws); checkPackage; organization-owned device admin	SecurityException	requireChangePermission,checkPackage,requireOrganizationOwnedDeviceAdmin,privileged	
+enableNetwork	4787		A-1	enforceChangePermission; IAE null package; checkPackage; isTargetSdkLessThanQOrPrivileged	false (no saved network)	legacyNetworkCall	
+disableNetwork	4846		A-1	enforceChangePermission; checkPackage; isTargetSdkLessThanQOrPrivileged	false (no saved network)	legacyNetworkCall	
+allowAutojoinGlobal	5000		A-1	NETWORK_SETTINGS|MANAGE_WIFI_NETWORK_SELECTION|admin (uid)	SecurityException	denyUnlessUid,privileged	
+queryAutojoinGlobal	5036		A-1	IAE listener; NETWORK_SETTINGS|MANAGE_WIFI_NETWORK_SELECTION|DO/PO (uid)	SecurityException	checkArgument,denyUnlessUid,privileged	
+allowAutojoin	5062		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,privileged	
+allowAutojoinPasspoint	5115		A-1	enforceNetworkSettingsPermission; IAE fqdn	SecurityException	enforceNetworkSettingsPermission,checkArgument,privileged	
+setMacRandomizationSettingPasspointEnabled	5181		A-1	enforceNetworkSettingsPermission; IAE fqdn	SecurityException	enforceNetworkSettingsPermission,checkArgument,privileged	
+setPasspointMeteredOverride	5201		A-1	enforceNetworkSettingsPermission; IAE fqdn	SecurityException	enforceNetworkSettingsPermission,checkArgument,privileged	
+startScan	1272		A-1	enforceChangePermission; checkPackage; enforceCanAccessScanResults (SecurityException -> false)	false (scanning disabled)	startScan	the scan-failure broadcast to the package is not sent (A-2 item)
+getScanResults	5346		A-1	enforceAccessPermission; enforceCanAccessScanResults (SecurityException -> null)	empty list / null	getScanResults	
+getChannelData	5378		A-2	IAE listener; enforceNearbyDevicesPermission	listener.onResult(empty list)	checkArgument,enforceNearby,a2	
+getBssidBlocklist	5134		A-1	IAE ssids/listener; NETWORK_SETTINGS|NETWORK_SETUP_WIZARD (uid)	SecurityException	checkArgument,checkArgument,denyUnlessUid,privileged	
+disconnect	3732		A-1	enforceChangePermission; checkPackage; isTargetSdkLessThanQOrPrivileged	false (Q+) / true (pre-Q: posted to DefaultClientModeManager, a no-op)	legacyNetworkCall	
+reconnect	3757		A-1	enforceChangePermission; checkPackage; isTargetSdkLessThanQOrPrivileged	false (Q+) / true (pre-Q: posted to DefaultClientModeManager, a no-op)	legacyNetworkCall	
+reassociate	3779		A-1	enforceChangePermission; checkPackage; isTargetSdkLessThanQOrPrivileged	false (Q+) / true (pre-Q: posted to DefaultClientModeManager, a no-op)	legacyNetworkCall	
+getConnectionInfo	5262		A-1	enforceAccessPermission; checkPackage	new WifiInfo() (AOSP defaults)	getConnectionInfo	
+setWifiEnabled	1681		A-2	enforceChangePermission; checkPackage; third-party targetSdk >= Q -> false	false (pre-Q / privileged: [PARTIAL], AOSP would toggle)	setWifiEnabled	
+getWifiEnabledState	1973		A-1	enforceAccessPermission	WIFI_STATE_DISABLED (1)	getWifiEnabledState	
+addWifiStateChangedListener	1992		A-1	enforceAccessPermission; IAE listener	registered; one onWifiStateChanged() as AOSP	enforceAccessPermission,checkArgument,register	
+removeWifiStateChangedListener	2007		A-1	enforceAccessPermission; IAE listener	unregistered	enforceAccessPermission,checkArgument,unregister	
+registerDriverCountryCodeChangedListener	5623		A-2	IAE listener; checkPackage; coarse location in manifest	registered; AOSP's first onDriverCountryCodeChanged(driver code) not sent	checkArgument,checkPackage,enforceLocationPermissionInManifest,register,a2	
+unregisterDriverCountryCodeChangedListener	5675		A-1	IAE listener	unregistered	checkArgument,unregister	
+addWifiNetworkStateChangedListener	1913		A-1	IAE listener; enforceNetworkSettingsPermission	SecurityException	checkArgument,enforceNetworkSettingsPermission,register	
+removeWifiNetworkStateChangedListener	1933		A-1	IAE listener	unregistered	checkArgument,unregister	
+getCountryCode	5703		A-2	checkPackage; NETWORK_SETTINGS (uid) or coarse location	SecurityException; else null (country code source not modelled)	checkPackage,checkNetworkSettingsUid,checkCallersCoarseLocationPermission,a2	
+setOverrideCountryCode	5724		A-1	MANAGE_WIFI_COUNTRY_CODE	SecurityException	enforce,privileged	
+clearOverrideCountryCode	5750		A-1	MANAGE_WIFI_COUNTRY_CODE	SecurityException	enforce,privileged	
+setDefaultCountryCode	5771		A-1	MANAGE_WIFI_COUNTRY_CODE	SecurityException	enforce,privileged	
+is24GHzBandSupported	5792		A-1	none	true (config_wifi24ghzSupport default true)		
+is5GHzBandSupported	5809		A-1	none	false (config false, no band reported)		
+is6GHzBandSupported	5825		A-1	none	false (config false, no band reported)		
+is60GHzBandSupported	5841		A-1	none	false (config false, no band reported)		
+isWifiStandardSupported	5861		A-1	none	false (DefaultClientModeManager)		
+getDhcpInfo	5874		A-1	enforceAccessPermission; checkPackage	new DhcpInfo() (all zero)	enforceAccessPermission,checkPackage	
+setScanAlwaysAvailable	3695		A-1	enforceNetworkSettingsPermission; checkPackage	SecurityException	enforceNetworkSettingsPermission,checkPackage,privileged	
+isScanAlwaysAvailable	3720		A-2	enforceAccessPermission	false (Settings.Global wifi_scan_always_enabled not read)	enforceAccessPermission,a2	
+acquireWifiLock	6409		A-1	NPE null package; WAKE_LOCK; IAE lock mode	true / false (binder already holds a lock)	acquireWifiLock	WorkSource attribution is A-2
+updateWifiLockWorkSource	6436		A-1	UPDATE_DEVICE_STATS; IAE lock not active	SecurityException	updateWifiLockWorkSource	
+releaseWifiLock	6456		A-1	WAKE_LOCK	true / false (no lock for that binder)	releaseWifiLock	
+initializeMulticastFiltering	6468		A-1	CHANGE_WIFI_MULTICAST_STATE	void (no primary ClientModeManager)	enforceMulticastChangePermission	
+isMulticastEnabled	6492		A-2	enforceAccessPermission	true while a multicast lock is held	isMulticastEnabled,a2	lock owners taken as active: uid importance transitions not modelled
+acquireMulticastLock	6475		A-1	CHANGE_WIFI_MULTICAST_STATE	void (lock tracked)	acquireMulticastLock	
+releaseMulticastLock	6484		A-1	CHANGE_WIFI_MULTICAST_STATE	void (last matching lock removed)	releaseMulticastLock	
+updateInterfaceIpState	2049		A-1	enforceNetworkStackPermission	SecurityException	enforceNetworkStackPermission,privileged	
+isDefaultCoexAlgorithmEnabled	2063		A-1	none	false (config_wifiDefaultCoexAlgorithmEnabled default)		
+setCoexUnsafeChannels	2075		A-1	WIFI_UPDATE_COEX_UNSAFE_CHANNELS	SecurityException	enforce,checkArgument,privileged	
+registerCoexCallback	2099		A-1	WIFI_ACCESS_COEX_UNSAFE_CHANNELS; IAE callback	SecurityException	enforce,checkArgument,register	
+unregisterCoexCallback	2141		A-1	WIFI_ACCESS_COEX_UNSAFE_CHANNELS; IAE callback	SecurityException	enforce,checkArgument,unregister	
+startSoftAp	2164		A-1	enforceNetworkStackPermission; checkPackage	SecurityException	enforceNetworkStackPermission,checkPackage,privileged	
+startTetheredHotspot	2219		A-1	enforceNetworkStackPermission; checkPackage	SecurityException	enforceNetworkStackPermission,checkPackage,privileged	
+startTetheredHotspotRequest	2248		A-1	IAE request/callback; enforceNetworkStackPermission; checkPackage	SecurityException	checkArgument,checkArgument,enforceNetworkStackPermission,checkPackage,privileged	
+stopSoftAp	2373		A-1	enforceNetworkStackPermission	SecurityException	enforceNetworkStackPermission,privileged	
+validateSoftApConfiguration	2126		A-2	none	false (WifiApConfigStore.validateApWifiConfiguration not ported)	a2	
+startLocalOnlyHotspot	3362		A-2	checkPackage; enforceChangePermission; location (pre-T) / nearby devices (T+)	ERROR_GENERIC (AOSP registers, then fails without a soft-AP chip)	checkPackage,enforceChangePermission,isPlatformOrTargetSdkLessThanT,enforceLocationPermission,isLocationModeEnabled,enforceNearby,isPlatformOrTargetSdkLessThanT,requireSettingsOrSuw,enforceNearby,a2	
+stopLocalOnlyHotspot	3454		A-1	none	void (no hotspot for this pid)		
+registerLocalOnlyHotspotSoftApCallback	3472		A-2	IAE callback; enforceNearbyDevicesPermission	registered; AOSP's initial state callbacks not sent	checkArgument,enforceNearby,register,a2	
+unregisterLocalOnlyHotspotSoftApCallback	3501		A-2	IAE callback; enforceNearbyDevicesPermission	unregistered	checkArgument,enforceNearby,a2,unregister	
+startWatchLocalOnlyHotspot	3535		A-1	enforceNetworkSettingsPermission	SecurityException / UnsupportedOperationException	enforceNetworkSettingsPermission	
+stopWatchLocalOnlyHotspot	3546		A-1	enforceNetworkSettingsPermission	SecurityException / UnsupportedOperationException	enforceNetworkSettingsPermission	
+getWifiApEnabledState	2028		A-1	enforceAccessPermission	WIFI_AP_STATE_DISABLED (11)	enforceAccessPermission	
+getWifiApConfiguration	3560		A-1	enforceAccessPermission; OVERRIDE_WIFI_CONFIG (uid)	SecurityException	enforceAccessPermission,denyUnlessUid,privileged	
+getSoftApConfiguration	3587		A-1	OVERRIDE_WIFI_CONFIG|NETWORK_SETTINGS (uid)	SecurityException	denyUnlessUid,privileged	
+queryLastConfiguredTetheredApPassphraseSinceBoot	3607		A-1	IAE listener; NETWORK_SETTINGS (uid)	SecurityException	checkArgument,denyUnlessUid,privileged	
+setWifiApConfiguration	3633		A-1	enforceChangePermission; checkPackage; OVERRIDE_WIFI_CONFIG (uid)	false / SecurityException	enforceChangePermission,checkPackage,denyUnlessUid,privileged	
+setSoftApConfiguration	3666		A-1	checkPackage; OVERRIDE_WIFI_CONFIG|NETWORK_SETTINGS (uid)	SecurityException	checkPackage,denyUnlessUid,privileged	
+enableTdls	5987		A-1	IAE address	void (no TDLS without a ClientModeManager)	checkArgument	
+enableTdlsWithRemoteIpAddress	6004		A-1	NPE address/listener	listener.onResult(false) (ClientModeDefaults)	checkNotNull,checkNotNull	
+enableTdlsWithMacAddress	6031		A-1	IAE address	void (no TDLS)	checkArgument	
+enableTdlsWithRemoteMacAddress	6051		A-1	NPE address/listener	listener.onResult(false) (ClientModeDefaults)	checkNotNull,checkNotNull	
+isTdlsOperationCurrentlyAvailable	6082		A-1	NPE listener	listener.onResult(false) (ClientModeDefaults)	checkNotNull	
+getMaxSupportedConcurrentTdlsSessions	6102		A-1	NPE listener	callback.onResult(-1) (ClientModeDefaults)	checkNotNull	
+getNumberOfEnabledTdlsSessions	6124		A-1	NPE listener	callback.onResult(0) (ClientModeDefaults)	checkNotNull	
+getCurrentNetworkWpsNfcConfigurationToken	1343		A-1	enforceNetworkStackPermission	SecurityException (null past it)	enforceNetworkStackPermission	
+enableVerboseLogging	6501		A-1	enforceAccessPermission; NETWORK_SETTINGS|DUMP	SecurityException	enforceAccessPermission,denyUnlessCalling,privileged	
+getVerboseLoggingLevel	6590		A-1	none	VERBOSE_LOGGING_LEVEL_DISABLED (0)		only NETWORK_SETTINGS / DUMP holders can enable it
+disableEphemeralNetwork	6143		A-1	CHANGE_WIFI_STATE; checkPackage; isPrivileged -> else return	void	enforce,checkPackage,isPrivileged,privileged	
+factoryReset	6608		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,privileged	
+getCurrentNetwork	6700		A-1	isSettingsOrSuw	SecurityException (null past it: not connected)	requireSettingsOrSuw	
+retrieveBackupData	6776		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,privileged	
+restoreBackupData	6858		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,privileged	
+retrieveSoftApBackupData	6871		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,privileged	
+restoreSoftApBackupData	6889		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,privileged	
+restoreSupplicantBackupData	6911		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,privileged	
+startSubscriptionProvisioning	6926		A-1	IAE provider/callback; isSettingsOrSuw	SecurityException	checkArgument,checkArgument,requireSettingsOrSuw,privileged	
+registerSoftApCallback	3269		A-1	IAE callback; OVERRIDE_WIFI_CONFIG|NETWORK_SETTINGS|MAINLINE_NETWORK_STACK	SecurityException	checkArgument,denyUnlessCalling,register,privileged	
+unregisterSoftApCallback	3306		A-1	OVERRIDE_WIFI_CONFIG|NETWORK_SETTINGS|MAINLINE_NETWORK_STACK	SecurityException	denyUnlessCalling,unregister	
+addWifiVerboseLoggingStatusChangedListener	7417		A-1	IAE listener; enforceAccessPermission	registered	checkArgument,enforceAccessPermission,register	
+removeWifiVerboseLoggingStatusChangedListener	7436		A-1	IAE listener; enforceAccessPermission	unregistered	checkArgument,enforceAccessPermission,unregister	
+addOnWifiUsabilityStatsListener	7456		A-1	IAE listener; WIFI_UPDATE_USABILITY_STATS_SCORE	SecurityException	checkArgument,enforce,register	
+removeOnWifiUsabilityStatsListener	7481		A-1	IAE listener; WIFI_UPDATE_USABILITY_STATS_SCORE	SecurityException	checkArgument,enforce,unregister	
+registerTrafficStateCallback	6957		A-1	IAE callback; enforceNetworkSettingsPermission	SecurityException	checkArgument,enforceNetworkSettingsPermission,register	
+unregisterTrafficStateCallback	6980		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,unregister	
+registerNetworkRequestMatchCallback	7010		A-1	IAE callback; enforceNetworkSettingsPermission	SecurityException	checkArgument,enforceNetworkSettingsPermission,register	
+unregisterNetworkRequestMatchCallback	7035		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,unregister	
+addNetworkSuggestions	7057		A-2	enforceChangePermission (APP_DISALLOWED)	SUCCESS for null; else ERROR_INTERNAL (suggestions not stored)	addNetworkSuggestions	
+removeNetworkSuggestions	7121		A-1	enforceChangePermission (APP_DISALLOWED); action check	SUCCESS for null; ERROR_REMOVE_INVALID (none stored)	removeNetworkSuggestions	
+getNetworkSuggestions	7155		A-1	AppOps checkPackage; enforceAccessPermission	empty list (none stored)	getNetworkSuggestions	
+getFactoryMacAddresses	7174		A-1	NETWORK_SETTINGS (uid)	SecurityException (empty array past it: no factory MAC)	denyUnlessUid	
+setDeviceMobilityState	7202		A-1	WIFI_SET_DEVICE_MOBILITY_STATE	SecurityException	enforce,privileged	
+startDppAsConfiguratorInitiator	7262		A-1	IAE arguments; checkPackage; AppOps checkPackage; isSettingsOrSuw	SecurityException	checkArgument,checkArgument,checkArgument,checkArgument,checkPackage,appOpsCheckPackage,callingUid,requireSettingsOrSuw,privileged	
+startDppAsEnrolleeInitiator	7306		A-1	IAE arguments; isSettingsOrSuw	SecurityException	checkArgument,checkArgument,checkArgument,requireSettingsOrSuw,privileged	
+startDppAsEnrolleeResponder	7346		A-1	IAE arguments; isSettingsOrSuw	SecurityException	checkArgument,checkArgument,requireSettingsOrSuw,privileged	
+stopDppSession	7397		A-1	isSettingsOrSuw	SecurityException	requireSettingsOrSuw,privileged	
+updateWifiUsabilityScore	7504		A-1	WIFI_UPDATE_USABILITY_STATS_SCORE	SecurityException	enforce,privileged	
+connect	7566	oneway	A-1	isPrivileged (or NFC uid) (oneway)	SecurityException swallowed as Binder does for oneway	isPrivileged,callingUid,checkArgument,privileged	
+save	7753	oneway	A-1	isPrivileged (oneway)	SecurityException swallowed as Binder does for oneway	requirePrivileged,checkArgument,privileged	
+forget	7788	oneway	A-1	isPrivileged (oneway)	SecurityException swallowed as Binder does for oneway	requirePrivileged,privileged	
+registerScanResultsCallback	7827		A-1	IAE callback; enforceAccessPermission	registered (no scan, no event)	checkArgument,enforceAccessPermission,register	
+unregisterScanResultsCallback	7846		A-1	IAE callback; enforceAccessPermission	unregistered	checkArgument,enforceAccessPermission,unregister	
+registerSuggestionConnectionStatusListener	7866		A-1	IAE listener; checkPackage; enforceAccessPermission; FINE location in manifest	registered (no suggestion connects, no event)	checkArgument,checkPackage,enforceAccessPermission,enforceLocationPermissionInManifest,register	
+unregisterSuggestionConnectionStatusListener	7893		A-1	IAE listener; enforceAccessPermission; checkPackage	unregistered	checkArgument,enforceAccessPermission,checkPackage,unregister	
+addLocalOnlyConnectionStatusListener	7915		A-1	IAE listener; checkPackage; enforceAccessPermission	registered (no event)	checkArgument,checkPackage,enforceAccessPermission,register	
+removeLocalOnlyConnectionStatusListener	7946		A-1	IAE listener; checkPackage	unregistered	checkArgument,checkPackage,unregister	
+addLocalOnlyDisconnectionStatusListener	7967		A-1	NPE listener/package; enforceAccessPermission; checkPackage; REQUEST_COMPANION_PROFILE_AUTOMOTIVE_PROJECTION (uid)	SecurityException / registered	checkNotNull,checkNotNull,enforceAccessPermission,checkPackage,denyUnlessUid,register	
+removeLocalOnlyDisconnectionStatusListener	8000		A-1	NPE listener/package; checkPackage	unregistered	checkNotNull,checkNotNull,checkPackage,unregister	
+calculateSignalLevel	8014		A-1	none	RssiUtil level for config_wifiRssiLevelThresholds {-88,-77,-66,-55}	calculateSignalLevel	
+getWifiConfigForMatchedNetworkSuggestionsSharedWithUser	4457		A-1	isSettingsOrSuw	SecurityException	requireSettingsOrSuw,privileged	
+setWifiConnectedNetworkScorer	8165		A-1	IAE binder/scorer; WIFI_UPDATE_USABILITY_STATS_SCORE	SecurityException	checkArgument,checkArgument,enforce,privileged	
+clearWifiConnectedNetworkScorer	8190		A-1	WIFI_UPDATE_USABILITY_STATS_SCORE	SecurityException	enforce,privileged	
+setExternalPnoScanRequest	8057		A-1	argument checks; checkPackage; REQUEST_COMPANION_PROFILE_AUTOMOTIVE_PROJECTION and FINE in manifest (uid)	SecurityException / callback.onRegisterFailed(PNO_NOT_SUPPORTED)	checkArgument,checkArgument,checkArgument,checkArgument,checkArgument,checkPackage,denyUnlessUid,denyUnlessUid	automotive projection permission is signature|privileged: unreachable for apps
+setPnoScanEnabled	8022		A-1	NETWORK_SETTINGS|NETWORK_SETUP_WIZARD|MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	denyUnlessUid,privileged	
+clearExternalPnoScanRequest	8104		A-1	none	void (no request)		
+getLastCallerInfoForApi	8121		A-1	IAE listener/api; NETWORK_SETTINGS|NETWORK_STACK|MAINLINE_NETWORK_STACK (uid)	SecurityException	checkArgument,checkArgument,denyUnlessUid,privileged	
+getMatchingScanResults	5428		A-1	enforceAccessPermission; IAE suggestions; enforceCanAccessScanResults (SecurityException -> empty)	empty map (no scan results)	enforceAccessPermission,checkArgument,enforceCanAccessScanResults,callingUid,callingUid	
+setScanThrottleEnabled	8206		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,privileged	
+isScanThrottleEnabled	8218		A-1	enforceAccessPermission	true (WIFI_SCAN_THROTTLE_ENABLED default, never written)	enforceAccessPermission	
+getAllMatchingPasspointProfilesForScanResults	4301		A-1	isSettingsOrSuw	SecurityException	requireSettingsOrSuw,privileged	
+setAutoWakeupEnabled	8232		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,privileged	
+isAutoWakeupEnabled	8249		A-2	enforceAccessPermission	false (WakeupController setting not read)	enforceAccessPermission,a2	
+startRestrictingAutoJoinToSubscriptionId	4873		A-1	isSettingsOrSuw	SecurityException	requireSettingsOrSuw,privileged	
+stopRestrictingAutoJoinToSubscriptionId	4918		A-1	isSettingsOrSuw	SecurityException	requireSettingsOrSuw,privileged	
+addRestrictAutoJoinToSubIdCallback	4937		A-1	isSettingsOrSuw; NPE callback	SecurityException	requireSettingsOrSuw,checkNotNull,register	
+removeRestrictAutoJoinToSubIdCallback	4976		A-1	isSettingsOrSuw; enforceAccessPermission; NPE callback	SecurityException	requireSettingsOrSuw,enforceAccessPermission,checkNotNull,unregister	
+setCarrierNetworkOffloadEnabled	8266		A-1	isSettingsOrSuwOrCarrierProvisioner	SecurityException	requireSettingsOrSuwOrCarrierProvisioner,privileged	
+isCarrierNetworkOffloadEnabled	8287		A-2	enforceAccessPermission	unmerged: true (default); merged: false (mobile data state not read)	enforceAccessPermission,a2	
+registerSubsystemRestartCallback	1868		A-1	IAE callback; enforceAccessPermission	registered (no restart, no event)	checkArgument,enforceAccessPermission,register	
+unregisterSubsystemRestartCallback	1889		A-1	IAE callback; enforceAccessPermission	unregistered	checkArgument,enforceAccessPermission,unregister	
+restartWifiSubsystem	1948		A-1	RESTART_WIFI_SUBSYSTEM	SecurityException	enforceRestartWifiSubsystemPermission,privileged	
+addSuggestionUserApprovalStatusListener	8305		A-1	NPE listener; enforceAccessPermission; checkPackage	registered; onUserApprovalStatusChange(UNKNOWN / REJECTED_BY_USER) once as AOSP	checkNotNull,enforceAccessPermission,checkPackage,register,suggestionUserApprovalStatus	
+removeSuggestionUserApprovalStatusListener	8336		A-1	checkPackage	unregistered	checkPackage,unregister	
+setEmergencyScanRequestInProgress	8355		A-1	enforceNetworkStackPermission	SecurityException	enforceNetworkStackPermission,privileged	
+removeAppState	8366		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,privileged	
+setWifiScoringEnabled	8379		A-1	NETWORK_SETTINGS	SecurityException	enforce,privileged	
+flushPasspointAnqpCache	8551		A-1	checkPackage; DO/PO or NETWORK_SETTINGS|NETWORK_MANAGED_PROVISIONING|NETWORK_CARRIER_PROVISIONING	SecurityException	checkPackage,enforceAnyPermissionOf,privileged	
+getUsableChannels	8478		A-2	pre-U: location mode + LOCATION_HARDWARE (uid); U+: nearby devices with location	SecurityException; past it IAE (band) / UnsupportedOperationException (no HAL)	isPlatformOrTargetSdkLessThanU,isLocationModeEnabled,denyUnlessUid,enforceNearby,a2	
+isWifiPasspointEnabled	8568		A-2	enforceAccessPermission	true (WIFI_PASSPOINT_ENABLED default; boot-time load not modelled)	enforceAccessPermission,a2	
+setWifiPasspointEnabled	8583		A-1	isSettingsOrSuw	SecurityException	requireSettingsOrSuw,privileged	
+getStaConcurrencyForMultiInternetMode	8627		A-1	enforceAccessPermission	WIFI_MULTI_INTERNET_MODE_DISABLED (0)	enforceAccessPermission	
+setStaConcurrencyForMultiInternetMode	8648		A-1	isSettingsOrSuw	SecurityException	requireSettingsOrSuw,privileged	
+notifyMinimumRequiredWifiSecurityLevelChanged	8675		A-1	IAE level; MANAGE_DEVICE_ADMINS	SecurityException	checkArgument,denyUnlessCalling,privileged	DevicePolicyManager.WIFI_SECURITY_OPEN..ENTERPRISE_192 = 0..3
+notifyWifiSsidPolicyChanged	8717		A-1	IAE ssids; MANAGE_DEVICE_ADMINS	SecurityException	checkArgument,denyUnlessCalling,privileged	
+getOemPrivilegedWifiAdminPackages	8825		A-1	none	empty array (config_oemPrivilegedWifiAdminPackages)		
+replyToP2pInvitationReceivedDialog	8774		A-1	checkPackage(uid, WifiDialog APK)	SecurityException (no WifiDialog APK)	checkPackage,wifiDialogApkPkgName,privileged	
+replyToSimpleDialog	8756		A-1	checkPackage(uid, WifiDialog APK)	SecurityException (no WifiDialog APK)	checkPackage,wifiDialogApkPkgName,privileged	
+addCustomDhcpOptions	8794		A-1	NETWORK_SETTINGS|OVERRIDE_WIFI_CONFIG	SecurityException	enforceAnyPermissionOf,privileged	
+removeCustomDhcpOptions	8811		A-1	NETWORK_SETTINGS|OVERRIDE_WIFI_CONFIG	SecurityException	enforceAnyPermissionOf,privileged	
+reportCreateInterfaceImpact	8835		A-1	IAE arguments; enforceAccessPermission; MANAGE_WIFI_INTERFACES (uid)	SecurityException	checkArgument,checkArgument,checkArgument,enforceAccessPermission,denyUnlessUid,checkPackage,privileged	
+getMaxNumberOfChannelsPerRequest	8907		A-1	none	5 (config_wifiNetworkSpecifierMaxPreferredChannels)		
+addQosPolicies	8956		A-1	checkPackage; NETWORK_SETTINGS|MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	checkPackage,denyUnlessUid,privileged	
+removeQosPolicies	9010		A-1	none reached: QoS feature disabled (no HAL) returns first	void		
+removeAllQosPolicies	9041		A-1	none reached: QoS feature disabled (no HAL) returns first	void		
+setLinkLayerStatsPollingInterval	9064		A-1	MANAGE_WIFI_NETWORK_SELECTION	SecurityException	enforceAnyPermissionOf,checkArgument,privileged	
+getLinkLayerStatsPollingInterval	9081		A-1	NPE listener; MANAGE_WIFI_NETWORK_SELECTION	SecurityException	checkNotNull,enforceAnyPermissionOf,privileged	
+setMloMode	9103		A-1	MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	denyUnlessUid,checkNotNull,privileged	
+getMloMode	9133		A-1	MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	denyUnlessUid,checkNotNull,privileged	
+addWifiLowLatencyLockListener	9159		A-1	IAE listener; MANAGE_WIFI_NETWORK_SELECTION|NETWORK_SETTINGS (uid)	SecurityException	checkArgument,denyUnlessUid,register	
+removeWifiLowLatencyLockListener	9182		A-1	IAE listener	unregistered	checkArgument,unregister	
+getMaxMloAssociationLinkCount	9212		A-1	MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	denyUnlessUid,checkNotNull,privileged	
+getMaxMloStrLinkCount	9245		A-1	MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	denyUnlessUid,checkNotNull,privileged	
+getSupportedSimultaneousBandCombinations	9277		A-1	MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	denyUnlessUid,checkNotNull,privileged	
+setWepAllowed	9347		A-1	NETWORK_SETTINGS (uid)	SecurityException	denyUnlessUid,privileged	
+queryWepAllowed	9379		A-1	IAE listener; NETWORK_SETTINGS (uid)	SecurityException	checkArgument,denyUnlessUid,privileged	
+enableMscs	9401		A-1	MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	denyUnlessUid,checkNotNull,privileged	
+disableMscs	9421		A-1	MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	denyUnlessUid,privileged	
+setSendDhcpHostnameRestriction	9439		A-1	IAE flags; isSettingsOrSuw or device owner	SecurityException	checkArgument,denyUnlessCalling,privileged	
+querySendDhcpHostnameRestriction	9466		A-1	IAE listener; isSettingsOrSuw or device owner	SecurityException	checkArgument,denyUnlessCalling,privileged	
+setPerSsidRoamingMode	9495		A-1	enforceAccessPermission (via isFeatureSupported); aggressive mode unsupported; NPE ssid/package; IAE mode; checkPackage; DO|NETWORK_SETTINGS|MANAGE_WIFI_NETWORK_SELECTION (uid)	UnsupportedOperationException / SecurityException	enforceAccessPermission,checkNotNull,checkNotNull,checkArgument,checkPackage,denyUnlessUid,privileged	
+removePerSsidRoamingMode	9531		A-1	NPE ssid/package; checkPackage; DO|NETWORK_SETTINGS|MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	checkNotNull,checkNotNull,checkPackage,denyUnlessUid,privileged	
+getPerSsidRoamingModes	9559		A-1	NPE package/listener; checkPackage; DO|NETWORK_SETTINGS|MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException	checkNotNull,checkNotNull,checkPackage,denyUnlessUid,privileged	
+getTwtCapabilities	9593		A-1	MANAGE_WIFI_NETWORK_SELECTION	SecurityException	enforceAnyPermissionOf,checkArgument,privileged	
+setupTwtSession	9615		A-1	IAE callback/request; MANAGE_WIFI_NETWORK_SELECTION	SecurityException	checkArgument,checkArgument,enforceAnyPermissionOf,privileged	
+getStatsTwtSession	9653		A-1	IAE listener; MANAGE_WIFI_NETWORK_SELECTION	SecurityException	checkArgument,enforceAnyPermissionOf,privileged	
+teardownTwtSession	9677		A-1	MANAGE_WIFI_NETWORK_SELECTION	SecurityException	enforceAnyPermissionOf,privileged	
+setD2dAllowedWhenInfraStaDisabled	9696		A-1	isSettingsOrSuw	SecurityException	denyUnlessCalling,privileged	
+queryD2dAllowedWhenInfraStaDisabled	9712		A-1	IAE listener	listener.onResult(false) (D2D_ALLOWED_WHEN_INFRA_STA_DISABLED default)	checkArgument	
+retrieveWifiBackupData	6733		A-1	enforceNetworkSettingsPermission; IAE listener	SecurityException	enforceNetworkSettingsPermission,checkArgument,privileged	
+restoreWifiBackupData	6759		A-1	enforceNetworkSettingsPermission	SecurityException	enforceNetworkSettingsPermission,privileged	
+isPnoSupported	8606		A-1	enforceAccessPermission (via isFeatureSupported(WIFI_FEATURE_PNO), :8607)	false (sw PNO off, no background scan, no PNO feature)	enforceAccessPermission	
+setAutojoinDisallowedSecurityTypes	9733		A-1	IAE extras/combinations; MANAGE_WIFI_NETWORK_SELECTION|NETWORK_SETTINGS (uid)	SecurityException	checkArgument,checkArgument,checkArgument,checkArgument,denyUnlessUid,privileged	
+getAutojoinDisallowedSecurityTypes	9777		A-1	IAE listener/extras; MANAGE_WIFI_NETWORK_SELECTION|NETWORK_SETTINGS (uid)	SecurityException	checkArgument,checkArgument,denyUnlessUid,privileged	
+disallowCurrentSuggestedNetwork	9812		A-1	NPE option; checkPackage; CHANGE_WIFI_STATE (throws)	void (Wi-Fi not enabled)	checkNotNull,checkPackage,requireChangePermission	
+storeCapturedData	8391		A-1	IAE listener; WIFI_UPDATE_USABILITY_STATS_SCORE	SecurityException	checkArgument,enforce,privileged	
+setScreenOffScanSchedule	4240		A-1	IAE negatives; MANAGE_WIFI_NETWORK_SELECTION|NETWORK_SETTINGS (uid)	SecurityException	checkArgument,denyUnlessUid,privileged	
+isUsdSubscriberSupported	9840		A-1	MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException (false past it: USD unsupported)	denyUnlessUid	
+isUsdPublisherSupported	9858		A-1	MANAGE_WIFI_NETWORK_SELECTION (uid)	SecurityException (false past it: USD unsupported)	denyUnlessUid	
+queryPrivilegedConfiguredNetworks	9880		A-1	NPE listener/extras; READ_WIFI_CREDENTIAL	SecurityException	checkNotNull,checkNotNull,enforceReadCredentialPermission,privileged	
+refreshMacRandomization	9913		A-1	IAE netId; NETWORK_SETTINGS|NETWORK_SETUP_WIZARD (uid)	SecurityException	checkArgument,denyUnlessUid,privileged	
+setOpenNetworkNotifierEnabled	9936		A-1	isSettingsOrSuw	SecurityException	denyUnlessCalling,privileged	
+isOpenNetworkNotifierEnabled	9955		A-1	NPE listener; isSettingsOrSuw	SecurityException	checkNotNull,denyUnlessCalling,privileged	
+getSupportedInterfaceNames	9977		A-1	NPE listener; MANAGE_WIFI_INTERFACES (uid)	SecurityException	checkNotNull,denyUnlessUid,privileged	

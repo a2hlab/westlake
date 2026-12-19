@@ -1,0 +1,1 @@
+frameworks/native/services/powermanager/libpowermanager (thermal subset of :libpowermanager_aidl)

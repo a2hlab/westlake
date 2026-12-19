@@ -1,0 +1,17 @@
+Use the Bionic fts.h in restore_task.cpp too.
+
+Same reason as 0001: OH includes fts by its third_party/FreeBSD layout,
+Bionic ships fts in libc (bionic/libc/include/fts.h, fts_open/read/close
+exported from libc.so).
+
+--- a/base/security/selinux_adapter/framework/policycoreutils/src/restore_task.cpp
++++ b/base/security/selinux_adapter/framework/policycoreutils/src/restore_task.cpp
+@@ -16,7 +16,7 @@
+ #include "restore_task.h"
+ #include "seharmony_hisysevent_adapter.h"
+
+-#include <include/fts.h>
++#include <fts.h>
+ #include <pthread.h>
+ #include <cstring>
+ #include <cerrno>

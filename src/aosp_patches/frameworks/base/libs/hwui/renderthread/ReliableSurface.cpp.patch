@@ -1,0 +1,44 @@
+--- a/frameworks/base/libs/hwui/renderthread/ReliableSurface.cpp
++++ b/frameworks/base/libs/hwui/renderthread/ReliableSurface.cpp
+@@ -50,25 +50,22 @@
+ }
+ 
+ void ReliableSurface::init() {
+-    int result = ANativeWindow_setCancelBufferInterceptor(mWindow, hook_cancelBuffer, this);
+-    LOG_ALWAYS_FATAL_IF(result != NO_ERROR, "Failed to set cancelBuffer interceptor: error = %d",
+-                        result);
+-
+-    result = ANativeWindow_setDequeueBufferInterceptor(mWindow, hook_dequeueBuffer, this);
+-    LOG_ALWAYS_FATAL_IF(result != NO_ERROR, "Failed to set dequeueBuffer interceptor: error = %d",
+-                        result);
+-
+-    result = ANativeWindow_setQueueBufferInterceptor(mWindow, hook_queueBuffer, this);
+-    LOG_ALWAYS_FATAL_IF(result != NO_ERROR, "Failed to set queueBuffer interceptor: error = %d",
+-                        result);
+-
+-    result = ANativeWindow_setPerformInterceptor(mWindow, hook_perform, this);
+-    LOG_ALWAYS_FATAL_IF(result != NO_ERROR, "Failed to set perform interceptor: error = %d",
+-                        result);
+-
+-    result = ANativeWindow_setQueryInterceptor(mWindow, hook_query, this);
+-    LOG_ALWAYS_FATAL_IF(result != NO_ERROR, "Failed to set query interceptor: error = %d",
+-                        result);
++    // oh-adapter: the ANativeWindow interceptors are an AOSP-private extension
++    // (system/window.h:251-257, every op marked /* private */).  OH has no
++    // counterpart, and the window hwui receives here is the adapter's AdapterAnw
++    // wrapper around an OHNativeWindow, whose perform() answers -ENOENT for ops
++    // 41-47.  Upstream turns each of those into LOG_ALWAYS_FATAL_IF, so
++    // registering aborts the RenderThread on the first setSurface -- observed on
++    // device as "Failed to set cancelBuffer interceptor: error = -2" followed by
++    // SIGABRT in tid RenderThread.
++    //
++    // Leaving the hooks uninstalled makes ReliableSurface the pass-through it was
++    // in the direction-1 build that put a frame on this device.  It still owns
++    // and hands out mWindow; reserveNext() already returns immediately because
++    // upstream sets DISABLE_BUFFER_PREFETCH = true (:31), so no reserved buffer
++    // is ever taken that the uninstalled hook_dequeueBuffer would have to give
++    // back.  What is given up is the fallback-buffer recovery path, which is
++    // unreachable without the hooks anyway.
+ }
+ 
+ int ReliableSurface::reserveNext() {

@@ -1,0 +1,264 @@
+# oh-shim patch - drop three util.cpp helpers that have ZERO callers inside the
+# ported source set, together with the three heavy includes only they needed.
+#
+# Keeping them would force this kit to also port whole header chains for code
+# nothing in the closure ever calls:
+#   GetProcessName  -> app_mgr_client.h  (ability_runtime, ~7 layers: access_token
+#                      / ability_runtime / bundle_framework / ability_base).
+#                      Its only two callers in OH are util/socket/src/uds_session.cpp:264
+#                      and service/module_loader/src/mmi_service.cpp:621 - BOTH are the
+#                      MMI service side, and neither is in this kit (uds_session.cpp is
+#                      trimmed, see SHIM_TRIMS 6.6-T1).
+#   GetBundleName   -> accesstoken_kit.h (access_token). Zero callers in the ported set.
+#   LoadConfig(+LoadConfig1) -> config_policy_utils.h (customization/config_policy).
+#                      Zero callers in the ported set.
+#
+# This is dead-code removal within OUR closure, not a stub of live capability:
+# no ported translation unit can reach any of these symbols. Verified by grep
+# over frameworks/proxy, service and util in pristine/.
+#
+# Design: oh_interface_bionic_impl_design_v2.html 2.9 (hard prerequisite 2) /
+#         core-service/Input_Adapter_design_v2.html 6.2
+# Regenerated 2026-11-02 against OH 7.0.0.39 (OH U4 step 4).
+--- a/foundation/multimodalinput/input/util/common/src/util.cpp
++++ b/foundation/multimodalinput/input/util/common/src/util.cpp
+@@ -23,10 +23,7 @@
+ #include <sys/syscall.h>
+ #include <unistd.h>
+ 
+-#include "accesstoken_kit.h"
+-#include "app_mgr_client.h"
+ #include "cJSON.h"
+-#include "config_policy_utils.h"
+ #include "singleton.h"
+ 
+ #include "aggregator.h"
+@@ -317,36 +314,6 @@
+     return IsValidPath(KEY_PATH, filePath);
+ }
+ 
+-void ReadProFile(const std::string &filePath, int32_t deviceId,
+-    std::map<int32_t, std::map<int32_t, int32_t>> &configMap)
+-{
+-    CALL_DEBUG_ENTER;
+-    if (filePath.empty()) {
+-        MMI_HILOGE("FilePath is empty");
+-        return;
+-    }
+-    char realPath[PATH_MAX] = {};
+-    CHKPV(realpath(filePath.c_str(), realPath));
+-    if (!IsValidProPath(realPath)) {
+-        MMI_HILOGE("File path is error");
+-        return;
+-    }
+-    if (!IsFileExists(realPath)) {
+-        MMI_HILOGE("File is not existent");
+-        return;
+-    }
+-    if (!CheckFileExtendName(realPath, "pro")) {
+-        MMI_HILOGE("Unable to parse files other than json format");
+-        return;
+-    }
+-    auto fileSize = GetFileSize(realPath);
+-    if ((fileSize == INVALID_FILE_SIZE) || (fileSize >= MAX_PRO_FILE_SIZE)) {
+-        MMI_HILOGE("The configuration file size is incorrect");
+-        return;
+-    }
+-    ReadProConfigFile(realPath, deviceId, configMap);
+-}
+-
+ static inline bool IsNum(const std::string &str)
+ {
+     std::istringstream sin(str);
+@@ -359,53 +326,6 @@
+     return !str.empty() && std::all_of(str.begin(), str.end(), ::isdigit);
+ }
+ 
+-void ReadProConfigFile(const std::string &realPath, int32_t deviceId,
+-    std::map<int32_t, std::map<int32_t, int32_t>> &configKey)
+-{
+-    CALL_DEBUG_ENTER;
+-    std::ifstream reader(realPath);
+-    if (!reader.is_open()) {
+-        MMI_HILOGE("Failed to open config file");
+-        return;
+-    }
+-    std::string strLine;
+-    int32_t sysKeyValue;
+-    int32_t nativeKeyValue;
+-    int32_t elementKey = 0;
+-    int32_t elementValue = 0;
+-    std::map<int32_t, int32_t> tmpConfigKey;
+-    while (std::getline(reader, strLine)) {
+-        const char* line = strLine.c_str();
+-        int32_t len = strlen(line);
+-        char* realLine = static_cast<char*>(malloc(len + 1));
+-        CHKPV(realLine);
+-        if (strcpy_s(realLine, len + 1, line) != EOK) {
+-            MMI_HILOGE("strcpy_s error");
+-            free(realLine);
+-            realLine = nullptr;
+-            return;
+-        }
+-        int32_t ret = ReadConfigInfo(realLine, len, &elementKey, &elementValue);
+-        free(realLine);
+-        realLine = nullptr;
+-        if (ret != RET_OK) {
+-            MMI_HILOGE("Failed to read from line of config info");
+-            reader.close();
+-            return;
+-        }
+-        nativeKeyValue = elementKey;
+-        sysKeyValue = elementValue;
+-        MMI_HILOGD("The nativeKeyValue is:%{public}d, sysKeyValue is:%{public}d", nativeKeyValue, sysKeyValue);
+-        tmpConfigKey.insert(std::pair<int32_t, int32_t>(nativeKeyValue, sysKeyValue));
+-    }
+-    reader.close();
+-    auto iter = configKey.insert(std::make_pair(deviceId, tmpConfigKey));
+-    if (!iter.second) {
+-        MMI_HILOGE("The file name is duplicated");
+-        return;
+-    }
+-}
+-
+ std::string ReadJsonFile(const std::string &filePath)
+ {
+     if (filePath.empty()) {
+@@ -667,66 +587,6 @@
+     MMI_HILOGI("access token is ready");
+ }
+ 
+-std::string GetProcessName(uint32_t tokenId, int32_t pid)
+-{
+-    CALL_DEBUG_ENTER;
+-    if (!g_isAccessTokenReady.load()) {
+-        MMI_HILOGW("access token is not ready");
+-        return "";
+-    }
+-    std::string processName = "";
+-    int32_t tokenType = Security::AccessToken::AccessTokenKit::GetTokenTypeFlag(tokenId);
+-    switch (tokenType) {
+-        case Security::AccessToken::ATokenTypeEnum::TOKEN_HAP: {
+-            auto appMgrClient = DelayedSingleton<AppExecFwk::AppMgrClient>::GetInstance();
+-            if (appMgrClient == nullptr) {
+-                MMI_HILOGE("Get appMgrClient failed");
+-                break;
+-            }
+-            AppExecFwk::RunningProcessInfo info;
+-            int32_t res = appMgrClient->GetRunningProcessInfoByPid(pid, info);
+-            if (res != RET_OK) {
+-                MMI_HILOGW("Get Running Process info by pid:%{private}d failed, ret:%{public}d", pid, res);
+-                break;
+-            }
+-            processName = info.processName_;
+-            break;
+-        }
+-        case Security::AccessToken::ATokenTypeEnum::TOKEN_NATIVE:
+-        case Security::AccessToken::ATokenTypeEnum::TOKEN_SHELL: {
+-            Security::AccessToken::NativeTokenInfo tokenInfo;
+-            if (Security::AccessToken::AccessTokenKit::GetNativeTokenInfo(tokenId, tokenInfo) != RET_OK) {
+-                MMI_HILOGW("Get native token info failed");
+-            } else {
+-                processName = tokenInfo.processName;
+-            }
+-            break;
+-        }
+-        default: {
+-            MMI_HILOGW("token type not match:%{public}d", tokenType);
+-            break;
+-        }
+-    }
+-    return processName;
+-}
+-
+-std::string GetBundleName(uint32_t tokenId)
+-{
+-    CALL_DEBUG_ENTER;
+-    std::string bundleName = "";
+-    int32_t tokenType = Security::AccessToken::AccessTokenKit::GetTokenTypeFlag(tokenId);
+-    if (tokenType == Security::AccessToken::ATokenTypeEnum::TOKEN_HAP) {
+-        Security::AccessToken::HapTokenInfo hapInfo;
+-        if (Security::AccessToken::AccessTokenKit::GetHapTokenInfo(tokenId, hapInfo) == RET_OK) {
+-            bundleName = hapInfo.bundleName;
+-            MMI_HILOGD("BundleName:%{public}s", bundleName.c_str());
+-        } else {
+-            MMI_HILOGW("Get hap token info failed");
+-        }
+-    }
+-    return bundleName;
+-}
+-
+ void Aggregator::FlushRecords(const LogHeader &lh, const std::string &key, const std::string &extraRecord)
+ {
+     constexpr uint32_t milliSecondWidth = 3;
+@@ -775,70 +635,5 @@
+     FlushRecords(MMI_LOG_HEADER);
+ }
+ 
+-static bool LoadConfig1(const char *cfgPath, std::function<bool(const char*, cJSON*)> load)
+-{
+-    if (load == nullptr) {
+-        MMI_HILOGE("LoadConfig1 load is nullptr");
+-        return false;
+-    }
+-    std::error_code ec {};
+-    auto realPath = std::filesystem::canonical(cfgPath, ec);
+-    if (ec || !std::filesystem::exists(realPath, ec)) {
+-        MMI_HILOGE("'%{private}s' is not real", cfgPath);
+-        return false;
+-    }
+-    auto fsize = std::filesystem::file_size(realPath, ec);
+-    if (ec || (fsize > MAX_SIZE_OF_CONFIG_FILE)) {
+-        MMI_HILOGE("Unexpected size of PointerMotionAccelerationConfig");
+-        return false;
+-    }
+-    std::ifstream ifs(realPath);
+-    if (!ifs.is_open()) {
+-        MMI_HILOGE("Can not open config");
+-        return false;
+-    }
+-    std::string sConfig { std::istream_iterator<char>(ifs), std::istream_iterator<char>() };
+-    auto jsonCfg = std::unique_ptr<cJSON, std::function<void(cJSON *)>>(
+-        cJSON_Parse(sConfig.c_str()),
+-        [](cJSON *object) {
+-            if (object != nullptr) {
+-                cJSON_Delete(object);
+-            }
+-        });
+-    if (jsonCfg == nullptr) {
+-        MMI_HILOGE("'%{private}s' is not json", cfgPath);
+-        return false;
+-    }
+-    return load(cfgPath, jsonCfg.get());
+-}
+-
+-bool LoadConfig(const char *cfgName, ConfigReadCallback load)
+-{
+-    auto cfgNames = std::unique_ptr<CfgFiles, std::function<void(CfgFiles*)>>(
+-        ::GetCfgFiles(cfgName),
+-        [](CfgFiles *names) {
+-            if (names != nullptr) {
+-                ::FreeCfgFiles(names);
+-            }
+-        });
+-    if (cfgNames == nullptr) {
+-        MMI_HILOGW("Can not find config(%{private}s)", cfgName);
+-        return false;
+-    }
+-
+-    for (int32_t index = MAX_CFG_POLICY_DIRS_CNT - 1; index >= 0; --index) {
+-        if (cfgNames->paths[index] == nullptr) {
+-            continue;
+-        }
+-        MMI_HILOGD("Try loading config from '%{private}s'", cfgNames->paths[index]);
+-        if (LoadConfig1(cfgNames->paths[index], load)) {
+-            MMI_HILOGI("Load config from '%{private}s' succeeded", cfgNames->paths[index]);
+-            return true;
+-        }
+-    }
+-
+-    MMI_HILOGW("Can not load config(%{private}s) from all paths", cfgName);
+-    return false;
+-}
+ } // namespace MMI
+ } // namespace OHOS

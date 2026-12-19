@@ -1,0 +1,28 @@
+# oh-kit/workschedclient patch 0001 - work_info.cpp: inline the
+# GetCurrentTimeMs clock read (steady_clock, matching the upstream
+# implementation) and drop work_sched_utils.h.  The utils TU is a
+# dependency magnet (os_account / tokenid_kit / bundle_mgr_proxy) and
+# this was its only consumed function in the client closure.
+--- a/foundation/resourceschedule/work_scheduler/frameworks/src/work_info.cpp	2026-04-04 08:42:21.000000000 +0800
++++ b/foundation/resourceschedule/work_scheduler/frameworks/src/work_info.cpp	2026-08-07 10:03:30.232402463 +0800
+@@ -16,7 +16,10 @@
+ 
+ #include "work_sched_hilog.h"
+ #include "work_sched_constants.h"
+-#include "work_sched_utils.h"
++#include <chrono>  // [oh-kit/workschedclient patch 0001] local clock read
++// [patch 0001] work_sched_utils.h dropped: that TU is a dependency
++// magnet (os_account / tokenid / bundle_mgr) and the client closure
++// only ever consumed GetCurrentTimeMs — inlined below.
+ 
+ namespace OHOS {
+ namespace WorkScheduler {
+@@ -33,7 +36,7 @@
+     appIndex_ = APPINDEX_INIT_VALUE;
+     saId_ = INVALID_VALUE;
+     residentSa_ = false;
+-    createTime_ = WorkSchedUtils::GetCurrentTimeMs();
++    createTime_ = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+ }
+ 
+ WorkInfo::~WorkInfo() {}

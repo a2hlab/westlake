@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.windowtest">
+
+    <application
+        android:name=".WindowTestApp"
+        android:label="Window Test"
+        android:icon="@android:drawable/ic_dialog_info"
+        android:theme="@android:style/Theme.Material.Light">
+
+        <!-- Launcher, auto-run entry and the screen every window case runs on.
+             configChanges as HelloWorld's MainActivity had it, so a rotation
+             reconfigures in place instead of relaunching. -->
+        <activity
+            android:name=".RunnerActivity"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

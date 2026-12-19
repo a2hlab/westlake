@@ -1,0 +1,42 @@
+--- a/frameworks/av/media/libstagefright/Android.bp
++++ b/frameworks/av/media/libstagefright/Android.bp
+@@ -278,6 +278,20 @@
+         "OMXClient.cpp",
+         "OggWriter.cpp",
+         "OmxInfoBuilder.cpp",
++        // oh-adapter (video_decode_adapter_design.html ch4/ch8):
++        //  - oh_codec.cpp: OhCodec, the OpenHarmony-backed CodecBase that
++        //    MediaCodec::GetCodecBase (patched) returns for owner "oh.av_codec";
++        //    drives OH_VideoDecoder (liboh_kit_avcodec.so, dlsym-bound) so both
++        //    the Java and the NDK MediaCodec faces decode through the OH
++        //    av_codec service.
++        //  - oh_mediacodec_list_builder.cpp: MediaCodecList builder over the
++        //    OH capability API, selected by the MediaCodecList.cpp patch.
++        // Source of truth: framework/app-bridge/media/jni/ (copied here by
++        // apply_aosp_native_patches.sh together with oh_include/).
++        "oh_codec.cpp",
++        "oh_audio_codec.cpp",
++        "oh_audio_decoder.cpp",
++        "oh_mediacodec_list_builder.cpp",
+         "RemoteMediaExtractor.cpp",
+         "RemoteMediaSource.cpp",
+         "SimpleDecodingSource.cpp",
+@@ -291,6 +305,9 @@
+         "VvcUtils.cpp",
+     ],
+ 
++    // oh-adapter: real OH NDK C headers for oh_codec.cpp / oh_mediacodec_list_builder.cpp
++    local_include_dirs: ["oh_include"],
++
+     aidl: {
+         export_aidl_headers: true,
+         local_include_dirs: ["aidl"],
+@@ -355,6 +372,8 @@
+         "libmedia_ndkformatpriv",
+         "libmediandk_format",
+         "libogg",
++        "libFraunhoferAAC",
++        "libopus",
+         "libstagefright_color_conversion",
+         "libstagefright_esds",
+         "libstagefright_id3",

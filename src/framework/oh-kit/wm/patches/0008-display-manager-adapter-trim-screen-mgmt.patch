@@ -1,0 +1,60 @@
+# oh-shim patch - B1 trims in window_manager/dm/src/display_manager_adapter.cpp
+#
+#   - ScreenManagerAdapter::CreateVirtualScreen body -> loud SCREEN_ID_INVALID:
+#     DmVirtualScreenOption's ctor/VTT live in dm_virtual_screen_option.cpp,
+#     excluded (virtual screens are a DMS screen-management API).
+#   - DMSDeathRecipient::OnRemoteDied loses the
+#     SingletonContainer::Get<ScreenManager>().OnRemoteDied() line (inline
+#     Get<T> resolves to ScreenManager::GetInstance - screen_manager.cpp is
+#     excluded). The DisplayManager half of the death notification stays.
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1 wm): same trims re-anchored on the .39 code.
+--- a/foundation/window/window_manager/dm/src/display_manager_adapter.cpp
++++ b/foundation/window/window_manager/dm/src/display_manager_adapter.cpp
+@@ -381,32 +381,11 @@
+ ScreenId ScreenManagerAdapter::CreateVirtualScreen(VirtualScreenOption option,
+     const sptr<IDisplayManagerAgent>& displayManagerAgent)
+ {
+-    INIT_PROXY_CHECK_RETURN(SCREEN_ID_INVALID);
+-
+-    if (displayManagerAgent == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "displayManagerAgent is nullptr");
+-        return SCREEN_ID_INVALID;
+-    }
+-    TLOGI(WmsLogTag::DMS, "enter");
+-    if (screenSessionManagerServiceProxy_) {
+-        return screenSessionManagerServiceProxy_->CreateVirtualScreen(option, displayManagerAgent->AsObject());
+-    }
+-
+-    ErrCode errCode;
+-    ScreenId screenId = SCREEN_ID_INVALID;
+-    DmVirtualScreenOption dmVirtualScreenOption(option);
+-    if (option.surface_ && option.surface_->GetProducer()) {
+-        errCode = displayManagerServiceProxy_->CreateVirtualScreen(dmVirtualScreenOption,
+-            displayManagerAgent->AsObject(), screenId, option.surface_->GetProducer());
+-    } else {
+-        errCode = displayManagerServiceProxy_->CreateVirtualScreen(dmVirtualScreenOption,
+-            displayManagerAgent->AsObject(), screenId);
+-    }
+-    if (FAILED(errCode)) {
+-        TLOGE(WmsLogTag::DMS, "failed, errCode: %{public}d", errCode);
+-        return SCREEN_ID_INVALID;
+-    }
+-    return screenId;
++    // oh-shim B1 trim: virtual-screen creation is a DMS screen-management API
++    // (DmVirtualScreenOption lives in excluded dm_virtual_screen_option.cpp).
++    (void)option; (void)displayManagerAgent;
++    TLOGE(WmsLogTag::DMS, "CreateVirtualScreen not supported in oh-shim");
++    return SCREEN_ID_INVALID;
+ }
+ 
+ DMError ScreenManagerAdapter::DestroyVirtualScreen(ScreenId screenId, bool isCallingByThirdParty)
+@@ -972,7 +951,8 @@
+         return;
+     }
+     SingletonContainer::Get<DisplayManager>().OnRemoteDied();
+-    SingletonContainer::Get<ScreenManager>().OnRemoteDied();
++    // oh-shim B1 trim: ScreenManager (screen_manager.cpp) is excluded; the
++    // display half of the death notification above stays.
+ }
+ 
+ 

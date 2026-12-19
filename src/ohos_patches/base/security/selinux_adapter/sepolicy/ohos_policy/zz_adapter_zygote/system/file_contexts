@@ -1,0 +1,11 @@
+# Copyright (c) 2026 adapter project
+#
+# zygote launcher (B′): /system/bin/zygote is the launcher; the real zygote binary is
+# /system/bin/app_process64 (AOSP's own name for it, which also gives AOSP's AT_EXECFN and argv[0]).
+# The appspawn_exec label for app_process64 is in appspawn/system/file_contexts.patch.
+#
+# DIRECTORY NAME: zz_ so this file sorts after appspawn/system/file_contexts in build_contexts.py's
+# walk order (the LAST match wins; see zz_adapter_dexopt/system/file_contexts).  The patched appspawn
+# file no longer names /system/bin/zygote, so the order only matters as a guard.
+/system/bin/zygote          u:object_r:zygote_launcher_exec:s0
+/data/app/el1/bundle/public/com\.google\.android\.googlequicksearchbox/android/\.nh_page_lease  u:object_r:nh_page_apk_lease:s0

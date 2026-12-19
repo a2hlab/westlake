@@ -1,0 +1,37 @@
+--- a/frameworks/native/opengl/libs/EGL/Loader.cpp
++++ b/frameworks/native/opengl/libs/EGL/Loader.cpp
+@@ -75,11 +75,16 @@
+         RO_BOARD_PLATFORM_PROPERTY,
+ };
+ 
++// [OH adapter] The GLES driver is looked up in the Bionic world EGL directory
++// instead of /vendor/${LIB}/egl: /vendor is OH's own tree, and the project rule
++// is to make AOSP recognise the OH layout rather than move files into the places
++// AOSP expects.  Design: doc/design/compat/aosp_egl_compat_oh_gpu_design_v2.html
++// section 7.1 (issue 2).
+ static const char* const VENDOR_LIB_EGL_DIR =
+ #if defined(__LP64__)
+-        "/vendor/lib64/egl";
++        "/system/android/lib64/egl";
+ #else
+-        "/vendor/lib/egl";
++        "/system/android/lib/egl";
+ #endif
+ 
+ static const char* const SYSTEM_LIB_DIR =
+@@ -336,6 +341,15 @@
+             // correctly with the first property that has a value.
+             break;
+         }
++        // [OH adapter] OpenHarmony has no Android property area, so all three
++        // HAL_SUBNAME_KEY_PROPERTIES above read back empty and the loop above
++        // ran to completion without ever calling the loader.  Fall back to the
++        // constant suffix of this device's GLES driver, which makes the search
++        // look for libGLES_mali.so.  Design: doc/design/compat/
++        // aosp_egl_compat_oh_gpu_design_v2.html section 7.1 (issue 1).
++        if (!hnd) {
++            hnd = attempt_to_load_system_driver(cnx, "mali", true);
++        }
+     }
+ 
+     if (!hnd) {

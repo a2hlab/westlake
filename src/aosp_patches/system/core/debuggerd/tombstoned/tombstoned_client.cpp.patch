@@ -1,0 +1,57 @@
+--- a/system/core/debuggerd/tombstoned/tombstoned_client.cpp
++++ b/system/core/debuggerd/tombstoned/tombstoned_client.cpp
+@@ -32,6 +32,15 @@
+ using android::base::ReceiveFileDescriptors;
+ using android::base::unique_fd;
+ 
++// [oh-adapter] Output bridge to OH faultloggerd.  There is no tombstoned on
++// this device, so upstream would fall back to /dev/null and throw away the
++// all-thread tombstone text crash_dump has already produced.  OH runs an
++// equivalent service that hands out a writable fd; this bridge speaks its
++// protocol (ported, not linked) and lives in
++// framework/app-bridge/debuggerd-faultlog/oh_faultlog_sink.cpp.
++extern "C" int oh_faultlog_open(pid_t target_pid, int* out_sock, int* out_fd);
++extern "C" bool oh_faultlog_owns(int sock);
++
+ bool tombstoned_connect(pid_t pid, unique_fd* tombstoned_socket, unique_fd* text_output_fd,
+                         DebuggerdDumpType dump_type) {
+   return tombstoned_connect(pid, tombstoned_socket, text_output_fd, nullptr, dump_type);
+@@ -39,6 +48,24 @@
+ 
+ bool tombstoned_connect(pid_t pid, unique_fd* tombstoned_socket, unique_fd* text_output_fd,
+                         unique_fd* proto_output_fd, DebuggerdDumpType dump_type) {
++  // [oh-adapter] Try OH faultloggerd first.  On success the caller gets a real
++  // file under /data/log/faultlog/temp/ and every thread's stack is preserved.
++  // The proto fd stays invalid: OH has no protobuf tombstone consumer, and
++  // engrave_tombstone() skips the proto write when that fd is -1.  On failure
++  // we fall through to the upstream tombstoned path unchanged, so the worst
++  // case is exactly the behaviour before this bridge existed.
++  {
++    int oh_sock = -1;
++    int oh_fd = -1;
++    if (oh_faultlog_open(pid, &oh_sock, &oh_fd) == 0) {
++      tombstoned_socket->reset(oh_sock);
++      text_output_fd->reset(oh_fd);
++      if (proto_output_fd != nullptr) {
++        proto_output_fd->reset(-1);
++      }
++      return true;
++    }
++  }
+   unique_fd sockfd(
+       socket_local_client((dump_type != kDebuggerdJavaBacktrace ? kTombstonedCrashSocketName
+                                                                 : kTombstonedJavaTraceSocketName),
+@@ -98,6 +125,13 @@
+ }
+ 
+ bool tombstoned_notify_completion(int tombstoned_socket) {
++  // [oh-adapter] OH's faultloggerd registers the file when it hands out the fd
++  // and expects nothing further, so an AOSP CompletedDump packet written into
++  // that socket would be garbage on the wire.  Closing it is the whole
++  // completion protocol there.
++  if (oh_faultlog_owns(tombstoned_socket)) {
++    return true;
++  }
+   TombstonedCrashPacket packet = {};
+   packet.packet_type = CrashPacketType::kCompletedDump;
+   if (TEMP_FAILURE_RETRY(write(tombstoned_socket, &packet, sizeof(packet))) != sizeof(packet)) {

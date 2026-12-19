@@ -1,0 +1,22 @@
+# oh-shim patch - add missing standard include(s) to
+# base/notification/eventhandler/frameworks/eventhandler/include/deamon_io_waiter.h
+#
+# Added: <thread>
+#
+# The file uses those templates but never includes their headers; it
+# compiles in the OH tree only via transitive includes of OH's libc++
+# header layout. AOSP libc++ (external/libcxx) forward-declares them in
+# <iosfwd> only, so the shim build surfaces the latent bug. Pure include
+# hygiene, zero semantic change.
+#
+# Generated mechanically by build/tools/gen_missing_include_patch.py
+--- a/base/notification/eventhandler/frameworks/eventhandler/include/deamon_io_waiter.h	2026-08-05 15:49:14.870294138 +0800
++++ b/base/notification/eventhandler/frameworks/eventhandler/include/deamon_io_waiter.h	2026-08-05 15:49:37.411288468 +0800
+@@ -21,6 +21,7 @@
+ #include <mutex>
+ 
+ #include <sys/epoll.h>
++#include <thread>
+ #include "io_waiter.h"
+ #include "nocopyable.h"
+ #include "event_queue.h"

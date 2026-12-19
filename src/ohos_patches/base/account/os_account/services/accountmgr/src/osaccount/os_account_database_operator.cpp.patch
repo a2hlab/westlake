@@ -1,0 +1,26 @@
+diff --git a/base/account/os_account/services/accountmgr/src/osaccount/os_account_database_operator.cpp b/base/account/os_account/services/accountmgr/src/osaccount/os_account_database_operator.cpp
+index ed3f102..2b6d49c 100644
+--- a/base/account/os_account/services/accountmgr/src/osaccount/os_account_database_operator.cpp
++++ b/base/account/os_account/services/accountmgr/src/osaccount/os_account_database_operator.cpp
+@@ -146,6 +146,21 @@ void OsAccountDatabaseOperator::UpdateOsAccountInDatabase(const OsAccountInfo &o
+     }
+ }
+ 
++#ifdef OH_ADAPTER_ANDROID
++ErrCode OsAccountDatabaseOperator::ReadOpenedAccountStore(const std::string &key, std::string &value)
++{
++    std::shared_ptr<AccountDataStorage> storage;
++    {
++        std::unique_lock<std::mutex> guard(initMutex_, std::try_to_lock);
++        if (!guard) {
++            return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++        }
++        storage = accountDataStorage_;
++    }
++    return storage == nullptr ? ERR_ACCOUNT_COMMON_FILE_READ_FAILED : storage->ReadOpenedKvStore(key, value);
++}
++#endif
++
+ ErrCode OsAccountDatabaseOperator::GetOsAccountFromDatabase(const std::string& storeID,
+                                                             const int id,
+                                                             OsAccountInfo &osAccountInfo)

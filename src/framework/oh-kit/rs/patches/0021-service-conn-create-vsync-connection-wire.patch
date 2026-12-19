@@ -1,0 +1,115 @@
+# oh-kit/rs patch 0021 - expose CREATE_VSYNC_CONNECTION (0x14) as a raw
+# wire call on the service-connection remote stashed by patch 0005.
+# Same escape hatch as patch 0007 (GET_UNI_RENDER_ENABLED): the
+# 4966-line RSClientToServiceConnectionProxy stays NOT COMPILED, but the
+# app still gets a real IVSyncConnection for the OH frame clock
+# (liboh_kit_vsync's VSyncReceiver), which replaces the AOSP
+# DisplayEventReceiver path that blocks forever on SurfaceFlinger.
+# Wire format copied from rs_client_to_service_connection_proxy.cpp:70-109.
+# The hub is brought up through GetClientToServiceConnection() -- the service
+# connection is exactly what this call needs, and 7.0.0.39 GetClientToRender-
+# Connection() statically caches GetUniRenderEnabled(), which re-entered it
+# (recursive static init, SIGABRT; 2026-11-10).
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1, design SceneBoard_Window_Bridge_P1 4.3).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_proxy.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_proxy.cpp
+@@ -19,6 +19,8 @@
+ #include <message_parcel.h>
+ #include <platform/common/rs_log.h>
+ #include "ipc_callbacks/rs_ipc_callbacks_check.h"
++#include "platform/ohos/transaction/rs_iclient_to_service_connection_ipc_interface_code.h"
++#include "platform/ohos/rs_render_service_connect_hub.h"
+ 
+ #undef LOG_TAG
+ #define LOG_TAG "RSRenderServiceProxy"
+@@ -30,6 +32,90 @@
+ // CreateConnection below and consumed by rs_system_properties.cpp (patch 0007).
+ sptr<IRemoteObject> g_ohShimServiceConnRemote = nullptr;
+ 
++// [oh-kit/rs patch 0021] CREATE_VSYNC_CONNECTION as a raw wire call.
++//
++// Why not the proxy: RSClientToServiceConnectionProxy (4966 lines) stays
++// NOT COMPILED (manifest B1 trim; patches 0004/0005/0006 keep it out because
++// its ~150 screen/profiler methods were the source of nearly every remaining
++// undefined symbol).  This is the same escape hatch patch 0007 uses for
++// GET_UNI_RENDER_ENABLED: carry the transaction on the raw remote stashed
++// above, byte-identical to the proxy's own encoding.
++//
++// Wire format mirrored from rs_client_to_service_connection_proxy.cpp:70-109
++// (weekly_20260302):
++//     WriteInterfaceToken(RSIClientToServiceConnection::GetDescriptor())
++//     WriteString(name)
++//     WriteRemoteObject(token->AsObject())
++//     WriteUint64(id)
++//     WriteUint64(windowNodeId)
++//   -> reply: ReadRemoteObject() = the IVSyncConnection remote
++// code = RSIClientToServiceConnectionInterfaceCode::CREATE_VSYNC_CONNECTION
++//      = 0x000014 (rs_iclient_to_service_connection_ipc_interface_code.h:38)
++//
++// Consumer: the AOSP DisplayEventReceiver JNI override (Choreographer frame
++// clock).  Returns nullptr — loudly, never a fake success — when the service
++// connection is absent or the transaction fails.
++extern "C" void* oh_rs_create_vsync_connection(const char* name,
++                                               void* tokenRemote,
++                                               uint64_t id,
++                                               uint64_t windowNodeId)
++{
++    // Ordering: the Choreographer asks for its frame clock inside
++    // DisplayEventReceiver.nativeInit, which runs before the first window is
++    // created -- so the connect hub has not run yet and the stash left by
++    // patch 0005 is still empty.  Force the connection up through the
++    // service-connection entry (upstream CreateVSyncConnection's own route; not
++    // GetClientToRenderConnection, which re-enters via GetUniRenderEnabled).
++    sptr<IRemoteObject> remote = g_ohShimServiceConnRemote;
++    if (remote == nullptr) {
++        (void)RSRenderServiceConnectHub::GetClientToServiceConnection();
++        remote = g_ohShimServiceConnRemote;
++    }
++    if (remote == nullptr) {
++        ROSEN_LOGE("oh_rs_create_vsync_connection: no service connection remote");
++        return nullptr;
++    }
++    if (tokenRemote == nullptr) {
++        ROSEN_LOGE("oh_rs_create_vsync_connection: token is null");
++        return nullptr;
++    }
++    MessageParcel data;
++    MessageParcel reply;
++    MessageOption option;
++    option.SetFlags(MessageOption::TF_SYNC);
++    if (!data.WriteInterfaceToken(RSIClientToServiceConnection::GetDescriptor())) {
++        ROSEN_LOGE("oh_rs_create_vsync_connection: WriteInterfaceToken failed");
++        return nullptr;
++    }
++    if (!data.WriteString(name != nullptr ? std::string(name) : std::string("AdapterVSync"))) {
++        ROSEN_LOGE("oh_rs_create_vsync_connection: WriteString name failed");
++        return nullptr;
++    }
++    sptr<IRemoteObject> tok(static_cast<IRemoteObject*>(tokenRemote));
++    if (!data.WriteRemoteObject(tok)) {
++        ROSEN_LOGE("oh_rs_create_vsync_connection: WriteRemoteObject token failed");
++        return nullptr;
++    }
++    if (!data.WriteUint64(id) || !data.WriteUint64(windowNodeId)) {
++        ROSEN_LOGE("oh_rs_create_vsync_connection: WriteUint64 id/windowNodeId failed");
++        return nullptr;
++    }
++    uint32_t code =
++        static_cast<uint32_t>(RSIClientToServiceConnectionInterfaceCode::CREATE_VSYNC_CONNECTION);
++    int32_t ec = remote->SendRequest(code, data, reply, option);
++    if (ec != NO_ERROR) {
++        ROSEN_LOGE("oh_rs_create_vsync_connection: SendRequest failed ec=%{public}d", ec);
++        return nullptr;
++    }
++    sptr<IRemoteObject> conn = reply.ReadRemoteObject();
++    if (conn == nullptr) {
++        ROSEN_LOGE("oh_rs_create_vsync_connection: reply carried no remote object");
++        return nullptr;
++    }
++    conn->IncStrongRef(nullptr);   // handed to the caller as a raw pointer
++    return conn.GetRefPtr();
++}
++
+ RSRenderServiceProxy::RSRenderServiceProxy(const sptr<IRemoteObject>& impl) : IRemoteProxy<RSIRenderService>(impl) {}
+ 
+ std::pair<sptr<RSIClientToServiceConnection>, sptr<RSIClientToRenderConnection>>

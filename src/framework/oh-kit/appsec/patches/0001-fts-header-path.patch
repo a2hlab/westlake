@@ -1,0 +1,19 @@
+Use the Bionic fts.h.
+
+OH gets fts from third_party/FreeBSD and includes it by that tree's own
+layout ("include/fts.h").  Bionic ships fts in libc itself -- the header is
+bionic/libc/include/fts.h and libc.so exports fts_open/fts_read/fts_close
+(verified with readelf on out/aosp_lib/bionic/libc.so) -- so the FreeBSD port
+is not needed here, only the include spelling changes.
+
+--- a/base/security/selinux_adapter/framework/policycoreutils/src/hap_restorecon.cpp
++++ b/base/security/selinux_adapter/framework/policycoreutils/src/hap_restorecon.cpp
+@@ -37,7 +37,7 @@
+ #include <map>
+ #include <unistd.h>
+
+-#include <include/fts.h>
++#include <fts.h>
+ #include <pthread.h>
+ #include "selinux/context.h"
+ #include "selinux/selinux.h"

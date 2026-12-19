@@ -1,0 +1,22 @@
+--- a/build/build_scripts/build.sh
++++ b/build/build_scripts/build.sh
+@@ -12,6 +12,19 @@
+ # See the License for the specific language governing permissions and
+ # limitations under the License.
+ 
++# === GUARD: adapter project Build Entry Discipline (2026-05-21) ===
++# Refuse naked ./build.sh - must be invoked from a build entry under ~/adapter/build/
++# which exports OH_FULL_BUILD_INVOKED=1 itself. Escape hatch for debug:
++#   OH_FULL_BUILD_INVOKED=1 ./build.sh ...
++if [ "${OH_FULL_BUILD_INVOKED}" != "1" ]; then
++    echo "[GUARD] Refusing naked ./build.sh - use a build entry under ~/adapter/build/" >&2
++    echo "[GUARD] Entries: build_ohos_service.sh / build_aosp_fwk.sh / build_boot_image.sh / build_dex2oat.sh" >&2
++    echo "[GUARD] Reason: needs ohos_patches applied + musl SYS_* auto-fix + artifact collection" >&2
++    echo "[GUARD] Escape hatch (debug only): OH_FULL_BUILD_INVOKED=1 ./build.sh ..." >&2
++    exit 2
++fi
++# === END GUARD ===
++
+ set -e
+ set +e
+ echo -e "\n\033[32m\t*********Welcome to OpenHarmony!*********\033[0m\n"

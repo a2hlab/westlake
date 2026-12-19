@@ -1,0 +1,27 @@
+--- a/frameworks/base/core/jni/include/android_runtime/android_graphics_SurfaceTexture.h
++++ b/frameworks/base/core/jni/include/android_runtime/android_graphics_SurfaceTexture.h
+@@ -20,6 +20,8 @@
+ #include <com_android_graphics_libgui_flags.h>
+ #include <utils/StrongPointer.h>
+ 
++struct ANativeWindow;   // oh-adapter: producer window of an adapter-backed SurfaceTexture
++
+ #include "jni.h"
+ 
+ namespace android {
+@@ -40,6 +42,15 @@
+ extern sp<IGraphicBufferProducer> SurfaceTexture_getProducer(JNIEnv* env, jobject thiz);
+ #endif
+ 
++// ---- oh-adapter ----
++// On OH the SurfaceTexture Java object is backed by the adapter's
++// OhSurfaceTexture (OH_NativeImage), not by android::SurfaceTexture; the
++// accessors above then return empty sp<> and log.  The producer end is an
++// AOSP-ABI ANativeWindow owned by the SurfaceTexture: callers that keep it
++// take their own reference through common.incRef.  Returns nullptr when the
++// object is not adapter-backed (AOSP path), so callers fall through unchanged.
++extern ANativeWindow* android_SurfaceTexture_getOhWindow(JNIEnv* env, jobject thiz);
++
+ } // namespace android
+ 
+ #endif // _ANDROID_GRAPHICS_SURFACETEXTURE_H

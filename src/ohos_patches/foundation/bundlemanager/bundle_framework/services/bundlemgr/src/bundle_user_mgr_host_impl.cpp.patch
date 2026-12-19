@@ -1,0 +1,360 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_user_mgr_host_impl.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_user_mgr_host_impl.cpp
+@@ -36,6 +36,11 @@
+ #include "ipc_skeleton.h"
+ #include "new_bundle_data_dir_mgr.h"
+ #include "parameters.h"
++#ifdef OH_ADAPTER_ANDROID
++#include <set>
++
++#include "rdb/rdb_data_manager.h"
++#endif
+ #ifdef BUNDLE_FRAMEWORK_DEFAULT_APP
+ #include "default_app_mgr.h"
+ #endif
+@@ -90,6 +95,13 @@
+         totalHapNum_ = totalHapNum;
+     }
+ 
++#ifdef OH_ADAPTER_ANDROID
++    void TrackRecoveryFailure(const std::shared_ptr<std::atomic<ErrCode>> &failure)
++    {
++        workerFailure_ = failure;
++    }
++#endif
++
+     void SavePreInstallException(const std::string &bundleName)
+     {
+         auto preInstallExceptionMgr =
+@@ -105,6 +117,12 @@
+     virtual void OnStatusNotify(const int progress) override {}
+     virtual void OnFinished(const int32_t resultCode, const std::string &resultMsg) override
+     {
++#ifdef OH_ADAPTER_ANDROID
++        if (workerFailure_ != nullptr && resultCode == ERR_APPEXECFWK_DB_DO_NOT_RESPOND) {
++            ErrCode pending = ERR_OK;
++            workerFailure_->compare_exchange_strong(pending, resultCode);
++        }
++#endif
+         g_installedHapNum++;
+         APP_LOGI_NOFUNC("OnFinished result:%{public}d msg:%{public}s count:%{public}u",
+             resultCode, resultMsg.c_str(), g_installedHapNum.load());
+@@ -120,12 +138,66 @@
+         }
+     }
+ private:
++#ifdef OH_ADAPTER_ANDROID
++    std::shared_ptr<std::atomic<ErrCode>> workerFailure_;
++#endif
+     std::shared_ptr<BundlePromise> bundlePromise_ = nullptr;
+     int32_t totalHapNum_ = INT32_MAX;
+     std::string bundleName_;
+     bool needReInstall_ = false;
++};
++
++#ifdef OH_ADAPTER_ANDROID
++class AccountUninstallResults {
++public:
++    explicit AccountUninstallResults(size_t pending) : pending_(pending) {}
++
++    void RecordFailure(ErrCode resultCode)
++    {
++        if (resultCode != ERR_OK) {
++            ErrCode pending = ERR_OK;
++            failure_.compare_exchange_strong(pending, resultCode);
++        }
++    }
++
++    void Finish(ErrCode resultCode)
++    {
++        RecordFailure(resultCode);
++        if (pending_.fetch_sub(1) == 1) {
++            completion_.NotifyAllTasksExecuteFinished();
++        }
++    }
++
++    ErrCode Wait()
++    {
++        completion_.WaitForAllTasksExecute();
++        return failure_.load();
++    }
++
++private:
++    std::atomic<size_t> pending_;
++    std::atomic<ErrCode> failure_ = ERR_OK;
++    BundlePromise completion_;
+ };
+ 
++class AccountUninstallReceiver final : public StatusReceiverHost {
++public:
++    explicit AccountUninstallReceiver(const std::shared_ptr<AccountUninstallResults> &results) : results_(results) {}
++
++    void OnStatusNotify(int) override {}
++    void OnFinished(int32_t resultCode, const std::string &) override
++    {
++        if (!finished_.exchange(true)) {
++            results_->Finish(resultCode);
++        }
++    }
++
++private:
++    const std::shared_ptr<AccountUninstallResults> results_;
++    std::atomic_bool finished_ = false;
++};
++#endif
++
+ bool BundleUserMgrHostImpl::SkipThirdPreloadAppInstallation(const int32_t userId, const PreInstallBundleInfo &preInfo)
+ {
+     if (userId == Constants::START_USERID) {
+@@ -151,23 +223,36 @@
+ ErrCode BundleUserMgrHostImpl::CreateNewUser(int32_t userId, const std::vector<std::string> &disallowList,
+     const std::optional<std::vector<std::string>> &allowList)
+ {
++    BmsExtensionDataMgr bmsExtensionDataMgr;
++    bool needToSkipPreBundleInstall = bmsExtensionDataMgr.IsNeedToSkipPreBundleInstall();
++#ifdef OH_ADAPTER_ANDROID
++    std::lock_guard<std::mutex> lock(bundleUserMgrMutex_);
++    if (CheckInitialUser() != ERR_OK) {
++        APP_LOGE("CheckInitialUser failed");
++        return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++    }
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        return ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++    }
++#endif
+     BUNDLE_MANAGER_HITRACE_CHAIN_NAME("CreateNewUser", HITRACE_FLAG_INCLUDE_ASYNC);
+     HITRACE_METER(HITRACE_TAG_APP);
+     EventReport::SendCpuSceneEvent(ACCESSTOKEN_PROCESS_NAME, 1 << 1); // second scene
+     APP_LOGW("CreateNewUser user(%{public}d) start", userId);
+-    BmsExtensionDataMgr bmsExtensionDataMgr;
+-    bool needToSkipPreBundleInstall = bmsExtensionDataMgr.IsNeedToSkipPreBundleInstall();
+     if (needToSkipPreBundleInstall) {
+         APP_LOGI("need to skip pre bundle install");
+         EventReport::SendUserSysEvent(UserEventType::CREATE_WITH_SKIP_PRE_INSTALL_START, userId);
+     } else {
+         EventReport::SendUserSysEvent(UserEventType::CREATE_START, userId);
+     }
++#ifndef OH_ADAPTER_ANDROID
+     std::lock_guard<std::mutex> lock(bundleUserMgrMutex_);
+     if (CheckInitialUser() != ERR_OK) {
+         APP_LOGE("CheckInitialUser failed");
+         return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
+     }
++#endif
+     BeforeCreateNewUser(userId);
+     ErrCode res = ERR_OK;
+     if ((system::GetBoolParameter(ServiceConstants::RETAIL_MODE_KEY, false)) && (userId == Constants::START_USERID)) {
+@@ -231,6 +316,9 @@
+     }
+     GetAdditionalBundleInfos(preInstallBundleInfos);
+ 
++#ifdef OH_ADAPTER_ANDROID
++    auto workerFailure = std::make_shared<std::atomic<ErrCode>>(ERR_OK);
++#endif
+     g_installedHapNum = 0;
+     std::shared_ptr<BundlePromise> bundlePromise = std::make_shared<BundlePromise>();
+     int32_t totalHapNum = static_cast<int32_t>(preInstallBundleInfos.size());
+@@ -266,12 +354,22 @@
+         }
+         userReceiverImpl->SetBundlePromise(bundlePromise);
+         userReceiverImpl->SetTotalHapNum(totalHapNum);
++#ifdef OH_ADAPTER_ANDROID
++        userReceiverImpl->TrackRecoveryFailure(workerFailure);
++#endif
+         installer->InstallByBundleName(info.GetBundleName(), installParam, userReceiverImpl);
+     }
+     if (static_cast<int32_t>(g_installedHapNum) < totalHapNum) {
+         bundlePromise->WaitForAllTasksExecute();
+         APP_LOGI("OnCreateNewUser wait complete");
+     }
++#ifdef OH_ADAPTER_ANDROID
++    const ErrCode workerResult = workerFailure->load();
++    if (workerResult != ERR_OK) {
++        IPCSkeleton::SetCallingIdentity(identity);
++        return workerResult;
++    }
++#endif
+     CheckSystemHspInstallPath();
+     ErrCode res = CheckCriticalAppAreInstalled(userId, preInstallBundleInfos);
+     if (res != ERR_OK) {
+@@ -441,6 +539,44 @@
+     return InnerRemoveUser(userId, true);
+ }
+ 
++#ifdef OH_ADAPTER_ANDROID
++ErrCode BundleUserMgrHostImpl::RemoveUser(const AccountRemovalRequest &request)
++{
++    return InnerRemoveUser(request.userId, true, &request);
++}
++
++ErrCode BundleUserMgrHostImpl::InnerRemoveUser(int32_t userId, bool needLock, const AccountRemovalRequest *request)
++{
++    if (needLock) {
++        std::lock_guard<std::mutex> lock(bundleUserMgrMutex_);
++        return ProcessRemoveUser(userId, request);
++    }
++    return ProcessRemoveUser(userId, request);
++}
++
++ErrCode BundleUserMgrHostImpl::ProcessRemoveUser(int32_t userId, const AccountRemovalRequest *request)
++{
++    if (request == nullptr || accountRemovalAuthority_ == nullptr || request->userId != userId ||
++        request->accountSerial <= 0 || request->accountCreated <= 0 || request->bmsGeneration == 0 ||
++        request->transactionId.size() != 32 ||
++        request->transactionId.find_first_not_of("0123456789abcdef") != std::string::npos) {
++        return ERR_APPEXECFWK_UNINSTALL_PERMISSION_DENIED;
++    }
++    // The direct entry and both legacy lock paths use the same recovery and execution gate.
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        return ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++    }
++    const auto approval = accountRemovalAuthority_->VerifyAndHold(*request);
++    if (!approval || approval->request.userId != userId ||
++        approval->request.transactionId != request->transactionId ||
++        approval->request.accountSerial != request->accountSerial ||
++        approval->request.accountCreated != request->accountCreated ||
++        approval->request.bmsGeneration != request->bmsGeneration ||
++        !approval->started || !approval->preparationCommitted || !approval->inventory.has_value()) {
++        return ERR_APPEXECFWK_UNINSTALL_PERMISSION_DENIED;
++    }
++#else
+ ErrCode BundleUserMgrHostImpl::InnerRemoveUser(int32_t userId, bool needLock)
+ {
+     HITRACE_METER(HITRACE_TAG_APP);
+@@ -456,6 +592,7 @@
+ 
+ ErrCode BundleUserMgrHostImpl::ProcessRemoveUser(int32_t userId)
+ {
++#endif
+     auto dataMgr = GetDataMgrFromService();
+     if (dataMgr == nullptr) {
+         APP_LOGE("DataMgr is nullptr");
+@@ -474,6 +611,15 @@
+     }
+ 
+     std::vector<BundleInfo> bundleInfos;
++#ifdef OH_ADAPTER_ANDROID
++    const ErrCode inventoryStatus = dataMgr->GetAccountUninstallBundleInfos(userId, bundleInfos, &*approval->inventory);
++    if (inventoryStatus != ERR_OK) {
++        return inventoryStatus;
++    }
++    HITRACE_METER(HITRACE_TAG_APP);
++    EventReport::SendUserSysEvent(UserEventType::REMOVE_START, userId);
++    EventReport::SendCpuSceneEvent(ACCESSTOKEN_PROCESS_NAME, 1 << 1); // second scene
++#else
+     if (!dataMgr->GetBundleInfos(BundleFlag::GET_BUNDLE_DEFAULT, bundleInfos, userId)) {
+         APP_LOGE("get all bundle info failed when userId %{public}d", userId);
+         RemoveArkProfile(userId);
+@@ -486,9 +632,23 @@
+         return ERR_OK;
+     }
+ 
++#endif
+     ClearBundleEvents();
++#ifdef OH_ADAPTER_ANDROID
++    if (!ProcessUninstallSkills(userId)) {
++        return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++    }
++#else
+     ProcessUninstallSkills(userId);
++#endif
++#ifdef OH_ADAPTER_ANDROID
++    const auto uninstallStatus = InnerUninstallBundle(userId, bundleInfos);
++    if (uninstallStatus != ERR_OK) {
++        return uninstallStatus;
++    }
++#else
+     InnerUninstallBundle(userId, bundleInfos);
++#endif
+     RemoveArkProfile(userId);
+     RemoveAsanLogDirectory(userId);
+     RemoveSystemOptimizeDir(userId);
+@@ -568,7 +728,7 @@
+     return DelayedSingleton<BundleMgrService>::GetInstance()->GetBundleInstaller();
+ }
+ 
+-void BundleUserMgrHostImpl::InnerUninstallBundle(
++ErrCode BundleUserMgrHostImpl::InnerUninstallBundle(
+     int32_t userId,
+     const std::vector<BundleInfo> &bundleInfos)
+ {
+@@ -576,13 +736,41 @@
+     auto installer = GetBundleInstaller();
+     if (installer == nullptr) {
+         APP_LOGE("InnerUninstallBundle installer is nullptr");
+-        return;
++        return ERR_APPEXECFWK_UNINSTALL_BUNDLE_MGR_SERVICE_ERROR;
++    }
++#ifdef OH_ADAPTER_ANDROID
++    // One name-only worker removes the main app and its clones for this user.
++    // Every duplicate entry shares that worker's result, including failure.
++    std::set<std::string> names;
++    std::vector<const BundleInfo *> uninstallBundles;
++    for (const auto &info : bundleInfos) {
++        if (names.insert(info.name).second) {
++            uninstallBundles.push_back(&info);
++        }
++    }
++    if (uninstallBundles.empty()) {
++        return ERR_OK;
++    }
++    auto results = std::make_shared<AccountUninstallResults>(uninstallBundles.size());
++    std::vector<sptr<AccountUninstallReceiver>> receivers;
++    receivers.reserve(uninstallBundles.size());
++    for (size_t index = 0; index < uninstallBundles.size(); ++index) {
++        sptr<AccountUninstallReceiver> receiver(new (std::nothrow) AccountUninstallReceiver(results));
++        if (receiver == nullptr) {
++            return ERR_APPEXECFWK_UNINSTALL_BUNDLE_MGR_SERVICE_ERROR;
++        }
++        receivers.push_back(std::move(receiver));
+     }
+     std::string identity = IPCSkeleton::ResetCallingIdentity();
++    for (size_t index = 0; index < uninstallBundles.size(); ++index) {
++        const auto &info = *uninstallBundles[index];
++#else
++    std::string identity = IPCSkeleton::ResetCallingIdentity();
+     g_installedHapNum = 0;
+     std::shared_ptr<BundlePromise> bundlePromise = std::make_shared<BundlePromise>();
+     int32_t totalHapNum = static_cast<int32_t>(bundleInfos.size());
+     for (const auto &info : bundleInfos) {
++#endif
+         InstallParam installParam;
+         installParam.userId = userId;
+         installParam.SetForceExecuted(true);
+@@ -592,6 +780,14 @@
+         installParam.isRemoveUser = true;
+         // if user is 100, no need to kill process
+         installParam.SetKillProcess(userId != Constants::START_USERID);
++#ifdef OH_ADAPTER_ANDROID
++        const auto &receiver = receivers[index];
++        if (!installer->Uninstall(info.name, installParam, receiver)) {
++            constexpr ErrCode notDispatched = ERR_APPEXECFWK_UNINSTALL_BUNDLE_MGR_SERVICE_ERROR;
++            results->RecordFailure(notDispatched);
++            receiver->OnFinished(notDispatched, "");
++        }
++#else
+         sptr<UserReceiverImpl> userReceiverImpl(
+             new (std::nothrow) UserReceiverImpl(info.name, false));
+         if (userReceiverImpl == nullptr) {
+@@ -602,12 +798,19 @@
+         userReceiverImpl->SetBundlePromise(bundlePromise);
+         userReceiverImpl->SetTotalHapNum(totalHapNum);
+         installer->Uninstall(info.name, installParam, userReceiverImpl);
++#endif
+     }
++#ifdef OH_ADAPTER_ANDROID
++    const ErrCode uninstallStatus = results->Wait();
++#else
+     if (static_cast<int32_t>(g_installedHapNum) < totalHapNum) {
+         bundlePromise->WaitForAllTasksExecute();
+     }
++    constexpr ErrCode uninstallStatus = ERR_OK;
++#endif
+     IPCSkeleton::SetCallingIdentity(identity);
+     APP_LOGI("InnerUninstallBundle for userId: %{public}d end", userId);
++    return uninstallStatus;
+ }
+ 
+ void BundleUserMgrHostImpl::ClearBundleEvents()

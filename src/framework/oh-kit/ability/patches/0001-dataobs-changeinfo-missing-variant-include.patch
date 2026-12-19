@@ -1,0 +1,20 @@
+# oh-shim/ability patch 0001 — add missing <variant>/<vector>/<string> includes
+# to dataobs_mgr_changeinfo.h. The header uses std::variant/std::monostate
+# (:33) and std::vector/std::string without including their headers; it
+# compiles in the OH tree only via transitive includes of OH's libc++ layout.
+# AOSP libc++ (external/libcxx) is stricter, so the shim build surfaces the
+# latent bug (measure-ability round 2, 2026-08-05). Pure include hygiene,
+# zero semantic change.
+# Regenerated 2026-11-04 against OH 7.0.0.39 (OH U4 step 4).
+--- a/foundation/ability/ability_runtime/interfaces/inner_api/dataobs_manager/include/dataobs_mgr_changeinfo.h
++++ b/foundation/ability/ability_runtime/interfaces/inner_api/dataobs_manager/include/dataobs_mgr_changeinfo.h
+@@ -17,6 +17,9 @@
+ 
+ #include <list>
+ #include <map>
++#include <string>
++#include <variant>
++#include <vector>
+ #include "uri.h"
+ #include "message_parcel.h"
+ 

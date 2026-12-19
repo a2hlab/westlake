@@ -1,0 +1,23 @@
+--- a/libnativehelper/libnativehelper.map.txt
++++ b/libnativehelper/libnativehelper.map.txt
+@@ -1,14 +1,14 @@
+ LIBNATIVEHELPER_S { # introduced=S
+   global:
+     # NDK API for libnativehelper.
+-    AFileDescriptor_create;
+-    AFileDescriptor_getFd;
+-    AFileDescriptor_setFd;
++    AFileDescriptor_create; # apex
++    AFileDescriptor_getFd; # apex
++    AFileDescriptor_setFd; # apex
+
+     # JNI Invocation methods available to platform and apps.
+-    JNI_CreateJavaVM;
+-    JNI_GetDefaultJavaVMInitArgs;
+-    JNI_GetCreatedJavaVMs;
++    JNI_CreateJavaVM; # apex
++    JNI_GetDefaultJavaVMInitArgs; # apex
++    JNI_GetCreatedJavaVMs; # apex
+
+   local:
+     *;

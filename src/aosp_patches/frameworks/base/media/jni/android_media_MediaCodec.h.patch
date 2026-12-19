@@ -1,0 +1,22 @@
+--- a/frameworks/base/media/jni/android_media_MediaCodec.h
++++ b/frameworks/base/media/jni/android_media_MediaCodec.h
+@@ -31,6 +31,8 @@
+ #include <media/stagefright/foundation/AHandler.h>
+ #include <utils/Errors.h>
+ 
++struct ANativeWindow;   // oh-adapter: global-scope C struct (system/window.h), see setOhWindow
++
+ class C2Buffer;
+ 
+ namespace android {
+@@ -81,6 +83,10 @@
+ 
+     status_t detachOutputSurface();
+ 
++    // oh-adapter: runtime output-window change for an adapter-owned window
++    // (video_decode_adapter_design.html ch6).
++    status_t setOhWindow(ANativeWindow *window);
++
+     status_t createInputSurface(sp<MediaSurfaceType>* surface);
+     status_t setInputSurface(const sp<PersistentSurface> &surface);
+ 

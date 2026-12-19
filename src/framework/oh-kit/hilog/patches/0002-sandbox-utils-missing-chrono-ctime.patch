@@ -1,0 +1,17 @@
+# oh-kit/hilog patch 0002 - add missing <chrono>/<ctime> includes to
+# frameworks/sandbox_log/sandbox_utils.cpp (new in OH 7.0.0.39). The file uses
+# std::chrono and std::mktime but includes neither header; it compiles in the
+# OH tree only via transitive includes of OH's libc++ layout. AOSP libc++ is
+# stricter, so the oh-kit build surfaces the latent bug (2026-11-04, P1.1).
+# Same class as ipc patch 0002 / ability patches 0001-0002. Pure include hygiene.
+--- a/base/hiviewdfx/hilog/frameworks/sandbox_log/sandbox_utils.cpp
++++ b/base/hiviewdfx/hilog/frameworks/sandbox_log/sandbox_utils.cpp
+@@ -16,6 +16,8 @@
+ #include "sandbox_utils.h"
+ 
+ #include <charconv>
++#include <chrono>
++#include <ctime>
+ #include <fcntl.h>
+ #include <securec.h>
+ 

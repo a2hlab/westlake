@@ -1,0 +1,25 @@
+# oh-kit/vsync patch 0003 - same treatment as patch 0002, applied to
+# vsync_callback_listener.cpp: drop the RsFrameReport telemetry calls so
+# the frame_aware_sched engine stays out of the shim.  Vsync callback
+# delivery itself is untouched.
+--- a/foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_callback_listener.cpp	2026-04-04 08:41:33.000000000 +0800
++++ b/foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_callback_listener.cpp	2026-08-07 11:38:01.090697525 +0800
+@@ -23,7 +23,8 @@
+ #include <hitrace_meter.h>
+ #include "dvsync_lib_manager.h"
+ #include "graphic_common.h"
+-#include "rs_frame_report.h"
++// [oh-kit/vsync patch 0003] see patch 0002: RsFrameReport drags the
++// frame_aware_sched engine; its calls here are scheduler telemetry.
+ #include "vsync_log.h"
+ #include <rs_trace.h>
+ 
+@@ -150,7 +151,7 @@
+             cb.callbackWithId_(now, data[2], cb.userData_); // data[2] is vsyncId
+         }
+     }
+-    RsFrameReport::ReceiveVSync();
++    // [patch 0003] RsFrameReport::ReceiveVSync();  // telemetry dropped
+ }
+ 
+ void VSyncCallBackListener::PrintRequestTs(int64_t fromRsTs)

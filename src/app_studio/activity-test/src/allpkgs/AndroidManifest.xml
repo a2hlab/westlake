@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- allpkgs variant: merged over src/main/AndroidManifest.xml.  Declares
+     QUERY_ALL_PACKAGES so the app can resolve other apps' Activities. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <uses-permission
+        android:name="android.permission.QUERY_ALL_PACKAGES"
+        tools:ignore="QueryAllPackagesPermission" />
+
+    <application
+        android:label="Activity Test (all pkgs)"
+        tools:replace="android:label" />
+</manifest>

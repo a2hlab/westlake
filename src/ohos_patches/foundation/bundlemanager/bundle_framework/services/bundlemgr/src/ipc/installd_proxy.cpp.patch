@@ -1,0 +1,46 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/ipc/installd_proxy.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/ipc/installd_proxy.cpp
+@@ -15,6 +15,9 @@
+ 
+ #include "ipc/installd_proxy.h"
+ 
++#include <fcntl.h>
++#include <unistd.h>
++
+ #include "app_log_tag_wrapper.h"
+ #include "ashmem.h"
+ #include "bundle_service_constants.h"
+@@ -845,6 +848,33 @@
+     MessageParcel reply;
+     MessageOption option(MessageOption::TF_SYNC);
+     return TransactInstalldCmd(InstalldInterfaceCode::MKDIR, data, reply, option);
++}
++
++ErrCode InstalldProxy::OpenGalleryInstallFile(const std::string &path, int32_t userId, int32_t &fd)
++{
++    MessageParcel data;
++    INSTALLD_PARCEL_WRITE_INTERFACE_TOKEN(data, GetDescriptor());
++    INSTALLD_PARCEL_WRITE(data, String16, Str8ToStr16(path));
++    INSTALLD_PARCEL_WRITE(data, Int32, userId);
++    MessageParcel reply;
++    MessageOption option(MessageOption::TF_SYNC);
++    const ErrCode result = TransactInstalldCmd(InstalldInterfaceCode::ADAPTER_OPEN_GALLERY_INSTALL_FILE, data, reply, option);
++    if (result != ERR_OK) {
++        return result;
++    }
++    const int received = reply.ReadFileDescriptor();
++    if (received < 0) {
++        return ERR_APPEXECFWK_PARCEL_ERROR;
++    }
++    // The parcel must create the descriptor atomically with CLOEXEC.
++    // Reject an incompatible IPC runtime without attempting a late fixup.
++    const int flags = fcntl(received, F_GETFD);
++    if (flags < 0 || (flags & FD_CLOEXEC) == 0) {
++        close(received);
++        return ERR_APPEXECFWK_PARCEL_ERROR;
++    }
++    fd = received;
++    return ERR_OK;
+ }
+ 
+ ErrCode InstalldProxy::GetFileStat(const std::string &file, BundleDirScene scene, FileStat &fileStat)

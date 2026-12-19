@@ -1,0 +1,31 @@
+# DAYU600 mali-namespace island members (design v3 section 7.1). device_path = real file
+# (platformsdk entries are symlinks to chipset-sdk-sp). md5/size measured on copies
+# retrieved read-only with hdc file recv on 2026-11-05.
+# name	device_path	md5	size	pulled_in_by
+libGLES_mali.z.so	/vendor/lib64/chipsetsdk/libGLES_mali.z.so	61d5c74c201d184aaa8dde0c6c8515f4	16734912	root(driver)
+libmapper.z.so	/vendor/lib64/hw/libmapper.z.so	6df50cea8f720bf8795147476740b370	172896	root(HIDL passthrough)
+libnativewindow.z.so	/vendor/lib64/libnativewindow.z.so	81c21996922da128087c920b0f94b57c	26792	libGLES_mali.z.so
+libui.z.so	/vendor/lib64/libui.z.so	3414b2f9277dd91cb9d9596700aff611	154192	libnativewindow.z.so
+libsync_adapter.z.so	/vendor/lib64/libsync_adapter.z.so	544a355443ac610b75ef4ed62141284d	8752	libui.z.so
+libaosp_dmabufheap.z.so	/vendor/lib64/libaosp_dmabufheap.z.so	8831b8c2ba26386a7b5d8f204a1e063c	30512	libmapper.z.so(hw)
+libion.z.so	/vendor/lib64/libion.z.so	4f5692e833f0185fc29dfcb16b284e35	11288	libaosp_dmabufheap.z.so
+libmapper2.0.z.so	/vendor/lib64/libmapper2.0.z.so	3ae59f5a56ecc50ca4925395f7ba5cec	88160	libui.z.so
+libmapper2.1.z.so	/vendor/lib64/libmapper2.1.z.so	adaefb012d5d395500cae6bc124d33ad	87304	libui.z.so
+libmapper3.0.z.so	/vendor/lib64/libmapper3.0.z.so	049638e972337e5e16cdaa5ab3f9d323	101600	libui.z.so
+libmapper4.0.z.so	/vendor/lib64/libmapper4.0.z.so	fc5d45ac5236c0e7ae6887223d3be0e5	132952	libGLES_mali.z.so
+liballocator2.0.z.so	/vendor/lib64/liballocator2.0.z.so	fa28202d2cc68fe7205746f90193e870	73064	libui.z.so
+liballocator3.0.z.so	/vendor/lib64/liballocator3.0.z.so	b1df95d332075148997c740b9981f1c8	73088	libui.z.so
+liballocator4.0.z.so	/vendor/lib64/liballocator4.0.z.so	92bdc2842928f669606bc4ac4bddca3e	68712	libui.z.so
+libgralloctypes.z.so	/vendor/lib64/libgralloctypes.z.so	50bd16cc44d4c49c586b766dec75f8bf	64128	libGLES_mali.z.so
+libgrallocusage.z.so	/vendor/lib64/libgrallocusage.z.so	17990c6860f7f631ea467596c90b691d	5224	libui.z.so
+libhidlbase.z.so	/vendor/lib64/libhidlbase.z.so	cbd874a95df7335abd9141db27f897fd	450312	libGLES_mali.z.so
+libhwbinder.z.so	/vendor/lib64/libhwbinder.z.so	6fecba035e5b4122ae7ded4443239131	147256	libhidlbase.z.so
+libutils_wrapper.z.so	/vendor/lib64/libutils_wrapper.z.so	4b3ef7b93314eef2e4d0fee1f633aa9a	4936	libhidlbase.z.so
+libaosp_base.z.so	/vendor/lib64/libaosp_base.z.so	ae990261d1b8b0589b3fcd05b00ff1c5	23648	libhidlbase.z.so
+libaosp_cutils.z.so	/vendor/lib64/libaosp_cutils.z.so	ac6c826f02b5ee44b4009a106798ff88	8400	libhidlbase.z.so
+libaosp_utils.z.so	/vendor/lib64/libaosp_utils.z.so	23824570aa5a48beee194dafd925c161	66432	libGLES_mali.z.so
+libc++.so	/system/lib64/chipset-sdk-sp/libc++.so	e38bbaea1776eceec925e66f038aaf16	1276488	libGLES_mali.z.so
+libclang_rt.ubsan_minimal.so	/system/lib64/chipset-sdk-sp/libclang_rt.ubsan_minimal.so	3644a429de6bc0d7dd56c44243caeb4f	15256	libGLES_mali.z.so
+libsec_shared.z.so	/system/lib64/chipset-sdk-sp/libsec_shared.z.so	7055701af15de341eba84fbf3c073c91	59576	libGLES_mali.z.so
+libmodem_halo.z.so	/vendor/lib64/libmodem_halo.z.so	c0261f9c3ec001fa865ccb3c9502097d	81032	libGLES_mali.z.so(dlopen)
+libmodem-utils.z.so	/vendor/lib64/libmodem-utils.z.so	887b64c1a40bf917283261ff57d411e1	27624	libmodem_halo.z.so

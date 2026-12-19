@@ -1,0 +1,18 @@
+# Copyright (c) 2026 adapter project
+#
+# Factory-policy compatibility (2026-11-09, R-OH-003).
+#
+# The DAYU600 firmware's SELinux policy was built from an older
+# selinux_adapter than the OH 7.0.0.39 tree this project builds from.  A
+# rule-by-rule comparison of the device's factory policy.31 with ours found
+# exactly one rule set present on the device and absent from the .39 build:
+# the .39 faultloggerd.te grants exec on system_bin_file, the firmware's
+# granted it on toybox_exec.  The device's /system/bin/toybox and /bin/toybox
+# carry toybox_exec in their xattrs (labels are not reapplied at boot), so
+# without these lines faultloggerd could no longer run toybox commands once
+# our policy replaces the factory one.
+#
+# Restored verbatim; compile_selinux_policy.sh now refuses any build that
+# loses a factory rule.
+allow faultloggerd toybox_exec:file { execute execute_no_trans getattr map open read };
+allow faultloggerd toybox_exec:lnk_file { read };

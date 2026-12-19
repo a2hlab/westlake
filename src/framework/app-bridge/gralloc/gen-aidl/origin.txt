@@ -1,0 +1,46 @@
+# framework/app-bridge/gralloc/gen-aidl/ — VENDORED AOSP NDK-AIDL 生成头（Gralloc5 适配）
+#
+# 用途：
+#   - gralloc/jni/oh_allocator_service.cpp 继承 AOSP 生成的
+#     aidl::android::hardware::graphics::allocator::BnAllocator（NDK backend，V2）；
+#   - gralloc/mapper/oh_mapper.cpp 与 gralloc/common/ 使用 graphics common 的
+#     PixelFormat / BufferUsage / StandardMetadataType / PlaneLayout 等类型
+#     （AOSP implutils IMapperMetadataTypes.h 的依赖）。
+# 这些头只存在于 AOSP 的 out/soong/.intermediates/（构建产物），受
+# feedback_no_out_gen_include 铁律约束：不得 -I 到 out/ 生成目录，故按
+# media/gen-aidl 先例固化进 repo，构建时 -I 本目录 include/。
+#
+# 只需要头：Bn/Bp 的实现体（createBinder、onTransact、Parcelable 读写）在
+#   android.hardware.graphics.allocator-V2-ndk.so（BnAllocator，nm -D 8 个符号）、
+#   android.hardware.graphics.common-V7-ndk.so、android.hardware.common-V2-ndk.so
+# 里导出，三者均已在 out/aosp_lib/spawn/ 且已部署（deploy_manifest），并且都是
+# libui.so 的 DT_NEEDED（readelf，ECS 2026-11-10）。
+#
+# 同源约束（硬性）：本目录必须与所链接 / 同进程加载的上述 .so 出自同一 AOSP
+# 版本与同一 AIDL 冻结版本（allocator V2、graphics common V7、common V2——即
+# libui.so 链接的版本）。头只决定 vtable 与 Parcelable 布局，两边不一致时编译
+# 照样通过、运行时错位。升级 AOSP 或重编这些库时必须同时刷新本目录。
+#
+# 版本：AOSP 17（ECS ~/aosp，product oh_adapter，release cp2a），2026-11-10 取。
+# 总量：105 个 .h；逐文件 md5 见 files.md5（路径相对本目录）。
+#
+# 来源（ECS）：
+#   ~/aosp/out/soong/.intermediates/hardware/interfaces/graphics/allocator/aidl/
+#       android.hardware.graphics.allocator-V2-ndk-source/gen/include/aidl/
+#   ~/aosp/out/soong/.intermediates/hardware/interfaces/graphics/common/aidl/
+#       android.hardware.graphics.common-V7-ndk-source/gen/include/aidl/
+#   ~/aosp/out/soong/.intermediates/hardware/interfaces/common/aidl/
+#       android.hardware.common-V2-ndk-source/gen/include/aidl/
+#   AIDL 原文：hardware/interfaces/graphics/allocator/aidl、graphics/common/aidl、common/aidl
+#
+# 再生方法（AOSP 升级需刷新时；framework/ 为本机权威，Local->ECS push）：
+#   ECS: I=~/aosp/out/soong/.intermediates/hardware/interfaces; T=~/tmp/gralloc_aidl
+#        rm -rf $T; mkdir -p $T/include
+#        cp -r $I/graphics/allocator/aidl/android.hardware.graphics.allocator-V2-ndk-source/gen/include/aidl $T/include/
+#        cp -r $I/graphics/common/aidl/android.hardware.graphics.common-V7-ndk-source/gen/include/aidl $T/include/
+#        cp -r $I/common/aidl/android.hardware.common-V2-ndk-source/gen/include/aidl $T/include/
+#        cd $T && find include -type f | sort | xargs md5sum > files.md5 && tar czf ../gralloc_aidl.tgz include files.md5
+#   本机：取回 tgz 解到本目录，md5sum -c files.md5 全部通过后推 ECS，两侧按 files.md5 逐件核对。
+#   compile_gralloc_mapper.sh 构建前校验 files.md5。
+#
+# 设计：doc/design/core-service/gralloc_adapter_design.html 第 6、10 章。

@@ -1,0 +1,664 @@
+# oh-shim/wm patch 0014 - RS client node / PixelMap wire trims (B1 / B3).
+# Five places need classes the app process does not port - client RS nodes
+# (RSUIDirector / RSNodeMap world) and Media::PixelMap (image_framework):
+#   1. SessionProxy::UpdateKeyFrameCloneNode    (RSWindowKeyFrameNode::WriteToParcel)
+#   2. ScreenSessionManagerProxy::GetDisplayNode (RSDisplayNode::Unmarshalling)
+#   3. ScreenSessionManagerProxy::UpdateScreenDirectionInfo (RRect marshalling, not in
+#      the primitives-only RSMarshallingHelper of rs patch 0019)
+#   4. DisplayManagerAdapter::Add/RemoveSurfaceNodeToDisplay legacy-DMS fallback
+#      (DmRsSurfaceNode -> RSSurfaceNode::Marshalling); the SceneBoard path stays real
+#   5. WindowSessionProperty window mask: a shaped property is reported undecodable
+#      (Unmarshalling -> nullptr) instead of reading misaligned fields after an
+#      unskippable PixelMap. Android apps have no window-mask API, so SCB never sends it.
+# 1-4 are method-level trims: ERROR log + explicit failure, nothing sent. The adapter
+# calls none of them. Added 2026-11-05 (P1.1 wm, user approved).
+# 2026-11-05 (2nd pass, user approved): + 8 ScreenSessionManagerProxy methods carrying
+# Media::PixelMap (SetScreenPrivacyMaskImage, GetDisplaySnapshot, GetDisplayHDRSnapshot,
+# GetSnapshotByPicker, GetScreenCapture, GetDisplaySnapshotWithOption,
+# GetDisplayHDRSnapshotWithOption) or RRect (UpdateScreenRotationProperty) - same treatment.
+# 2026-11-05 (3rd pass, user approved): + FloatingBallTemplateInfo::Unmarshalling (inline,
+# floating_ball_template_info.h) - a template carrying an icon (Media::PixelMap) takes the
+# existing upstream failure path (nullptr) instead of decoding the PixelMap.
+--- a/foundation/window/window_manager/dm/src/display_manager_adapter.cpp
++++ b/foundation/window/window_manager/dm/src/display_manager_adapter.cpp
+@@ -1265,10 +1265,11 @@
+         return screenSessionManagerServiceProxy_->AddSurfaceNodeToDisplay(displayId, surfaceNode);
+     }
+ 
+-    std::shared_ptr<DmRsSurfaceNode> dmRsSurfaceNode = std::make_shared<DmRsSurfaceNode>(surfaceNode);
+-    int32_t dmError;
+-    ErrCode errCode = displayManagerServiceProxy_->AddSurfaceNodeToDisplay(displayId, dmRsSurfaceNode, dmError);
+-    return ConvertToDMError(errCode, dmError);
++    // oh-shim B1 trim (patch 0014): the legacy-DMS fallback marshals an RSSurfaceNode
++    // (DmRsSurfaceNode -> RSSurfaceNode::Marshalling, client node not ported); the
++    // device runs SceneBoard, so the screenSessionManagerServiceProxy_ path above is taken.
++    TLOGE(WmsLogTag::DMS, "AddSurfaceNodeToDisplay: legacy DMS path not supported in oh-shim");
++    return DMError::DM_ERROR_DEVICE_NOT_SUPPORT;
+ }
+ 
+ DMError DisplayManagerAdapter::RemoveSurfaceNodeFromDisplay(DisplayId displayId,
+@@ -1283,11 +1284,11 @@
+         return screenSessionManagerServiceProxy_->RemoveSurfaceNodeFromDisplay(displayId, surfaceNode);
+     }
+ 
+-    int32_t dmError;
+-    std::shared_ptr<DmRsSurfaceNode> dmRsSurfaceNode = std::make_shared<DmRsSurfaceNode>(surfaceNode);
+-    ErrCode errCode = displayManagerServiceProxy_->RemoveSurfaceNodeFromDisplay(displayId, dmRsSurfaceNode,
+-        dmError);
+-    return ConvertToDMError(errCode, dmError);
++    // oh-shim B1 trim (patch 0014): the legacy-DMS fallback marshals an RSSurfaceNode
++    // (DmRsSurfaceNode -> RSSurfaceNode::Marshalling, client node not ported); the
++    // device runs SceneBoard, so the screenSessionManagerServiceProxy_ path above is taken.
++    TLOGE(WmsLogTag::DMS, "RemoveSurfaceNodeFromDisplay: legacy DMS path not supported in oh-shim");
++    return DMError::DM_ERROR_DEVICE_NOT_SUPPORT;
+ }
+ 
+ bool DisplayManagerAdapter::IsFoldable()
+--- a/foundation/window/window_manager/interfaces/innerkits/wm/floating_ball_template_info.h
++++ b/foundation/window/window_manager/interfaces/innerkits/wm/floating_ball_template_info.h
+@@ -69,10 +69,10 @@
+             return nullptr;
+         }
+         if (hasIcon) {
+-            fbTemplateInfo->icon_ = std::shared_ptr<Media::PixelMap>(parcel.ReadParcelable<Media::PixelMap>());
+-            if (!fbTemplateInfo->icon_) {
+-                return nullptr;
+-            }
++            // oh-shim B3 trim (wm patch 0014): the icon is a Media::PixelMap (image_framework
++            // not ported); take the upstream "icon unreadable" failure path instead of
++            // decoding it. Floating balls are created by OH apps only.
++            return nullptr;
+         }
+         if (!parcel.ReadUint32(fbTemplateInfo->textUpdateAnimationType_)) {
+             return nullptr;
+--- a/foundation/window/window_manager/window_scene/common/src/window_session_property.cpp
++++ b/foundation/window/window_manager/window_scene/common/src/window_session_property.cpp
+@@ -1308,10 +1308,10 @@
+     bool isShaped = parcel.ReadBool();
+     property->SetIsShaped(isShaped);
+     if (isShaped) {
+-        Media::PixelMap* windowMask = Media::PixelMap::Unmarshalling(parcel);
+-        if (windowMask != nullptr) {
+-            property->SetWindowMask(std::shared_ptr<Media::PixelMap>(windowMask));
+-        }
++        // oh-shim B3 trim (patch 0014): the window mask is a Media::PixelMap (image_framework
++        // not ported); its bytes cannot be skipped safely, so the property is reported as
++        // undecodable (Unmarshalling returns nullptr) instead of reading misaligned fields.
++        TLOGE(WmsLogTag::DEFAULT, "window mask (PixelMap) not supported in oh-shim");
+     }
+ }
+ 
+@@ -1809,6 +1809,10 @@
+     property->SetUIExtensionUsage(static_cast<UIExtensionUsage>(parcel.ReadUint32()));
+     property->SetParentWindowType(static_cast<WindowType>(parcel.ReadUint32()));
+     UnmarshallingWindowMask(parcel, property);
++    if (property->GetIsShaped()) {   // oh-shim patch 0014: PixelMap mask not decodable
++        delete property;
++        return nullptr;
++    }
+     sptr<KeyboardLayoutParams> keyboardLayoutParams = parcel.ReadParcelable<KeyboardLayoutParams>();
+     if (keyboardLayoutParams == nullptr) {
+         delete property;
+--- a/foundation/window/window_manager/window_scene/screen_session_manager/src/zidl/screen_session_manager_proxy.cpp
++++ b/foundation/window/window_manager/window_scene/screen_session_manager/src/zidl/screen_session_manager_proxy.cpp
+@@ -1492,41 +1492,13 @@
+ DMError ScreenSessionManagerProxy::SetScreenPrivacyMaskImage(ScreenId screenId,
+     const std::shared_ptr<Media::PixelMap>& privacyMaskImg)
+ {
+-    TLOGW(WmsLogTag::DMS, "SCB: ENTER");
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGW(WmsLogTag::DMS, "SCB: remote is nullptr");
+-        return DMError::DM_ERROR_REMOTE_CREATE_FAILED;
+-    }
+-
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::DMS, "SCB: WriteInterfaceToken failed");
+-        return DMError::DM_ERROR_WRITE_INTERFACE_TOKEN_FAILED;
+-    }
+-    if (!data.WriteUint64(static_cast<uint64_t>(screenId))) {
+-        TLOGW(WmsLogTag::DMS, "SCB: Write screenId failed");
+-        return DMError::DM_ERROR_IPC_FAILED;
+-    }
+-    if (privacyMaskImg != nullptr) {
+-        if (!data.WriteBool(true) || !data.WriteParcelable(privacyMaskImg.get())) {
+-            TLOGW(WmsLogTag::DMS, "SCB: Write privacyMaskImg failed");
+-            return DMError::DM_ERROR_IPC_FAILED;
+-        }
+-    } else {
+-        if (!data.WriteBool(false)) {
+-            TLOGW(WmsLogTag::DMS, "SCB: failed");
+-            return DMError::DM_ERROR_IPC_FAILED;
+-        }
+-    }
+-    if (remote->SendRequest(static_cast<uint32_t>(DisplayManagerMessage::TRANS_ID_SET_SCREEN_PRIVACY_MASKIMAGE),
+-        data, reply, option) != ERR_NONE) {
+-    TLOGW(WmsLogTag::DMS, "SCB: SendRequest failed");
+-    return DMError::DM_ERROR_IPC_FAILED;
+-    }
+-    return static_cast<DMError>(reply.ReadInt32());
++    // oh-shim B1/B3 trim (patch 0014): Media::PixelMap / RRect wire types are not
++    // ported (image_framework; rs primitives-only RSMarshallingHelper). Screenshot /
++    // privacy-mask / rotation-bounds are DMS/SCB facilities the adapter never calls.
++    (void)screenId;
++    (void)privacyMaskImg;
++    TLOGE(WmsLogTag::DMS, "SetScreenPrivacyMaskImage not supported in oh-shim");
++    return DMError::DM_ERROR_DEVICE_NOT_SUPPORT;
+ }
+ 
+ DMError ScreenSessionManagerProxy::IsOnboardDisplay(DisplayId displayId, bool& isOnboardDisplay)
+@@ -2095,137 +2067,46 @@
+ std::shared_ptr<Media::PixelMap> ScreenSessionManagerProxy::GetDisplaySnapshot(DisplayId displayId,
+     DmErrorCode* errorCode, bool isUseDma, bool isCaptureFullOfScreen)
+ {
+-    TLOGD(WmsLogTag::DMS, "SCB: enter");
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGW(WmsLogTag::DMS, "SCB: remote is nullptr");
+-        return nullptr;
+-    }
+-
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::DMS, "SCB: WriteInterfaceToken failed");
+-        return nullptr;
+-    }
+-
+-    if (!data.WriteUint64(displayId)) {
+-        TLOGE(WmsLogTag::DMS, "SCB: Write displayId failed");
+-        return nullptr;
+-    }
+-
+-    if (!data.WriteBool(isUseDma)) {
+-        TLOGE(WmsLogTag::DMS, "isUseDma fail: data write failed");
+-        return nullptr;
+-    }
+-
+-    if (!data.WriteBool(isCaptureFullOfScreen)) {
+-        TLOGE(WmsLogTag::DMS, "isCaptureFullOfScreen fail: data write failed");
+-        return nullptr;
+-    }
+-
+-    if (remote->SendRequest(static_cast<uint32_t>(DisplayManagerMessage::TRANS_ID_GET_DISPLAY_SNAPSHOT),
+-        data, reply, option) != ERR_NONE) {
+-        TLOGW(WmsLogTag::DMS, "SCB: SendRequest failed");
+-        return nullptr;
+-    }
+-
+-    std::shared_ptr<Media::PixelMap> pixelMap(reply.ReadParcelable<Media::PixelMap>());
+-    DmErrorCode replyErrorCode = static_cast<DmErrorCode>(reply.ReadInt32());
+-    if (errorCode) {
+-        *errorCode = replyErrorCode;
+-    }
+-    if (pixelMap == nullptr) {
+-        TLOGW(WmsLogTag::DMS, "SCB: SendRequest nullptr.");
+-        return nullptr;
+-    }
+-    return pixelMap;
++    // oh-shim B1/B3 trim (patch 0014): Media::PixelMap / RRect wire types are not
++    // ported (image_framework; rs primitives-only RSMarshallingHelper). Screenshot /
++    // privacy-mask / rotation-bounds are DMS/SCB facilities the adapter never calls.
++    (void)displayId;
++    if (errorCode != nullptr) {
++        *errorCode = DmErrorCode::DM_ERROR_DEVICE_NOT_SUPPORT;
++    }
++    (void)isUseDma;
++    (void)isCaptureFullOfScreen;
++    TLOGE(WmsLogTag::DMS, "GetDisplaySnapshot not supported in oh-shim");
++    return nullptr;
+ }
+ 
+ std::vector<std::shared_ptr<Media::PixelMap>> ScreenSessionManagerProxy::GetDisplayHDRSnapshot(DisplayId displayId,
+     DmErrorCode& errorCode, bool isUseDma, bool isCaptureFullOfScreen, DisplayIntentType displayIntent)
+ {
+-    TLOGD(WmsLogTag::DMS, "enter");
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGW(WmsLogTag::DMS, "SCB: remote is nullptr");
+-        return { nullptr, nullptr };
+-    }
+- 
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::DMS, "SCB: WriteInterfaceToken failed");
+-        return { nullptr, nullptr };
+-    }
+- 
+-    if (!data.WriteUint64(displayId)) {
+-        TLOGE(WmsLogTag::DMS, "SCB: Write displayId failed");
+-        return { nullptr, nullptr };
+-    }
+- 
+-    if (!data.WriteBool(isUseDma)) {
+-        TLOGE(WmsLogTag::DMS, "isUseDma fail: data write failed");
+-        return { nullptr, nullptr };
+-    }
+- 
+-    if (!data.WriteBool(isCaptureFullOfScreen)) {
+-        TLOGE(WmsLogTag::DMS, "isCaptureFullOfScreen fail: data write failed");
+-        return { nullptr, nullptr };
+-    }
+-    
+-    if (!data.WriteUint32(static_cast<uint32_t>(displayIntent))) {
+-        TLOGE(WmsLogTag::DMS, "displayIntent fail: data write failed");
+-        return { nullptr, nullptr };
+-    }
+- 
+-    if (remote->SendRequest(static_cast<uint32_t>(DisplayManagerMessage::TRANS_ID_GET_DISPLAY_HDR_SNAPSHOT),
+-        data, reply, option) != ERR_NONE) {
+-        TLOGW(WmsLogTag::DMS, "SCB: SendRequest failed");
+-        return { nullptr, nullptr };
+-    }
+-    TLOGI(WmsLogTag::DMS, "reply pixelMap and hdrPixelMap");
+-    std::shared_ptr<Media::PixelMap> sdrpixelMap(reply.ReadParcelable<Media::PixelMap>());
+-    std::shared_ptr<Media::PixelMap> hdrPixelMap(reply.ReadParcelable<Media::PixelMap>());
+-    errorCode = static_cast<DmErrorCode>(reply.ReadInt32());
+-    if (sdrpixelMap == nullptr) {
+-        TLOGW(WmsLogTag::DMS, "SendRequest sdrpixelMap is nullptr.");
+-        return { nullptr, nullptr };
+-    }
+-    return { sdrpixelMap, hdrPixelMap };
++    // oh-shim B1/B3 trim (patch 0014): Media::PixelMap / RRect wire types are not
++    // ported (image_framework; rs primitives-only RSMarshallingHelper). Screenshot /
++    // privacy-mask / rotation-bounds are DMS/SCB facilities the adapter never calls.
++    (void)displayId;
++    errorCode = DmErrorCode::DM_ERROR_DEVICE_NOT_SUPPORT;
++    (void)isUseDma;
++    (void)isCaptureFullOfScreen;
++    (void)displayIntent;
++    TLOGE(WmsLogTag::DMS, "GetDisplayHDRSnapshot not supported in oh-shim");
++    return {};
+ }
+ 
+ std::shared_ptr<Media::PixelMap> ScreenSessionManagerProxy::GetSnapshotByPicker(Media::Rect &rect,
+     DmErrorCode* errorCode)
+ {
+-    TLOGD(WmsLogTag::DMS, "enter");
+-    sptr<IRemoteObject> remote = Remote();
+-    *errorCode = DmErrorCode::DM_ERROR_SYSTEM_INNORMAL;
+-    if (remote == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "remote is nullptr");
+-        return nullptr;
+-    }
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::DMS, "WriteInterfaceToken failed");
+-        return nullptr;
+-    }
+-    if (remote->SendRequest(static_cast<uint32_t>(DisplayManagerMessage::TRANS_ID_GET_SNAPSHOT_BY_PICKER),
+-        data, reply, option) != ERR_NONE) {
+-        TLOGW(WmsLogTag::DMS, "SendRequest failed");
+-        return nullptr;
++    // oh-shim B1/B3 trim (patch 0014): Media::PixelMap / RRect wire types are not
++    // ported (image_framework; rs primitives-only RSMarshallingHelper). Screenshot /
++    // privacy-mask / rotation-bounds are DMS/SCB facilities the adapter never calls.
++    (void)rect;
++    if (errorCode != nullptr) {
++        *errorCode = DmErrorCode::DM_ERROR_DEVICE_NOT_SUPPORT;
+     }
+-    std::shared_ptr<Media::PixelMap> pixelMap(reply.ReadParcelable<Media::PixelMap>()); // need't to check nullptr
+-    *errorCode = static_cast<DmErrorCode>(reply.ReadInt32());
+-    rect.left = reply.ReadInt32();
+-    rect.top = reply.ReadInt32();
+-    rect.width = reply.ReadInt32();
+-    rect.height = reply.ReadInt32();
+-    return pixelMap;
++    TLOGE(WmsLogTag::DMS, "GetSnapshotByPicker not supported in oh-shim");
++    return nullptr;
+ }
+ 
+ sptr<DisplayInfo> ScreenSessionManagerProxy::GetDisplayInfoById(DisplayId displayId)
+@@ -3747,35 +3628,11 @@
+ 
+ std::shared_ptr<RSDisplayNode> ScreenSessionManagerProxy::GetDisplayNode(ScreenId screenId)
+ {
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "remote is null");
+-        return nullptr;
+-    }
+-
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option(MessageOption::TF_SYNC);
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::DMS, "WriteInterfaceToken failed");
+-        return nullptr;
+-    }
+-    if (!data.WriteUint64(screenId)) {
+-        TLOGE(WmsLogTag::DMS, "Write screenId failed");
+-        return nullptr;
+-    }
+-    if (remote->SendRequest(static_cast<uint32_t>(DisplayManagerMessage::TRANS_ID_GET_DISPLAY_NODE),
+-        data, reply, option) != ERR_NONE) {
+-        TLOGE(WmsLogTag::DMS, "SendRequest failed");
+-        return nullptr;
+-    }
+-
+-    auto displayNode = RSDisplayNode::Unmarshalling(reply);
+-    if (!displayNode) {
+-        TLOGE(WmsLogTag::DMS, "displayNode is null");
+-        return nullptr;
+-    }
+-    return displayNode;
++    // oh-shim B1 trim (patch 0014): constructing a client RSDisplayNode needs the
++    // RSUIDirector / RSNodeMap world, which is not ported.
++    (void)screenId;
++    TLOGE(WmsLogTag::DMS, "GetDisplayNode not supported in oh-shim");
++    return nullptr;
+ }
+ 
+ ScreenCombination ScreenSessionManagerProxy::GetScreenCombination(ScreenId screenId)
+@@ -3808,91 +3665,25 @@
+ void ScreenSessionManagerProxy::UpdateScreenDirectionInfo(ScreenId screenId, const ScreenDirectionInfo& directionInfo,
+     ScreenPropertyChangeType screenPropertyChangeType, const RRect& bounds)
+ {
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "remote is null");
+-        return;
+-    }
+-
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option(MessageOption::TF_SYNC);
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::DMS, "WriteInterfaceToken failed");
+-        return;
+-    }
+-    if (!data.WriteUint64(screenId)) {
+-        TLOGE(WmsLogTag::DMS, "Write screenId failed");
+-        return;
+-    }
+-    if (!data.WriteFloat(directionInfo.screenRotation_)) {
+-        TLOGE(WmsLogTag::DMS, "Write screenComponentRotation failed");
+-        return;
+-    }
+-    if (!data.WriteFloat(directionInfo.rotation_)) {
+-        TLOGE(WmsLogTag::DMS, "Write rotation failed");
+-        return;
+-    }
+-    if (!data.WriteFloat(directionInfo.phyRotation_)) {
+-        TLOGE(WmsLogTag::DMS, "Write phyRotation failed");
+-        return;
+-    }
+-    if (!data.WriteUint32(static_cast<uint32_t>(screenPropertyChangeType))) {
+-        TLOGE(WmsLogTag::DMS, "Write screenPropertyChangeType failed");
+-        return;
+-    }
+-    if (!RSMarshallingHelper::Marshalling(data, bounds)) {
+-        TLOGE(WmsLogTag::DMS, "Write bounds failed");
+-        return;
+-    }
+-    if (remote->SendRequest(static_cast<uint32_t>(DisplayManagerMessage::TRANS_ID_UPDATE_SCREEN_DIRECTION_INFO),
+-        data, reply, option) != ERR_NONE) {
+-        TLOGE(WmsLogTag::DMS, "SendRequest failed");
+-        return;
+-    }
++    // oh-shim B1 trim (patch 0014): RRect bounds marshalling is not in the rs
++    // primitives-only RSMarshallingHelper (rs patch 0019); SCB-side direction report,
++    // the adapter never sends it.
++    (void)screenId; (void)directionInfo; (void)screenPropertyChangeType; (void)bounds;
++    TLOGE(WmsLogTag::DMS, "UpdateScreenDirectionInfo not supported in oh-shim");
+ }
+ 
+ void ScreenSessionManagerProxy::UpdateScreenRotationProperty(ScreenId screenId, const RRect& bounds, float rotation,
+     ScreenPropertyChangeType screenPropertyChangeType, bool isSwitchUser)
+ {
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "remote is null");
+-        return;
+-    }
+-
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option(MessageOption::TF_SYNC);
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::DMS, "WriteInterfaceToken failed");
+-        return;
+-    }
+-    if (!data.WriteUint64(screenId)) {
+-        TLOGE(WmsLogTag::DMS, "Write screenId failed");
+-        return;
+-    }
+-    if (!RSMarshallingHelper::Marshalling(data, bounds)) {
+-        TLOGE(WmsLogTag::DMS, "Write bounds failed");
+-        return;
+-    }
+-    if (!data.WriteFloat(rotation)) {
+-        TLOGE(WmsLogTag::DMS, "Write rotation failed");
+-        return;
+-    }
+-    if (!data.WriteUint32(static_cast<uint32_t>(screenPropertyChangeType))) {
+-        TLOGE(WmsLogTag::DMS, "Write screenPropertyChangeType failed");
+-        return;
+-    }
+-    if (!data.WriteBool(isSwitchUser)) {
+-        TLOGE(WmsLogTag::DMS, "Write isSwitchUser failed");
+-        return;
+-    }
+-    if (remote->SendRequest(static_cast<uint32_t>(DisplayManagerMessage::TRANS_ID_UPDATE_SCREEN_ROTATION_PROPERTY),
+-        data, reply, option) != ERR_NONE) {
+-        TLOGE(WmsLogTag::DMS, "SendRequest failed");
+-        return;
+-    }
++    // oh-shim B1/B3 trim (patch 0014): Media::PixelMap / RRect wire types are not
++    // ported (image_framework; rs primitives-only RSMarshallingHelper). Screenshot /
++    // privacy-mask / rotation-bounds are DMS/SCB facilities the adapter never calls.
++    (void)screenId;
++    (void)bounds;
++    (void)rotation;
++    (void)screenPropertyChangeType;
++    (void)isSwitchUser;
++    TLOGE(WmsLogTag::DMS, "UpdateScreenRotationProperty not supported in oh-shim");
+ }
+ 
+ uint32_t ScreenSessionManagerProxy::GetCurvedCompressionArea()
+@@ -4999,39 +4790,15 @@
+ std::shared_ptr<Media::PixelMap> ScreenSessionManagerProxy::GetScreenCapture(const CaptureOption& captureOption,
+     DmErrorCode* errorCode)
+ {
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "remote is nullptr");
+-        return nullptr;
+-    }
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::DMS, "WriteInterfaceToken failed");
+-        return nullptr;
+-    }
+-    if (!data.WriteUint64(captureOption.displayId_) ||
+-        !data.WriteBool(captureOption.isNeedNotify_) || !data.WriteBool(captureOption.isNeedPointer_) ||
+-        !data.WriteUInt64Vector(captureOption.blackWindowIdList_)) {
+-        TLOGE(WmsLogTag::DMS, "Write displayId or isNeedNotify or isNeedPointer failed");
+-        return nullptr;
+-    }
+-    if (remote->SendRequest(static_cast<uint32_t>(DisplayManagerMessage::TRANS_ID_GET_DISPLAY_CAPTURE),
+-        data, reply, option) != ERR_NONE) {
+-        TLOGE(WmsLogTag::DMS, "SendRequest failed");
+-        return nullptr;
++    // oh-shim B1/B3 trim (patch 0014): Media::PixelMap / RRect wire types are not
++    // ported (image_framework; rs primitives-only RSMarshallingHelper). Screenshot /
++    // privacy-mask / rotation-bounds are DMS/SCB facilities the adapter never calls.
++    (void)captureOption;
++    if (errorCode != nullptr) {
++        *errorCode = DmErrorCode::DM_ERROR_DEVICE_NOT_SUPPORT;
+     }
+-    std::shared_ptr<Media::PixelMap> pixelMap(reply.ReadParcelable<Media::PixelMap>());
+-    DmErrorCode replyErrorCode = static_cast<DmErrorCode>(reply.ReadInt32());
+-    if (errorCode) {
+-        *errorCode = replyErrorCode;
+-    }
+-    if (pixelMap == nullptr) {
+-        TLOGE(WmsLogTag::DMS, "Send pixelMap nullptr.");
+-        return nullptr;
+-    }
+-    return pixelMap;
++    TLOGE(WmsLogTag::DMS, "GetScreenCapture not supported in oh-shim");
++    return nullptr;
+ }
+ 
+ sptr<DisplayInfo> ScreenSessionManagerProxy::GetPrimaryDisplayInfo()
+@@ -5088,89 +4855,27 @@
+ std::shared_ptr<Media::PixelMap> ScreenSessionManagerProxy::GetDisplaySnapshotWithOption(
+     const CaptureOption& captureOption, DmErrorCode* errorCode)
+ {
+-    TLOGD(WmsLogTag::DMS, "enter");
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGW(WmsLogTag::DMS, "remote is nullptr");
+-        return nullptr;
+-    }
+-
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::DMS, "WriteInterfaceToken failed");
+-        return nullptr;
+-    }
+-    if (!data.WriteUint64(captureOption.displayId_) ||
+-        !data.WriteBool(captureOption.isNeedNotify_) || !data.WriteBool(captureOption.isNeedPointer_) ||
+-        !data.WriteBool(captureOption.isCaptureFullOfScreen_) ||
+-        !data.WriteUInt64Vector(captureOption.surfaceNodesList_)) {
+-        TLOGE(WmsLogTag::DMS, "Write displayId or isNeedNotify or isNeedPointer failed");
+-        return nullptr;
+-    }
+-    if (!data.WriteFloat(captureOption.scaleX_) || !data.WriteFloat(captureOption.scaleY_) ||
+-        !data.WriteInt32(captureOption.rect.posX_) || !data.WriteInt32(captureOption.rect.posY_) ||
+-        !data.WriteUint32(captureOption.rect.width_) || !data.WriteUint32(captureOption.rect.height_)) {
+-        TLOGE(WmsLogTag::DMS, "Write scale or rect failed");
+-        return nullptr;
++    // oh-shim B1/B3 trim (patch 0014): Media::PixelMap / RRect wire types are not
++    // ported (image_framework; rs primitives-only RSMarshallingHelper). Screenshot /
++    // privacy-mask / rotation-bounds are DMS/SCB facilities the adapter never calls.
++    (void)captureOption;
++    if (errorCode != nullptr) {
++        *errorCode = DmErrorCode::DM_ERROR_DEVICE_NOT_SUPPORT;
+     }
+-    if (remote->SendRequest(static_cast<uint32_t>(DisplayManagerMessage::TRANS_ID_GET_DISPLAY_SNAPSHOT_WITH_OPTION),
+-        data, reply, option) != ERR_NONE) {
+-        TLOGW(WmsLogTag::DMS, "SendRequest failed");
+-        return nullptr;
+-    }
+-
+-    std::shared_ptr<Media::PixelMap> pixelMap(reply.ReadParcelable<Media::PixelMap>());
+-    DmErrorCode replyErrorCode = static_cast<DmErrorCode>(reply.ReadInt32());
+-    if (errorCode) {
+-        *errorCode = replyErrorCode;
+-    }
+-    if (pixelMap == nullptr) {
+-        TLOGW(WmsLogTag::DMS, "SendRequest nullptr.");
+-        return nullptr;
+-    }
+-    return pixelMap;
++    TLOGE(WmsLogTag::DMS, "GetDisplaySnapshotWithOption not supported in oh-shim");
++    return nullptr;
+ }
+ 
+ std::vector<std::shared_ptr<Media::PixelMap>> ScreenSessionManagerProxy::GetDisplayHDRSnapshotWithOption(
+     const CaptureOption& captureOption, DmErrorCode& errorCode)
+ {
+-    TLOGD(WmsLogTag::DMS, "enter");
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGW(WmsLogTag::DMS, "remote is nullptr");
+-        return { nullptr, nullptr };
+-    }
+- 
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::DMS, "WriteInterfaceToken failed");
+-        return { nullptr, nullptr };
+-    }
+-    if (!data.WriteUint64(captureOption.displayId_) || !data.WriteBool(captureOption.isNeedNotify_) ||
+-        !data.WriteBool(captureOption.isCaptureFullOfScreen_) ||
+-        !data.WriteUInt64Vector(captureOption.surfaceNodesList_) ||
+-        !data.WriteUint32(static_cast<uint32_t>(captureOption.displayIntent_))) {
+-        TLOGE(WmsLogTag::DMS, "Write displayId or isNeedNotify or isNeedPointer or displayIntent failed");
+-        return { nullptr, nullptr };
+-    }
+-    if (remote->SendRequest(static_cast<uint32_t>(
+-        DisplayManagerMessage::TRANS_ID_GET_DISPLAY_HDR_SNAPSHOT_WITH_OPTION), data, reply, option) != ERR_NONE) {
+-        TLOGW(WmsLogTag::DMS, "SendRequest failed");
+-        return { nullptr, nullptr };
+-    }
+- 
+-    std::shared_ptr<Media::PixelMap> sdrpixelMap(reply.ReadParcelable<Media::PixelMap>());
+-    std::shared_ptr<Media::PixelMap> hdrPixelMap(reply.ReadParcelable<Media::PixelMap>());
+-    errorCode = static_cast<DmErrorCode>(reply.ReadInt32());
+-    if (sdrpixelMap == nullptr) {
+-        TLOGW(WmsLogTag::DMS, "SendRequest sdrpixelMap is nullptr.");
+-        return { nullptr, nullptr };
+-    }
+-    return { sdrpixelMap, hdrPixelMap };
++    // oh-shim B1/B3 trim (patch 0014): Media::PixelMap / RRect wire types are not
++    // ported (image_framework; rs primitives-only RSMarshallingHelper). Screenshot /
++    // privacy-mask / rotation-bounds are DMS/SCB facilities the adapter never calls.
++    (void)captureOption;
++    errorCode = DmErrorCode::DM_ERROR_DEVICE_NOT_SUPPORT;
++    TLOGE(WmsLogTag::DMS, "GetDisplayHDRSnapshotWithOption not supported in oh-shim");
++    return {};
+ }
+ 
+ DMError ScreenSessionManagerProxy::SetScreenSkipProtectedWindow(const std::vector<ScreenId>& screenIds, bool isEnable)
+--- a/foundation/window/window_manager/window_scene/session/host/src/zidl/session_proxy.cpp
++++ b/foundation/window/window_manager/window_scene/session/host/src/zidl/session_proxy.cpp
+@@ -3603,37 +3603,11 @@
+ WSError SessionProxy::UpdateKeyFrameCloneNode(std::shared_ptr<RSWindowKeyFrameNode>& rsKeyFrameNode,
+     std::shared_ptr<RSTransaction>& rsTransaction)
+ {
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::WMS_LAYOUT, "WriteInterfaceToken failed");
+-        return WSError::WS_ERROR_IPC_FAILED;
+-    }
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGE(WmsLogTag::WMS_LAYOUT, "remote is null");
+-        return WSError::WS_ERROR_IPC_FAILED;
+-    }
+-    if (!rsKeyFrameNode || !rsKeyFrameNode->WriteToParcel(data)) {
+-        TLOGE(WmsLogTag::WMS_LAYOUT, "write rsKeyFrameNode failed");
+-        return WSError::WS_ERROR_IPC_FAILED;
+-    }
+-    if (!rsTransaction || !data.WriteParcelable(rsTransaction.get())) {
+-        TLOGE(WmsLogTag::WMS_LAYOUT, "write rsTransaction failed");
+-        return WSError::WS_ERROR_IPC_FAILED;
+-    }
+-    if (remote->SendRequest(static_cast<uint32_t>(SessionInterfaceCode::TRANS_ID_UPDATE_KEY_FRAME_CLONE_NODE),
+-        data, reply, option) != ERR_NONE) {
+-        TLOGE(WmsLogTag::WMS_LAYOUT, "SendRequest failed");
+-        return WSError::WS_ERROR_IPC_FAILED;
+-    }
+-    int32_t ret = 0;
+-    if (!reply.ReadInt32(ret)) {
+-        TLOGE(WmsLogTag::WMS_LAYOUT, "read ret failed");
+-        return WSError::WS_ERROR_IPC_FAILED;
+-    }
+-    return static_cast<WSError>(ret);
++    // oh-shim B1 trim (patch 0014): RSWindowKeyFrameNode / RSTransaction client nodes
++    // (RSUIDirector world) are not ported; the adapter never drives key-frame clones.
++    (void)rsKeyFrameNode; (void)rsTransaction;
++    TLOGE(WmsLogTag::WMS_LAYOUT, "UpdateKeyFrameCloneNode not supported in oh-shim");
++    return WSError::WS_ERROR_DEVICE_NOT_SUPPORT;
+ }
+ 
+ WSError SessionProxy::SetDragKeyFramePolicy(const KeyFramePolicy& keyFramePolicy)

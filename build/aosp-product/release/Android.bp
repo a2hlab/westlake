@@ -1,0 +1,9 @@
+// oh_adapter product release-config contribution (layout follows
+// build/release/automotive).  See release_config_map.textproto.
+
+release_config_contributions {
+    name: "release_config_contributions-device_adapter_oh_adapter",
+    srcs: [
+        "release_configs/*.textproto",
+    ],
+}

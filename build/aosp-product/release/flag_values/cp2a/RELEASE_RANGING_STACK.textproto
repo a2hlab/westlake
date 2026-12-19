@@ -1,0 +1,9 @@
+# oh_adapter override (R-039): OH provides no such service and this product
+# ships no matching module jar on its boot classpath.  With the flag false,
+# frameworks/base/core/java/Android.bp compiles the upstream no-op
+# RangingFrameworkInitializer (android/ranging/mock, ranging_stack_framework_mock_init)
+# into framework.jar, so SystemServiceRegistry's unconditional call links.
+name: "RELEASE_RANGING_STACK"
+value {
+  bool_value: false
+}

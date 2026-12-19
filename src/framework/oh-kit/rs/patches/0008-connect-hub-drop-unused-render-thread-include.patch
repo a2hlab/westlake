@@ -1,0 +1,25 @@
+# oh-shim patch - drop a vestigial include in
+# render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
+#
+# The TU never names RSRenderThread (zero references; RS_LOGD comes from the
+# already-included platform/common/rs_log.h:132). In OH's own build the
+# include is harmless because render_service_client's BUILD.gn carries EGL
+# include paths; in the shim, once SHIM_DEFINES was aligned with the device's
+# GL macro set (ACE_ENABLE_GL / RS_ENABLE_GL ...), the chain
+# rs_render_thread.h:34 -> render_context/render_context.h:27 started
+# demanding EGL/egl.h, which the shim does not carry. Removing the unused
+# include is behavior-neutral and cheaper than importing the EGL/GLES header
+# trees for an include nothing uses.
+#
+# Applies AFTER 0004/0006 (they edit the same file; this diff is taken
+# against the post-0006 state, matching the staging apply order).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/platform/ohos/rs_render_service_connect_hub.cpp
+@@ -26,7 +26,6 @@
+ #include "message_parcel.h"
+ #include "transaction/zidl/rs_client_to_render_connection_proxy.h"
+ #include "rs_render_service_proxy.h"
+-#include "pipeline/rs_render_thread.h"
+ #include "platform/common/rs_log.h"
+
+ namespace OHOS {

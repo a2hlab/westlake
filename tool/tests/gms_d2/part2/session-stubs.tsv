@@ -1,0 +1,6 @@
+android.os.StrictMode	public final class StrictMode { public static final class ThreadPolicy {} public static ThreadPolicy getThreadPolicy(){return new ThreadPolicy();}public static void setThreadPolicy(ThreadPolicy p){} }
+android.os.Parcel	public final class Parcel { public static Parcel obtain(){return new Parcel();}public void recycle(){} public void setDataSize(int s){} public void setDataPosition(int p){} public void writeException(RuntimeException e){throw new AssertionError(e);} }
+adapter.activity.D2UnixSocket	final class D2UnixSocket { static long remainingMillis(long deadline) { return 1000; } }
+adapter.activity.D2Frame	final class D2Frame { record Origin(long target) {} final Origin origin=null; static final int ONEWAY=1; final int flags=0; }
+adapter.activity.D2ParcelCodec	final class D2ParcelCodec { static final class Call { final long id=1; final int code=1; } static Call decode(D2Frame f, android.os.Parcel p, Object o, java.util.function.LongFunction<android.os.IBinder> locate){return new Call();} }
+adapter.activity.D2SocketTransport	final class D2SocketTransport { interface Verification {void validate() throws java.io.IOException;} interface Caller {D2ServiceRouter.App app();default void validate() throws java.io.IOException{}default D2OperationPermission.Caller operationCaller(){return null;}} }

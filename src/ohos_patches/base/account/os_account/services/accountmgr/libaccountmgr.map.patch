@@ -1,0 +1,10 @@
+--- a/base/account/os_account/services/accountmgr/libaccountmgr.map
++++ b/base/account/os_account/services/accountmgr/libaccountmgr.map
+@@ -14,5 +14,7 @@
+ 1.0 {
+   global:
++    _ZN4OHOS9AccountSA25InnerDomainAccountManager21BindDomainAccountWorkEiRKNS0_17DomainAccountInfoERKNS0_13OsAccountInfoE;
++    _ZN4OHOS9AccountSA25InnerDomainAccountManager21BindDomainAccountWorkEiRKNS0_17DomainAccountInfoES4_RKNS0_13OsAccountInfoE;
+     extern "C++" {
+         "OHOS::AAFwk::UserCallbackStub::UserCallbackStub()";
+         "OHOS::AccountSA::AccountDataStorage::AddAccountInfo(OHOS::AccountSA::IAccountInfo const&)";

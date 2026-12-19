@@ -1,0 +1,13 @@
+--- a/frameworks/base/core/jni/Android.bp
++++ b/frameworks/base/core/jni/Android.bp
+@@ -114,3 +114,4 @@
+         "system/media/camera/include",
+         "system/media/private/camera/include",
++        "bionic/libc/seccomp",
+     ],
+@@ -277,4 +278,5 @@
+                 "hwbinder/EphemeralStorage.cpp",
+                 "fd_utils.cpp",
++                "oh_zygote_seccomp.cpp",
+                 "android_hardware_input_InputWindowHandle.cpp",
+                 "android_hardware_input_InputApplicationHandle.cpp",

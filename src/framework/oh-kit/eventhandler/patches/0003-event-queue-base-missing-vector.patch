@@ -1,0 +1,22 @@
+# oh-shim patch - add missing standard include(s) to
+# base/notification/eventhandler/frameworks/eventhandler/include/event_queue_base.h
+#
+# Added: <vector>
+#
+# The file uses those templates but never includes their headers; it
+# compiles in the OH tree only via transitive includes of OH's libc++
+# header layout. AOSP libc++ (external/libcxx) forward-declares them in
+# <iosfwd> only, so the shim build surfaces the latent bug. Pure include
+# hygiene, zero semantic change.
+#
+# Generated mechanically by build/tools/gen_missing_include_patch.py
+--- a/base/notification/eventhandler/frameworks/eventhandler/include/event_queue_base.h	2026-08-05 15:49:15.398317431 +0800
++++ b/base/notification/eventhandler/frameworks/eventhandler/include/event_queue_base.h	2026-08-05 15:52:06.997887239 +0800
+@@ -20,6 +20,7 @@
+ #include <list>
+ #include <map>
+ #include <mutex>
++#include <vector>
+ 
+ #include "event_queue.h"
+ 

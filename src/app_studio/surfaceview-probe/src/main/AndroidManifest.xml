@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SurfaceView probe (B-4 Q1/Q2/Q4): no permissions, no network.  Built by tool/apk/build_probe_apk.sh
+     surfaceview-probe; not a gradle module.  Mode by intent extra "mode": below (default) | ontop | fixed | rgb565. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.surfaceviewprobe">
+
+    <uses-feature android:glEsVersion="0x00020000" android:required="true" />
+
+    <application
+        android:label="SurfaceViewProbe"
+        android:allowBackup="false"
+        android:hardwareAccelerated="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

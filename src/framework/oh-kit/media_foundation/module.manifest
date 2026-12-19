@@ -1,0 +1,104 @@
+# ============================================================================
+# oh-kit module manifest — media_foundation (liboh_kit_media_foundation)
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: doc/design/sub-service/video_decode_adapter_design.html ch8
+#
+# The histreamer core the av_codec IPC client needs (OH_AVBuffer / OH_AVFormat /
+# OH_AVMemory C API over Meta / AVBuffer / AVSharedMemory), ported to Bionic.
+# Minimal subset only: buffer + meta + common + capi + osal(pthread).  NOT the
+# local decode engine (ffmpeg / ffrt / pipeline / filter / plugin) -- decode
+# runs in the av_codec service process; the client is IPC-only (design 3.2).
+# Foundation of the avcodec stack: media_foundation -> native_media_core (folded
+# here) -> av_codec_client -> native_media_vdec.
+# ============================================================================
+
+SHIM_NAME=media_foundation
+SHIM_SA_ID=-
+SHIM_TOKEN=-
+
+SHIM_OUTBOUND=()
+SHIM_REVERSE=()
+SHIM_VALUES=("OH_AVBuffer / OH_AVFormat / OH_AVMemory (C API)" "Meta / AVBuffer / AVSharedMemory")
+
+SHIM_TRIMS=(
+    "Excludes the local decode engine: ffmpeg / ffrt task variants / pipeline /
+     filter / plugin / avbuffer_queue.  The IPC client does not decode locally,
+     so none of these are referenced; if the linker later needs one it is added
+     back by evidence, not pre-emptively."
+)
+SHIM_DEPS=(utils hilog ipc samgr surface begetutil)
+MF=foundation/multimedia/media_foundation/src
+
+SHIM_SRC_FILES=(
+    "$MF/capi/native_avbuffer.cpp"
+    "$MF/capi/native_avformat.cpp"
+    "$MF/capi/native_avmemory.cpp"
+    "$MF/capi/common/native_mfmagic.cpp"
+    "$MF/meta/any.cpp"
+    "$MF/meta/format.cpp"
+    "$MF/meta/meta.cpp"
+    "$MF/meta/media_source.cpp"
+    "$MF/buffer/avbuffer/avbuffer.cpp"
+    "$MF/buffer/avbuffer/avbuffer_common.cpp"
+    "$MF/buffer/avbuffer/avbuffer_utils.cpp"
+    "$MF/buffer/avbuffer/avmemory.cpp"
+    "$MF/buffer/avbuffer/av_hardware_memory.cpp"
+    "$MF/buffer/avbuffer/av_shared_memory_ext.cpp"
+    "$MF/buffer/avbuffer/av_surface_memory.cpp"
+    "$MF/buffer/avbuffer/av_virtual_memory.cpp"
+    "$MF/buffer/avsharedmemory/avsharedmemorybase.cpp"
+    "$MF/common/avsharedmemorypool.cpp"
+    "$MF/common/fdsan_fd.cpp"
+    "$MF/common/scoped_timer.cpp"
+    "$MF/osal/utils/steady_clock.cpp"
+    "$MF/osal/utils/util.cpp"
+    "$MF/osal/utils/dump_buffer.cpp"
+    "$MF/osal/filesystem/file_system.cpp"
+    "$MF/osal/task/pthread/mutex.cpp"
+    "$MF/osal/task/pthread/condition_variable.cpp"
+    "$MF/osal/task/pthread/autolock.cpp"
+)
+SHIM_SRC_GLOBS=()
+SHIM_SRC_EXCLUDE=()
+
+MFI=foundation/multimedia/media_foundation/interface
+SHIM_INC_TREES=(
+    "$MFI/inner_api"
+    "$MFI/kits/c"
+)
+SHIM_INC_DIRS=(
+    "$MFI/inner_api"
+    "$MF/buffer/avbuffer/include"
+    "$MF/buffer/avbuffer_queue/include"
+    "$MF/capi/common"
+    "$MFI/inner_api/buffer"
+    "$MFI/inner_api/meta"
+    "$MFI/inner_api/common"
+    "$MFI/inner_api/osal"
+    "$MFI/inner_api/plugin"
+    "$MFI/inner_api/cpp_ext"
+    "$MFI/kits/c"
+    # sibling shim headers
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/surface"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/buffer_handle"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/utils"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/common"   # graphic_common.h (surface_type.h)
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/sync_fence"
+    "surface:gen/drivers/interface/display/graphic/common"
+    "surface:gen/drivers/interface"
+    "surface:foundation/graphic/graphic_surface/utils/trace"
+    "surface:foundation/graphic/graphic_surface/sync_fence/include"
+    "surface:foundation/graphic/graphic_surface/surface/include"   # native_window.h
+    "surface:drivers/hdf_core/interfaces/inner_api/utils"
+    "surface:drivers/hdf_core/interfaces/inner_api/osal/uhdf"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_single/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace_meter"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include/syspara"   # parameter.h
+)
+SHIM_DEFINES=(-DOHOS_PLATFORM -DMEDIA_OHOS -include errno.h)

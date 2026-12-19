@@ -1,0 +1,37 @@
+--- a/base/account/os_account/services/accountmgr/include/osaccount/iinner_os_account_manager.h
++++ b/base/account/os_account/services/accountmgr/include/osaccount/iinner_os_account_manager.h
+@@ -28,6 +28,9 @@
+ #include "ios_account_subscribe.h"
+ #include "ohos_account_manager.h"
+ #include "os_account_control_file_manager.h"
++#ifdef OH_ADAPTER_ANDROID
++#include "os_account_delete_port.h"
++#endif
+ #include "sub_profile_context.h"
+ #include "os_account_interface.h"
+ #include "os_account_activate_lock_plugin_manager.h"
+@@ -167,6 +170,10 @@
+ #endif
+     void RemoveLocalIdToOperating(int32_t localId);
+     bool CheckAndAddLocalIdOperating(int32_t localId);
++#ifdef OH_ADAPTER_ANDROID
++    ErrCode ReadDomainBindTarget(int32_t user, OsAccountInfo &info);
++    ErrCode CheckDomainAccountBoundReadOnly(const DomainAccountInfo &info, bool &isBound);
++#endif
+     OsAccountControlFileManager &GetFileController();
+     void UpdateAccountTypeCache(int32_t id, OsAccountType type, bool isRestricted);
+ private:
+@@ -183,6 +190,13 @@
+     ErrCode WaitForAnimationReady(int32_t pipeFd);
+     void LaunchDeactivationAnimation(const OsAccountInfo &osAccountInfo);
+     ErrCode PrepareRemoveOsAccount(OsAccountInfo &osAccountInfo, bool isCleanGarbage = false);
++#ifdef OH_ADAPTER_ANDROID
++    void ReconcileAccountDeletions(int32_t excludeId = -1);
++    AccountDelete::OsAccountDeletePort AccountRemovalPort();
++    ErrCode RemoveCoordinatedAccount(int32_t user, const DomainAccountInfo *domain = nullptr);
++    bool CheckAndAddLocalIdOperatingInternal(int32_t localId, bool forRemoval);
++    void ApplyAccountRemovalStep(const AccountDelete::Transaction &tx, AccountDelete::Step step, OsAccountInfo &info);
++#endif
+     ErrCode RemoveOsAccountOperate(const int id, OsAccountInfo &osAccountInfo, bool isCleanGarbage = false);
+     ErrCode DeactivateOsAccountById(const int id);
+     ErrCode DeactivateOsAccountByInfo(OsAccountInfo &osAccountInfo);

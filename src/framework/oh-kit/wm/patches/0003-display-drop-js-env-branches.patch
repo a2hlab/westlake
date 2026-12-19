@@ -1,0 +1,70 @@
+# oh-shim/wm patch 0003 - drop the ArkTS/JS (napi + ANI) branches from
+# dm/src/display.cpp.
+#
+# Display::UpdateDisplayInfo() posts a validity-flag reset through the JS
+# engine event loop when the Display was created from an ArkTS context
+# (EnvType::NAPI / EnvType::ANI). The App process has no JS runtime, so
+# that env type never occurs; keeping the branches drags pixel_map_napi.h
+# and the napi engine into a shim that only needs the Display getters.
+# Boundary B1 (design 2.1.4): ArkTS/JS binding layer is out of scope.
+#
+# The original no-env path is preserved verbatim and becomes the only
+# path - nothing is faked or reimplemented.
+#
+# Generated mechanically by build/tools/gen_display_napi_trim_patch.py
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1 wm): same trims re-anchored on the .39 code.
+--- a/foundation/window/window_manager/dm/src/display.cpp
++++ b/foundation/window/window_manager/dm/src/display.cpp
+@@ -25,9 +25,6 @@
+ #include "dm_common.h"
+ #include "singleton_container.h"
+ #include "window_manager_hilog.h"
+-#include "pixel_map_napi.h"
+-#include "ani.h"
+-#include "concurrency_helpers.h"
+ #include <event_handler.h>
+ #include <event_runner.h>
+ namespace OHOS::Rosen {
+@@ -276,36 +273,12 @@
+     }
+ 
+     UpdateDisplayInfo(displayInfo);
+-    EnvType type = pImpl_->GetEnvType();
+-    void* env = pImpl_->GetDisplayInfoEnv();
+-    if (type == EnvType::NAPI) {
+-        DisplayNapiEnv nenv = static_cast<DisplayNapiEnv>(env);
+-        pImpl_->SetValidFlag(true);
+-        TLOGD(WmsLogTag::DMS, "Nset validFlag true PID %{public}d TID %{public}d", getpid(), gettid());
+-
+-        // post task to current thread, the task will be executed after current task
+-        // the task is used to presented current task is finish
+-        auto asyncTask = [this]() {
+-            pImpl_->SetValidFlag(false);
+-            TLOGD(WmsLogTag::DMS, "Nset validFlag false PID %{public}d TID %{public}d", getpid(), gettid());
+-        };
+-        napi_status ret = napi_send_event(nenv, asyncTask, napi_eprio_vip, "UpdateDisplayValid");
+-        if (ret != napi_status::napi_ok) {
+-            pImpl_->SetValidFlag(false);
+-            TLOGI(WmsLogTag::DMS, "Failed to SendEvent");
+-        }
+-    } else if (type == EnvType::ANI) {
+-        pImpl_->SetValidFlag(true);
+-        TLOGD(WmsLogTag::DMS, "set validFlag true PID %{public}d TID %{public}d", getpid(), gettid());
+-        auto asyncTask = [this]() {
+-            pImpl_->SetValidFlag(false);
+-            TLOGD(WmsLogTag::DMS, "set validFlag false PID %{public}d TID %{public}d", getpid(), gettid());
+-        };
+-        std::shared_ptr<OHOS::AppExecFwk::EventHandler> eventHandler = GetMainEventHandler();
+-        eventHandler->PostTask(asyncTask, 0);
+-    } else {
+-        TLOGD(WmsLogTag::DMS, "update without env");
+-    }
++    /* oh-shim trim (patch 0003): the ArkTS/JS env branches
++     * (EnvType::NAPI / EnvType::ANI) post the validity-flag reset
++     * through the JS engine event loop and drag pixel_map_napi.h.
++     * The App process has no JS runtime, so that env never occurs;
++     * only the original no-env path remains. */
++    TLOGD(WmsLogTag::DMS, "update without env");
+ }
+ 
+ float Display::GetVirtualPixelRatio() const

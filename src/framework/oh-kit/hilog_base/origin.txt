@@ -1,0 +1,18 @@
+# origin.txt — pristine file provenance + md5 baseline for oh-shim/hilog_base
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-08-05 (tar -h).
+# Format: <md5>  <path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+c503b9179358fbf6ba1d2d6032f54e5d *base/hiviewdfx/hilog/frameworks/libhilog/base/hilog_base.c
+9aee7e98fcdecd878bc6e7efaa06c4ce *base/hiviewdfx/hilog/frameworks/libhilog/include/hilog_base.h
+ec97b81880ff3861658dd82b9331ab27 *base/hiviewdfx/hilog/frameworks/libhilog/include/hilog_cmd.h
+cfa327cfd3c0b990f102d8752549f5ad *base/hiviewdfx/hilog/frameworks/libhilog/include/hilog_common.h
+b6617a83433310ef7bb2608e1c67a7a4 *base/hiviewdfx/hilog/frameworks/libhilog/vsnprintf/include/vsnprintf_s_p.h
+000fff25a094e54f200d1730eee27f03 *base/hiviewdfx/hilog/frameworks/libhilog/vsnprintf/output_p.inl
+a9fd89318ffefa8817257c03983fcbd1 *base/hiviewdfx/hilog/frameworks/libhilog/vsnprintf/vsnprintf_s_p.c
+8888c1e912bb5c1b1c42ea2c75e06424 *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog/log.h
+9ede7194dd284f7cec06c7c2f5db006d *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog/log_c.h
+19f9453edc47ab131d4f4559798549b2 *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog/log_cpp.h
+fe709cb87de3a98fb87806036deda3e0 *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog_base/log_base.h
+3ef780f109b9d749ac208e0932659a6b *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog_snapshot/log_snapshot.h
+9da8da73bab6e8c5c6b8a43695b1eb75 *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog_trace.h

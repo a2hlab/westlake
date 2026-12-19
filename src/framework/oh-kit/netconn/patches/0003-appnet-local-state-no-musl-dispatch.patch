@@ -1,0 +1,55 @@
+# oh-kit/netconn patch 0003 - SetNetForApp/GetNetForApp/SetProtectFromVpn
+# came from netsys_sock_client (musl socket-dispatch hook layer, absent in
+# a Bionic process).  Set/Get become a process-local atomic (the service-
+# side SetAppNet IPC remains the real switch); ProtectProcessNet fails
+# loudly instead of faking protection (No-Stub rule).
+--- a/foundation/communication/netmanager_base/frameworks/native/netconnclient/src/net_conn_client.cpp	2026-08-07 09:38:21.824334912 +0800
++++ b/foundation/communication/netmanager_base/frameworks/native/netconnclient/src/net_conn_client.cpp	2026-08-07 09:38:21.832335251 +0800
+@@ -36,6 +36,13 @@
+ static constexpr const int32_t MAX_VALID_INTERNAL_NETID = 50;
+ static const std::string LIB_NET_BUNDLE_UTILS_PATH = "libnet_bundle_utils.z.so";
+ 
++#include <atomic>
++namespace {
++// [oh-kit/netconn patch 0003] Bionic-side replacement for the musl
++// socket-dispatch app-net record.
++std::atomic<int32_t> g_bionicAppNetId{0};
++}  // namespace
++
+ namespace OHOS {
+ namespace NetManagerStandard {
+ class NetConnAbilityListener : public SystemAbilityStatusChangeStub {
+@@ -909,20 +916,29 @@
+         return ret;
+     }
+ 
+-    SetNetForApp(netId);
++    // [oh-kit/netconn patch 0003] SetNetForApp/GetNetForApp were the musl
++    // socket-dispatch process-local state (netsys_sock_client) — that hook
++    // layer does not exist in a Bionic process.  The service-side SetAppNet
++    // above is the real routing switch; locally we keep the value so the
++    // Set/Get round trip stays truthful.
++    g_bionicAppNetId.store(netId, std::memory_order_relaxed);
+     return NETMANAGER_SUCCESS;
+ }
+ 
+ int32_t NetConnClient::GetAppNet(int32_t &netId)
+ {
+-    netId = GetNetForApp();
++    netId = g_bionicAppNetId.load(std::memory_order_relaxed);  // [patch 0003]
+     return NETMANAGER_SUCCESS;
+ }
+ 
+ int32_t NetConnClient::ProtectProcessNet()
+ {
+-    SetProtectFromVpn();
+-    return NETMANAGER_SUCCESS;
++    // [patch 0003] VPN-protect relied on the musl socket-dispatch hook to mark
++    // every future socket of this process; no such hook exists on Bionic (nor
++    // does the Android netd hook in this world).  Fail loudly instead of
++    // pretending the process is protected (No-Stub rule).
++    NETMGR_LOG_E("ProtectProcessNet: socket-dispatch hook unavailable on Bionic — NOT protected");
++    return NETMANAGER_ERR_OPERATION_FAILED;
+ }
+ 
+ int32_t NetConnClient::RegisterNetInterfaceCallback(const sptr<INetInterfaceStateCallback> &callback)

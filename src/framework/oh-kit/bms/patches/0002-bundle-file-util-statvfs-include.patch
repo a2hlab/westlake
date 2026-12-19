@@ -1,0 +1,15 @@
+# oh-kit/bms patch 0002 - Bionic include fix: bundle_file_util.cpp uses
+# statvfs() but only includes <sys/statfs.h>; musl exposes statvfs there,
+# Bionic declares it solely in <sys/statvfs.h>.  Additive include, no
+# behavior change.
+diff -ru a/foundation/bundlemanager/bundle_framework/common/utils/src/bundle_file_util.cpp b/foundation/bundlemanager/bundle_framework/common/utils/src/bundle_file_util.cpp
+--- a/foundation/bundlemanager/bundle_framework/common/utils/src/bundle_file_util.cpp	2026-08-07 08:10:41.000000000 +0800
++++ b/foundation/bundlemanager/bundle_framework/common/utils/src/bundle_file_util.cpp	2026-08-07 08:11:52.147165026 +0800
+@@ -22,6 +22,7 @@
+ #include <string>
+ #include <sys/stat.h>
+ #include <sys/statfs.h>
++#include <sys/statvfs.h>
+ #include <unistd.h>
+ 
+ #include "app_log_wrapper.h"

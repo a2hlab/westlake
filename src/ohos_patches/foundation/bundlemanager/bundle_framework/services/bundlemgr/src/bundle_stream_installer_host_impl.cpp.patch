@@ -1,0 +1,28 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_stream_installer_host_impl.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_stream_installer_host_impl.cpp
+@@ -169,7 +169,11 @@
+ 
+     if (!BundleUtil::CheckFileType(fileName, ServiceConstants::INSTALL_FILE_SUFFIX) &&
+         !BundleUtil::CheckFileType(fileName, ServiceConstants::HSP_FILE_SUFFIX) &&
+-        !BundleUtil::CheckFileType(fileName, ServiceConstants::APP_FILE_SUFFIX)) {
++        !BundleUtil::CheckFileType(fileName, ServiceConstants::APP_FILE_SUFFIX)
++#ifdef OH_ADAPTER_ANDROID
++        && !BundleUtil::CheckFileType(fileName, ".apk")
++#endif
++        ) {
+         APP_LOGE("file is not hap or hsp or app");
+         return Constants::DEFAULT_STREAM_FD;
+     }
+@@ -290,7 +294,11 @@
+ 
+     if (!BundleUtil::CheckFileType(hspName, ServiceConstants::INSTALL_FILE_SUFFIX) &&
+         !BundleUtil::CheckFileType(hspName, ServiceConstants::HSP_FILE_SUFFIX) &&
+-        !BundleUtil::CheckFileType(hspName, ServiceConstants::CODE_SIGNATURE_FILE_SUFFIX)) {
++        !BundleUtil::CheckFileType(hspName, ServiceConstants::CODE_SIGNATURE_FILE_SUFFIX)
++#ifdef OH_ADAPTER_ANDROID
++        && !BundleUtil::CheckFileType(hspName, ".apk")
++#endif
++        ) {
+         APP_LOGE("file is not hap or hsp");
+         return Constants::DEFAULT_STREAM_FD;
+     }

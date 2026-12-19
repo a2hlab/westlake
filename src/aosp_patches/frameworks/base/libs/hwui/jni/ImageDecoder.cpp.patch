@@ -1,0 +1,12 @@
+diff --git a/frameworks/base/libs/hwui/jni/ImageDecoder.cpp b/frameworks/base/libs/hwui/jni/ImageDecoder.cpp
+--- a/frameworks/base/libs/hwui/jni/ImageDecoder.cpp
++++ b/frameworks/base/libs/hwui/jni/ImageDecoder.cpp
+@@ -535,7 +535,7 @@
+             if (hwBitmap) {
+                 hwBitmap->setImmutable();
+                 if (nativeBitmap->hasGainmap()) {
+-                    auto gm = uirenderer::Gainmap::allocateHardwareGainmap(nativeBitmap->gainmap());
++                    auto gm = uirenderer::Gainmap::allocateHardwareGainmapOrKeep(nativeBitmap->gainmap(), hwBitmap->isHardware());
+                     if (gm) {
+                         hwBitmap->setGainmap(std::move(gm));
+                     }

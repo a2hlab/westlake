@@ -1,0 +1,21 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_multiuser_installer.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_multiuser_installer.cpp
+@@ -15,4 +15,7 @@
+ 
+ #include "bundle_multiuser_installer.h"
++#ifdef OH_ADAPTER_ANDROID
++#include "rdb/rdb_data_manager.h"
++#endif
+ 
+ #include <algorithm>
+@@ -68,4 +71,10 @@
+ ErrCode BundleMultiUserInstaller::InstallExistedApp(const std::string &bundleName, const int32_t userId)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    const BundleInstallRestoreGuard restoreGuard;
++    if (!restoreGuard) {
++        return ERR_APPEXECFWK_DB_DO_NOT_RESPOND;
++    }
++#endif
+     HITRACE_METER_NAME_EX(HITRACE_LEVEL_INFO, HITRACE_TAG_APP, __PRETTY_FUNCTION__, nullptr);
+     APP_LOGI("-n %{public}s -u %{public}d begin", bundleName.c_str(), userId);

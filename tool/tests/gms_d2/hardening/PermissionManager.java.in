@@ -1,0 +1,29 @@
+package android.permission;
+
+import android.os.Process;
+import java.util.HashMap;
+import java.util.Map;
+
+public final class PermissionManager {
+    private @interface Nullable {}
+    private static final class PackageManager {
+        static final int PERMISSION_GRANTED = 0;
+        static final int PERMISSION_DENIED = -1;
+    }
+    private static final class UserHandle {
+        static int getAppId(int uid) { return uid % 100000; }
+    }
+
+    private record PermissionQuery(String permission, int pid, int uid, int deviceId) {}
+    private record CacheKey(String permission, int uid, int deviceId) {}
+    private static final class GrantedCache {
+        private final Map<CacheKey,Integer> entries = new HashMap<>();
+        int query(PermissionQuery query) {
+            var key = new CacheKey(query.permission(), query.uid(), query.deviceId());
+            return entries.computeIfAbsent(key, unused -> PackageManager.PERMISSION_GRANTED);
+        }
+    }
+    private static final GrantedCache sPermissionCache = new GrantedCache();
+
+    // PRODUCTION_METHODS
+}

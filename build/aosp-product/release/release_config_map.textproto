@@ -1,0 +1,18 @@
+# oh_adapter product release-config contribution (installed to
+# device/adapter/oh_adapter/release/, referenced by oh_adapter.mk through
+# PRODUCT_RELEASE_CONFIG_MAPS).
+#
+# Purpose: override two aconfig flag values of the cp2a release for this
+# product only (see release_configs/cp2a.textproto and aconfig/).  No AOSP
+# source is modified.  Decision 2026-11-04, update_build_debug_report R-023.
+# Also overrides four release build flags to false (flag_values/cp2a/:
+# RANGING_STACK, ANOMALY_DETECTOR, NPUMANAGER_MODULE,
+# UPROBESTATS_BRIDGE_SERVICE) so framework.jar carries the upstream no-op
+# initializers of modules this product does not ship (R-039).  WEBAPP_MODULE
+# stays true: prebuilts/module_sdk/WebApp depends on framework-webapp.impl,
+# which the flag disables, and the read-only aconfig flag
+# enable_web_app_service_v2 is ENABLED, so framework-webapp ships as a jar.
+default_containers: "product"
+default_containers: "system"
+default_containers: "system_ext"
+default_containers: "vendor"

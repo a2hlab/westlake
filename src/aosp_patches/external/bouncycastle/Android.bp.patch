@@ -1,0 +1,10 @@
+--- a/external/bouncycastle/Android.bp
++++ b/external/bouncycastle/Android.bp
+@@ -94,6 +94,7 @@
+     apex_available: [
+         "com.android.art",
+         "com.android.art.debug",
++        "//apex_available:platform",
+     ],
+     min_sdk_version: "31",
+     defaults: ["bouncycastle-defaults"],

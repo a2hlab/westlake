@@ -1,0 +1,28 @@
+--- a/foundation/communication/netmanager_base/interfaces/innerkits/netconnclient/include/net_conn_client.h
++++ b/foundation/communication/netmanager_base/interfaces/innerkits/netconnclient/include/net_conn_client.h
+@@ -366,6 +366,7 @@
+      * @systemapi Hide this for inner system use.
+      */
+     int32_t GetDefaultHttpProxy(HttpProxy &httpProxy);
++    int32_t GetDefaultHttpProxyForNetwork(int32_t netId, HttpProxy &httpProxy);
+ 
+     int32_t RefreshGlobalHttpProxy(const std::function<void(int32_t, const HttpProxy &)> &callback);
+     void ResetRefreshState();
+--- a/foundation/communication/netmanager_base/frameworks/native/netconnclient/src/net_conn_client.cpp
++++ b/foundation/communication/netmanager_base/frameworks/native/netconnclient/src/net_conn_client.cpp
+@@ -787,6 +787,15 @@
+     return proxy->GetDefaultHttpProxy(bindNetId, httpProxy);
+ }
+ 
++int32_t NetConnClient::GetDefaultHttpProxyForNetwork(int32_t netId, HttpProxy &httpProxy)
++{
++    auto proxy = GetProxy();
++    if (proxy == nullptr) {
++        return NETMANAGER_ERR_GET_PROXY_FAIL;
++    }
++    return proxy->GetDefaultHttpProxy(netId, httpProxy);
++}
++
+ void NetConnClient::ResetRefreshState()
+ {
+     std::lock_guard<std::mutex> innerLock(refreshCbMutex_);

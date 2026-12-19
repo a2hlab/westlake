@@ -1,0 +1,33 @@
+# oh-shim patch - B2 trim: drop the hisysevent upload in
+# sync_fence/src/sync_fence_tracker.cpp
+#
+# The TU's only hisysevent use is ReportEventGpuSubhealth: a STATISTIC event
+# (GPU_SUBHEALTH_MONITORING / WAIT_ACQUIRE_FENCE_TIME) posted to hiview.
+# Pure diagnostics upload - no capability path depends on it; the local
+# RS_TRACE + HILOG_DEBUG stay, so the signal is still observable on-device.
+# Porting the hisysevent client library for one statistic write is the same
+# call the wm module already made when it excluded its hisysevent reporter
+# TUs (B2). A future real dependency resurfaces as a loud link error.
+--- a/foundation/graphic/graphic_surface/sync_fence/src/sync_fence_tracker.cpp
++++ b/foundation/graphic/graphic_surface/sync_fence/src/sync_fence_tracker.cpp
+@@ -20,7 +20,6 @@
+ #include "frame_sched.h"
+ #include "hilog/log.h"
+ #include "parameters.h"
+-#include "hisysevent.h"
+ #include "file_ex.h"
+ 
+ #ifndef ROSEN_TRACE_DISABLE
+@@ -217,12 +216,8 @@
+     if (handler_) {
+         handler_->PostTask([this, duration]() {
+             RS_TRACE_NAME_FMT("report GPU_SUBHEALTH_MONITORING");
+-            auto reportName = "GPU_SUBHEALTH_MONITORING";
+             HILOG_DEBUG(LOG_CORE, "report GPU_SUBHEALTH_MONITORING. duration : %{public}"
+                 PRId64, duration);
+-            HiSysEventWrite(OHOS::HiviewDFX::HiSysEvent::Domain::GRAPHIC, reportName,
+-                OHOS::HiviewDFX::HiSysEvent::EventType::STATISTIC, "WAIT_ACQUIRE_FENCE_TIME",
+-                duration, "FRAME_RATE", GetFrameRate());
+         });
+     }
+ }

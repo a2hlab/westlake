@@ -1,0 +1,15 @@
+--- a/base/security/access_token/interfaces/innerkits/accesstoken/src/accesstoken_manager_client.h
++++ b/base/security/access_token/interfaces/innerkits/accesstoken/src/accesstoken_manager_client.h
+@@ -82,9 +82,12 @@
+     int32_t InitHapToken(const HapInfoParams& info, HapPolicy& policy,
+         AccessTokenIDEx& fullTokenId, HapInfoCheckResult& result);
+     int DeleteToken(AccessTokenID tokenID, bool isTokenReserved);
++    int DeleteGmsTokenTransactional(AccessTokenID tokenID);
+     int32_t DeleteToolTokenByPid(int32_t pid);
+     ATokenTypeEnum GetTokenType(AccessTokenID tokenID);
+     AccessTokenIDEx GetHapTokenID(int32_t userID, const std::string& bundleName, int32_t instIndex);
++    int32_t QueryHapTokenID(
++        int32_t userID, const std::string& bundleName, int32_t instIndex, AccessTokenIDEx& result);
+     FullTokenID AllocLocalTokenID(const std::string& remoteDeviceID, AccessTokenID remoteTokenID);
+     int32_t UpdateHapToken(AccessTokenIDEx& tokenIdEx, const UpdateHapInfoParams& info,
+         const HapPolicy& policy, HapInfoCheckResult& result);

@@ -1,0 +1,80 @@
+zygote-x build wiring -- see doc/design/infra/zygote_x_design.html section G1.
+
+Two changes to the stock app_process module, and one new module (3):
+
+1. srcs gains oh_zygote_bootstrap.cpp and oh_native_service_manager.cpp
+   (copied into the tree by build/inner/apply_zygote_x_patches.sh).
+
+2. static_libs gains libpropertyinfoserializer AND libpropertyinfoparser.
+   zygote-x writes the property_info trie of its own property area, because
+   ContextsSerialized loads it and on Android it is init that produces it
+   (property_service.cpp CreateSerializedPropertyInfo) -- nothing does on an OH
+   device.  The serializer's trie_serializer.cpp calls
+   PropertyInfoArea::FindContextIndex / FindTypeIndex, which live in the parser
+   and are not pulled in transitively (undefined-symbol link failure, measured
+   2026-08-04).  Both are stock AOSP cc_library_static modules.
+
+Not done here: PT_INTERP.  Soong appends its own -Wl,-dynamic-linker after all
+user ldflags, and DynamicLinker is a mutated (non-Blueprint) property, so an
+ldflags entry cannot set the interpreter (measured 2026-08-04 on AOSP 14).  The
+AOSP 14 version of this patch kept an inert ldflags line as a record of that;
+it is dropped for AOSP 17 because it named the 32-bit linker.  The interpreter
+is rewritten after linking by build/inner/zygote-x/compile_zygote_x.sh, whose
+readelf acceptance check is what guarantees the value.
+
+3. A second module, oh_zygote_launcher (B′): the static zygote launcher
+   (oh_zygote_launcher.cpp, oh_zygote_launcher_env.cpp, oh_zygote_env.h; copied
+   in by apply_zygote_x_patches.sh).  stl "none": the launcher uses libc only.
+
+Generated with diff -u against the pristine AOSP 17 source, not hand-written.
+--- a/frameworks/base/cmds/app_process/Android.bp
++++ b/frameworks/base/cmds/app_process/Android.bp
+@@ -18,8 +18,22 @@
+ cc_binary {
+     name: "app_process",
+ 
+-    srcs: ["app_main.cpp"],
++    srcs: [
++        "app_main.cpp",
++        "oh_zygote_bootstrap.cpp",
++        "oh_native_service_manager.cpp",
++    ],
+ 
++    // OH adaptation: zygote-x generates the property_info trie of its own
++    // property area (init does this on Android; nothing does on OH).  The parser
++    // is required too: libpropertyinfoserializer's trie_serializer.cpp calls
++    // PropertyInfoArea::FindContextIndex/FindTypeIndex, which live in
++    // libpropertyinfoparser and are not pulled in transitively.
++    static_libs: [
++        "libpropertyinfoserializer",
++        "libpropertyinfoparser",
++    ],
++
+     multilib: {
+         lib32: {
+             suffix: "32",
+@@ -99,3 +113,24 @@
+         memtag_heap: true,
+     },
+ }
++
++// OH adaptation (zygote-x B′): the zygote launcher.  OH init starts it as
++// /system/bin/zygote; it builds AOSP init's environment for the zygote and
++// execs /system/bin/app_process64 (oh_zygote_launcher.cpp).  Static: it runs
++// before anything of the Android world and must not depend on linker64.
++cc_binary {
++    name: "oh_zygote_launcher",
++    srcs: [
++        "oh_zygote_launcher.cpp",
++        "oh_zygote_launcher_env.cpp",
++    ],
++    static_executable: true,
++    compile_multilib: "64",
++    stl: "none",
++    cflags: [
++        "-Wall",
++        "-Werror",
++        "-Wunused",
++        "-Wunreachable-code",
++    ],
++}

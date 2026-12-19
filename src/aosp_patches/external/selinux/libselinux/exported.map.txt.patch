@@ -1,0 +1,37 @@
+diff --git a/external/selinux/libselinux/exported.map.txt b/external/selinux/libselinux/exported.map.txt
+index 104d6da..2b05e48 100644
+--- a/external/selinux/libselinux/exported.map.txt
++++ b/external/selinux/libselinux/exported.map.txt
+@@ -46,6 +46,32 @@ LIBSELINUX_R {
+     setfscreatecon; # llndk systemapi
+     setsockcreatecon; # llndk systemapi
+     setsockcreatecon_raw; # llndk systemapi
++    # [adapter] Direction 2 / zygote-x G3: symbols the OH hap-domain port
++    # (framework/oh-shim/appsec, ported from OH hap_restorecon.cpp +
++    # restore_task.cpp) links against.  All of them are already COMPILED
++    # into this library (Android.bp srcs: src/context.c, src/check_context.c,
++    # src/callbacks.c) and were merely demoted to LOCAL by this version
++    # script -- verified FUNC/OBJECT LOCAL in the unstripped .so.  Exporting
++    # is strictly cheaper than re-porting upstream context.c into the shim.
++    # Tagged platform-only (R-038): kept out of the LLNDK stub / ABI dump
++    # (AOSP 17 llndk.abidiff), the real .so still exports them in LIBSELINUX_R.
++    # context accessors (src/context.c):
++    context_new; # platform-only
++    context_str; # platform-only
++    context_free; # platform-only
++    context_type_get; # platform-only
++    context_type_set; # platform-only
++    context_user_get; # platform-only
++    context_user_set; # platform-only
++    context_role_get; # platform-only
++    context_role_set; # platform-only
++    context_range_get; # platform-only
++    context_range_set; # platform-only
++    # context validity check (src/check_context.c):
++    security_check_context; # platform-only
++    # referenced by the selinux_log() macro in src/callbacks.h:
++    selinux_log_direct; # platform-only
++    log_mutex; # platform-only
+     string_to_security_class; # llndk systemapi
+   local: *;
+ };

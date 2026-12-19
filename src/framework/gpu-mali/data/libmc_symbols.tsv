@@ -1,0 +1,360 @@
+# libmc symbol classification (DAYU600 arm64) -- the single human decision point for G1.
+# Design: doc/design/compat/aosp_egl_compat_oh_gpu_design_v3.html ch8.
+# Rows = src/framework/gpu-mali/data/libmc_required.txt (332). FWD rows were derived from the
+# arm64 Bionic export set (out/aosp_lib/bionic/{libc,libm,libdl}.so); every other row is a
+# reviewed override whose reason is in the note column.
+# Columns: symbol <TAB> class <TAB> bionic_target <TAB> note
+# class: FWD=generated tail-jump thunk | RENAME=thunk to a different Bionic name
+#        XLAT=hand-written translation TU | DATA=data object filled at bind time
+#        SKIP=deliberately not provided (see note)
+#        HELPER=slot only: a Bionic entry a translation needs, no export of its own
+# 2026-11-10: +17 rows for the runtime-dlopen members libmodem_halo.z.so / libmodem-utils.z.so (design v3 7.1/8.1).
+DFX_SetCrashObj	XLAT	-	in musl libc.so this is a weak alias of a function returning 0 (src/dfx/dfx_signal_handler_stub.c); faultloggerd interposes the real one only when loaded. The island has no faultloggerd, so musl's own behaviour is reproduced exactly (mc_misc.c)
+__assert_fail	XLAT	__assert2	musl __assert_fail(expr,file,line,func) vs Bionic __assert2(file,line,func,expr): same four values rotated (mc_misc.c)
+__at_fini	SKIP	-	WEAK UND in every island member AND in the DAYU600 musl libc.so itself (llvm-readelf, 2026-11-05): the reference libc does not define it, so neither does libmc. ELF weak-undef semantics apply.
+__ctype_get_mb_cur_max	FWD	__ctype_get_mb_cur_max	same name exported by arm64 Bionic libc/libm/libdl
+__cxa_atexit	FWD	__cxa_atexit	same name exported by arm64 Bionic libc/libm/libdl
+__cxa_finalize	FWD	__cxa_finalize	same name exported by arm64 Bionic libc/libm/libdl
+__cxa_thread_atexit_impl	FWD	__cxa_thread_atexit_impl	same name exported by arm64 Bionic libc/libm/libdl
+__deregister_frame_info	SKIP	-	WEAK UND in every island member and in the device musl libc.so; libgcc convention, callers null-check. Not provided, not stubbed.
+__errno_location	RENAME	__errno	both return int*; one errno per thread in the process
+__fd_chk	XLAT	__FD_ISSET_chk	OH musl fortify __fd_chk(fd) (src/fortify/linux/fortify.c) checks fd<0 || fd>=FD_SETSIZE; Bionic has no such entry, its __FD_ISSET_chk(fd,set,size) runs the same two checks and fails through Bionic's own fortify path (mc_misc.c). Pulled in by libmodem_halo / libmodem-utils (2026-11-10)
+__libc_current_sigrtmax	FWD	__libc_current_sigrtmax	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+__progname	DATA	__progname	const char* ; value copied from Bionic at bind time
+__register_frame_info	SKIP	-	WEAK UND in every island member and in the device musl libc.so; libgcc convention, callers null-check. Not provided, not stubbed.
+__stack_chk_fail	FWD	__stack_chk_fail	same name exported by arm64 Bionic libc/libm/libdl
+__stack_chk_guard	DATA	__stack_chk_guard	canary word read by musl-built code; copied from Bionic (arm64 Bionic exports it)
+_exit	FWD	_exit	same name exported by arm64 Bionic libc/libm/libdl
+abort	FWD	abort	same name exported by arm64 Bionic libc/libm/libdl
+accept	FWD	accept	same name exported by arm64 Bionic libc/libm/libdl
+access	FWD	access	same name exported by arm64 Bionic libc/libm/libdl
+acos	FWD	acos	same name exported by arm64 Bionic libc/libm/libdl
+alarm	FWD	alarm	same name exported by arm64 Bionic libc/libm/libdl
+asin	FWD	asin	same name exported by arm64 Bionic libc/libm/libdl
+atan	FWD	atan	same name exported by arm64 Bionic libc/libm/libdl
+atan2	FWD	atan2	same name exported by arm64 Bionic libc/libm/libdl
+atexit	XLAT	__cxa_atexit	Bionic does not export atexit (it lives in each DSO's crtbegin); musl's atexit == __cxa_atexit(fn,NULL,dso) and libmc registers with its own dso handle (mc_misc.c)
+atof	FWD	atof	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+atoi	FWD	atoi	same name exported by arm64 Bionic libc/libm/libdl
+bcmp	RENAME	memcmp	Bionic arm64 exports no bcmp; memcmp's result is a valid bcmp result (zero iff equal)
+bind	FWD	bind	same name exported by arm64 Bionic libc/libm/libdl
+bsearch	FWD	bsearch	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+btowc	FWD	btowc	same name exported by arm64 Bionic libc/libm/libdl
+calloc	FWD	calloc	same name exported by arm64 Bionic libc/libm/libdl
+catclose	FWD	catclose	same name exported by arm64 Bionic libc/libm/libdl
+catgets	FWD	catgets	same name exported by arm64 Bionic libc/libm/libdl
+catopen	FWD	catopen	same name exported by arm64 Bionic libc/libm/libdl
+ceil	FWD	ceil	same name exported by arm64 Bionic libc/libm/libdl
+chdir	FWD	chdir	same name exported by arm64 Bionic libc/libm/libdl
+clock	FWD	clock	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+clock_gettime	FWD	clock_gettime	same name exported by arm64 Bionic libc/libm/libdl
+close	FWD	close	same name exported by arm64 Bionic libc/libm/libdl
+closedir	FWD	closedir	same name exported by arm64 Bionic libc/libm/libdl
+connect	FWD	connect	same name exported by arm64 Bionic libc/libm/libdl
+cos	FWD	cos	same name exported by arm64 Bionic libc/libm/libdl
+cosf	FWD	cosf	same name exported by arm64 Bionic libc/libm/libdl
+cosh	FWD	cosh	same name exported by arm64 Bionic libc/libm/libdl
+div	FWD	div	same name exported by arm64 Bionic libc/libm/libdl
+dl_iterate_phdr	FWD	dl_iterate_phdr	same name exported by arm64 Bionic libc/libm/libdl
+dladdr	FWD	dladdr	same name exported by arm64 Bionic libc/libm/libdl
+dlclose	FWD	dlclose	same name exported by arm64 Bionic libc/libm/libdl
+dlerror	FWD	dlerror	same name exported by arm64 Bionic libc/libm/libdl
+dlopen	FWD	dlopen	same name exported by arm64 Bionic libc/libm/libdl
+dlsym	FWD	dlsym	same name exported by arm64 Bionic libc/libm/libdl
+dup	FWD	dup	same name exported by arm64 Bionic libc/libm/libdl
+dup2	FWD	dup2	same name exported by arm64 Bionic libc/libm/libdl
+environ	DATA	environ	char** ; value copied from Bionic at bind time
+eventfd	FWD	eventfd	same name exported by arm64 Bionic libc/libm/libdl
+execv	FWD	execv	same name exported by arm64 Bionic libc/libm/libdl
+execve	FWD	execve	same name exported by arm64 Bionic libc/libm/libdl
+exit	FWD	exit	same name exported by arm64 Bionic libc/libm/libdl
+exp	FWD	exp	same name exported by arm64 Bionic libc/libm/libdl
+exp2	FWD	exp2	same name exported by arm64 Bionic libc/libm/libdl
+fabs	FWD	fabs	same name exported by arm64 Bionic libc/libm/libdl
+fchmod	FWD	fchmod	same name exported by arm64 Bionic libc/libm/libdl
+fchmodat	FWD	fchmodat	same name exported by arm64 Bionic libc/libm/libdl
+fclose	FWD	fclose	same name exported by arm64 Bionic libc/libm/libdl
+fcntl	FWD	fcntl	same name exported by arm64 Bionic libc/libm/libdl
+fdopendir	FWD	fdopendir	same name exported by arm64 Bionic libc/libm/libdl
+feclearexcept	FWD	feclearexcept	same name exported by arm64 Bionic libc/libm/libdl
+feof	FWD	feof	same name exported by arm64 Bionic libc/libm/libdl
+ferror	FWD	ferror	same name exported by arm64 Bionic libc/libm/libdl
+fetestexcept	FWD	fetestexcept	same name exported by arm64 Bionic libc/libm/libdl
+fflush	FWD	fflush	same name exported by arm64 Bionic libc/libm/libdl
+fgetc	FWD	fgetc	same name exported by arm64 Bionic libc/libm/libdl
+fgets	FWD	fgets	same name exported by arm64 Bionic libc/libm/libdl
+fgetwc	FWD	fgetwc	same name exported by arm64 Bionic libc/libm/libdl
+fileno	FWD	fileno	same name exported by arm64 Bionic libc/libm/libdl
+floor	FWD	floor	same name exported by arm64 Bionic libc/libm/libdl
+fmod	FWD	fmod	same name exported by arm64 Bionic libc/libm/libdl
+fopen	FWD	fopen	same name exported by arm64 Bionic libc/libm/libdl
+fork	FWD	fork	same name exported by arm64 Bionic libc/libm/libdl
+fprintf	FWD	fprintf	same name exported by arm64 Bionic libc/libm/libdl
+fputc	FWD	fputc	same name exported by arm64 Bionic libc/libm/libdl
+fread	FWD	fread	same name exported by arm64 Bionic libc/libm/libdl
+free	FWD	free	same name exported by arm64 Bionic libc/libm/libdl
+freelocale	FWD	freelocale	same name exported by arm64 Bionic libc/libm/libdl
+fseek	FWD	fseek	same name exported by arm64 Bionic libc/libm/libdl
+fseeko	FWD	fseeko	same name exported by arm64 Bionic libc/libm/libdl
+fstat	FWD	fstat	same name exported by arm64 Bionic libc/libm/libdl
+fstatfs	FWD	fstatfs	same name exported by arm64 Bionic libc/libm/libdl
+fsync	FWD	fsync	same name exported by arm64 Bionic libc/libm/libdl
+ftell	FWD	ftell	same name exported by arm64 Bionic libc/libm/libdl
+ftello	FWD	ftello	same name exported by arm64 Bionic libc/libm/libdl
+ftruncate	FWD	ftruncate	same name exported by arm64 Bionic libc/libm/libdl
+fwrite	FWD	fwrite	same name exported by arm64 Bionic libc/libm/libdl
+getc	FWD	getc	same name exported by arm64 Bionic libc/libm/libdl
+getcwd	FWD	getcwd	same name exported by arm64 Bionic libc/libm/libdl
+getenv	FWD	getenv	same name exported by arm64 Bionic libc/libm/libdl
+getpagesize	FWD	getpagesize	same name exported by arm64 Bionic libc/libm/libdl
+getpid	FWD	getpid	same name exported by arm64 Bionic libc/libm/libdl
+getppid	FWD	getppid	same name exported by arm64 Bionic libc/libm/libdl
+getrlimit	FWD	getrlimit	same name exported by arm64 Bionic libc/libm/libdl
+getrusage	FWD	getrusage	same name exported by arm64 Bionic libc/libm/libdl
+gettimeofday	FWD	gettimeofday	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+getuid	FWD	getuid	same name exported by arm64 Bionic libc/libm/libdl
+ilogb	FWD	ilogb	same name exported by arm64 Bionic libc/libm/libdl
+ilogbf	FWD	ilogbf	same name exported by arm64 Bionic libc/libm/libdl
+ioctl	FWD	ioctl	same name exported by arm64 Bionic libc/libm/libdl
+isalnum	FWD	isalnum	same name exported by arm64 Bionic libc/libm/libdl
+isalpha	FWD	isalpha	same name exported by arm64 Bionic libc/libm/libdl
+isatty	FWD	isatty	same name exported by arm64 Bionic libc/libm/libdl
+isdigit_l	FWD	isdigit_l	same name exported by arm64 Bionic libc/libm/libdl
+islower_l	FWD	islower_l	same name exported by arm64 Bionic libc/libm/libdl
+isspace	FWD	isspace	same name exported by arm64 Bionic libc/libm/libdl
+isupper_l	FWD	isupper_l	same name exported by arm64 Bionic libc/libm/libdl
+iswalpha_l	FWD	iswalpha_l	same name exported by arm64 Bionic libc/libm/libdl
+iswblank_l	FWD	iswblank_l	same name exported by arm64 Bionic libc/libm/libdl
+iswcntrl_l	FWD	iswcntrl_l	same name exported by arm64 Bionic libc/libm/libdl
+iswdigit_l	FWD	iswdigit_l	same name exported by arm64 Bionic libc/libm/libdl
+iswlower_l	FWD	iswlower_l	same name exported by arm64 Bionic libc/libm/libdl
+iswprint_l	FWD	iswprint_l	same name exported by arm64 Bionic libc/libm/libdl
+iswpunct_l	FWD	iswpunct_l	same name exported by arm64 Bionic libc/libm/libdl
+iswspace	FWD	iswspace	same name exported by arm64 Bionic libc/libm/libdl
+iswspace_l	FWD	iswspace_l	same name exported by arm64 Bionic libc/libm/libdl
+iswupper_l	FWD	iswupper_l	same name exported by arm64 Bionic libc/libm/libdl
+iswxdigit_l	FWD	iswxdigit_l	same name exported by arm64 Bionic libc/libm/libdl
+isxdigit	FWD	isxdigit	same name exported by arm64 Bionic libc/libm/libdl
+isxdigit_l	FWD	isxdigit_l	same name exported by arm64 Bionic libc/libm/libdl
+kill	FWD	kill	same name exported by arm64 Bionic libc/libm/libdl
+ldexp	FWD	ldexp	same name exported by arm64 Bionic libc/libm/libdl
+ldexpf	FWD	ldexpf	same name exported by arm64 Bionic libc/libm/libdl
+link	FWD	link	same name exported by arm64 Bionic libc/libm/libdl
+listen	FWD	listen	same name exported by arm64 Bionic libc/libm/libdl
+localeconv	FWD	localeconv	same name exported by arm64 Bionic libc/libm/libdl
+localtime_r	FWD	localtime_r	same name exported by arm64 Bionic libc/libm/libdl
+log	FWD	log	same name exported by arm64 Bionic libc/libm/libdl
+log10	FWD	log10	same name exported by arm64 Bionic libc/libm/libdl
+log2	FWD	log2	same name exported by arm64 Bionic libc/libm/libdl
+log2f	FWD	log2f	same name exported by arm64 Bionic libc/libm/libdl
+lseek	FWD	lseek	same name exported by arm64 Bionic libc/libm/libdl
+lstat	FWD	lstat	same name exported by arm64 Bionic libc/libm/libdl
+mallinfo	FWD	mallinfo	same name exported by arm64 Bionic libc/libm/libdl
+malloc	FWD	malloc	same name exported by arm64 Bionic libc/libm/libdl
+mbrlen	FWD	mbrlen	same name exported by arm64 Bionic libc/libm/libdl
+mbrtowc	FWD	mbrtowc	same name exported by arm64 Bionic libc/libm/libdl
+mbsnrtowcs	FWD	mbsnrtowcs	same name exported by arm64 Bionic libc/libm/libdl
+mbsrtowcs	FWD	mbsrtowcs	same name exported by arm64 Bionic libc/libm/libdl
+mbtowc	FWD	mbtowc	same name exported by arm64 Bionic libc/libm/libdl
+memchr	FWD	memchr	same name exported by arm64 Bionic libc/libm/libdl
+memcmp	FWD	memcmp	same name exported by arm64 Bionic libc/libm/libdl
+memcpy	FWD	memcpy	same name exported by arm64 Bionic libc/libm/libdl
+memmove	FWD	memmove	same name exported by arm64 Bionic libc/libm/libdl
+memset	FWD	memset	same name exported by arm64 Bionic libc/libm/libdl
+mkdir	FWD	mkdir	same name exported by arm64 Bionic libc/libm/libdl
+mkstemp	FWD	mkstemp	same name exported by arm64 Bionic libc/libm/libdl
+mmap	FWD	mmap	same name exported by arm64 Bionic libc/libm/libdl
+munmap	FWD	munmap	same name exported by arm64 Bionic libc/libm/libdl
+nanosleep	FWD	nanosleep	same name exported by arm64 Bionic libc/libm/libdl
+newlocale	XLAT	newlocale	musl LC_ALL_MASK is 0x7fffffff; Bionic rejects any bit outside its own LC_ALL_MASK with EINVAL (bionic locale.cpp newlocale). Bits above the defined categories carry no meaning in musl, so they are cleared before forwarding (mc_misc.c)
+open	FWD	open	same name exported by arm64 Bionic libc/libm/libdl
+openat	FWD	openat	same name exported by arm64 Bionic libc/libm/libdl
+opendir	FWD	opendir	same name exported by arm64 Bionic libc/libm/libdl
+pathconf	XLAT	pathconf	_PC_* numbering differs (musl _PC_LINK_MAX 0, Bionic 1); table-mapped (mc_misc.c)
+perror	FWD	perror	same name exported by arm64 Bionic libc/libm/libdl
+pipe	FWD	pipe	same name exported by arm64 Bionic libc/libm/libdl
+poll	FWD	poll	same name exported by arm64 Bionic libc/libm/libdl
+posix_memalign	FWD	posix_memalign	same name exported by arm64 Bionic libc/libm/libdl
+pow	FWD	pow	same name exported by arm64 Bionic libc/libm/libdl
+powf	FWD	powf	same name exported by arm64 Bionic libc/libm/libdl
+ppoll	FWD	ppoll	same name exported by arm64 Bionic libc/libm/libdl
+prctl	FWD	prctl	same name exported by arm64 Bionic libc/libm/libdl
+pread	FWD	pread	same name exported by arm64 Bionic libc/libm/libdl
+printf	FWD	printf	same name exported by arm64 Bionic libc/libm/libdl
+pthread_atfork	FWD	pthread_atfork	same name exported by arm64 Bionic libc/libm/libdl
+pthread_attr_destroy	FWD	pthread_attr_destroy	same name exported by arm64 Bionic libc/libm/libdl
+pthread_attr_init	FWD	pthread_attr_init	same name exported by arm64 Bionic libc/libm/libdl
+pthread_attr_setdetachstate	FWD	pthread_attr_setdetachstate	same name exported by arm64 Bionic libc/libm/libdl
+pthread_attr_setstacksize	FWD	pthread_attr_setstacksize	same name exported by arm64 Bionic libc/libm/libdl
+pthread_cond_broadcast	FWD	pthread_cond_broadcast	same name exported by arm64 Bionic libc/libm/libdl
+pthread_cond_clockwait	FWD	pthread_cond_clockwait	same name exported by arm64 Bionic libc/libm/libdl
+pthread_cond_destroy	FWD	pthread_cond_destroy	same name exported by arm64 Bionic libc/libm/libdl
+pthread_cond_init	XLAT	pthread_cond_init	reads the attribute object: widen the musl 4 B attribute to a local long (mc_pthread.c)
+pthread_cond_signal	FWD	pthread_cond_signal	same name exported by arm64 Bionic libc/libm/libdl
+pthread_cond_timedwait	FWD	pthread_cond_timedwait	same name exported by arm64 Bionic libc/libm/libdl
+pthread_cond_wait	FWD	pthread_cond_wait	same name exported by arm64 Bionic libc/libm/libdl
+pthread_condattr_destroy	XLAT	pthread_condattr_destroy	as pthread_condattr_init (mc_pthread.c)
+pthread_condattr_init	XLAT	pthread_condattr_init	musl pthread_condattr_t is 4 B, Bionic LP64 is long (8 B): same treatment as the mutexattr family (mc_pthread.c)
+pthread_condattr_setclock	XLAT	pthread_condattr_setclock	as pthread_condattr_init (mc_pthread.c)
+pthread_create	FWD	pthread_create	same name exported by arm64 Bionic libc/libm/libdl
+pthread_detach	FWD	pthread_detach	same name exported by arm64 Bionic libc/libm/libdl
+pthread_getspecific	FWD	pthread_getspecific	same name exported by arm64 Bionic libc/libm/libdl
+pthread_join	FWD	pthread_join	same name exported by arm64 Bionic libc/libm/libdl
+pthread_key_create	FWD	pthread_key_create	same name exported by arm64 Bionic libc/libm/libdl
+pthread_key_delete	FWD	pthread_key_delete	same name exported by arm64 Bionic libc/libm/libdl
+pthread_kill	FWD	pthread_kill	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+pthread_mutex_destroy	FWD	pthread_mutex_destroy	same name exported by arm64 Bionic libc/libm/libdl
+pthread_mutex_init	XLAT	pthread_mutex_init	reads the attribute object: widen the musl 4 B attribute to a local long instead of letting Bionic read 8 B (mc_pthread.c)
+pthread_mutex_lock	FWD	pthread_mutex_lock	same name exported by arm64 Bionic libc/libm/libdl
+pthread_mutex_trylock	FWD	pthread_mutex_trylock	same name exported by arm64 Bionic libc/libm/libdl
+pthread_mutex_unlock	FWD	pthread_mutex_unlock	same name exported by arm64 Bionic libc/libm/libdl
+pthread_mutexattr_destroy	XLAT	pthread_mutexattr_destroy	same 4 B vs 8 B object as pthread_mutexattr_init (mc_pthread.c)
+pthread_mutexattr_init	XLAT	pthread_mutexattr_init	musl pthread_mutexattr_t is 4 B (struct {unsigned}), Bionic LP64 is long (8 B): forwarding would write 4 bytes past the caller object. Bionic's encoding uses only low bits, so a local long is built and its low 32 bits stored (mc_pthread.c)
+pthread_mutexattr_settype	XLAT	pthread_mutexattr_settype	same 4 B vs 8 B object as pthread_mutexattr_init (mc_pthread.c)
+pthread_once	FWD	pthread_once	same name exported by arm64 Bionic libc/libm/libdl
+pthread_rwlock_destroy	FWD	pthread_rwlock_destroy	same name exported by arm64 Bionic libc/libm/libdl
+pthread_rwlock_init	FWD	pthread_rwlock_init	same name exported by arm64 Bionic libc/libm/libdl
+pthread_rwlock_rdlock	FWD	pthread_rwlock_rdlock	same name exported by arm64 Bionic libc/libm/libdl
+pthread_rwlock_unlock	FWD	pthread_rwlock_unlock	same name exported by arm64 Bionic libc/libm/libdl
+pthread_rwlock_wrlock	FWD	pthread_rwlock_wrlock	same name exported by arm64 Bionic libc/libm/libdl
+pthread_self	FWD	pthread_self	same name exported by arm64 Bionic libc/libm/libdl
+pthread_setschedparam	FWD	pthread_setschedparam	same name exported by arm64 Bionic libc/libm/libdl
+pthread_setspecific	FWD	pthread_setspecific	same name exported by arm64 Bionic libc/libm/libdl
+pthread_sigmask	XLAT	pthread_sigmask64	128 B <-> 8 B set translation in both directions (mc_signal.c)
+puts	FWD	puts	same name exported by arm64 Bionic libc/libm/libdl
+pwrite	FWD	pwrite	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+qsort	FWD	qsort	same name exported by arm64 Bionic libc/libm/libdl
+rand	FWD	rand	same name exported by arm64 Bionic libc/libm/libdl
+read	FWD	read	same name exported by arm64 Bionic libc/libm/libdl
+readdir	FWD	readdir	same name exported by arm64 Bionic libc/libm/libdl
+readlink	FWD	readlink	same name exported by arm64 Bionic libc/libm/libdl
+realloc	FWD	realloc	same name exported by arm64 Bionic libc/libm/libdl
+realpath	FWD	realpath	same name exported by arm64 Bionic libc/libm/libdl
+reboot	FWD	reboot	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+recvmsg	XLAT	recvmsg	as sendmsg, then copy the kernel-updated header fields back (mc_misc.c)
+remove	FWD	remove	same name exported by arm64 Bionic libc/libm/libdl
+rename	FWD	rename	same name exported by arm64 Bionic libc/libm/libdl
+round	FWD	round	same name exported by arm64 Bionic libc/libm/libdl
+sched_get_priority_max	FWD	sched_get_priority_max	same name exported by arm64 Bionic libc/libm/libdl
+sched_get_priority_min	FWD	sched_get_priority_min	same name exported by arm64 Bionic libc/libm/libdl
+sched_setaffinity	FWD	sched_setaffinity	same name exported by arm64 Bionic libc/libm/libdl
+select	FWD	select	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+sem_destroy	FWD	sem_destroy	same name exported by arm64 Bionic libc/libm/libdl
+sem_init	FWD	sem_init	same name exported by arm64 Bionic libc/libm/libdl
+sem_post	FWD	sem_post	same name exported by arm64 Bionic libc/libm/libdl
+sem_timedwait	FWD	sem_timedwait	same name exported by arm64 Bionic libc/libm/libdl
+sem_trywait	FWD	sem_trywait	same name exported by arm64 Bionic libc/libm/libdl
+sem_wait	FWD	sem_wait	same name exported by arm64 Bionic libc/libm/libdl
+send	FWD	send	same name exported by arm64 Bionic libc/libm/libdl
+sendfile	FWD	sendfile	same name exported by arm64 Bionic libc/libm/libdl
+sendmsg	XLAT	sendmsg	musl LP64 msghdr: msg_iovlen/msg_controllen are int + pad, kernel/Bionic read size_t; copy and zero the pads first, as musl's own sendmsg does (mc_misc.c)
+set_fatal_message	RENAME	android_set_abort_message	same contract: leave a message for the crash report before a fatal exit
+setlocale	FWD	setlocale	same name exported by arm64 Bionic libc/libm/libdl
+setrlimit	FWD	setrlimit	same name exported by arm64 Bionic libc/libm/libdl
+setsockopt	FWD	setsockopt	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+shutdown	FWD	shutdown	same name exported by arm64 Bionic libc/libm/libdl
+sigaction	XLAT	sigaction64	musl handler@0 mask@8(128 B) flags@136 restorer@144 (152 B) vs Bionic LP64 flags@0 handler@8 mask@16(8 B) restorer@24: per-field repack (mc_signal.c)
+sigemptyset	XLAT	sigemptyset64	musl sigset_t 128 B vs Bionic 8 B: Bionic would leave 120 bytes of the caller object uninitialised (mc_signal.c)
+sigfillset	XLAT	sigfillset64	as sigemptyset; also keeps Bionic's reserved signals out of the fill mask (mc_signal.c)
+sin	FWD	sin	same name exported by arm64 Bionic libc/libm/libdl
+sinf	FWD	sinf	same name exported by arm64 Bionic libc/libm/libdl
+sinh	FWD	sinh	same name exported by arm64 Bionic libc/libm/libdl
+sleep	FWD	sleep	same name exported by arm64 Bionic libc/libm/libdl
+snprintf	FWD	snprintf	same name exported by arm64 Bionic libc/libm/libdl
+socket	FWD	socket	same name exported by arm64 Bionic libc/libm/libdl
+sprintf	FWD	sprintf	same name exported by arm64 Bionic libc/libm/libdl
+sqrt	FWD	sqrt	same name exported by arm64 Bionic libc/libm/libdl
+srand	FWD	srand	same name exported by arm64 Bionic libc/libm/libdl
+sscanf	FWD	sscanf	same name exported by arm64 Bionic libc/libm/libdl
+stat	FWD	stat	same name exported by arm64 Bionic libc/libm/libdl
+statvfs	XLAT	statfs	LP64: musl 112 B with f_type@88; Bionic 112 B with reserved words there. Built from statfs exactly as musl does (mc_stat.c)
+stderr	DATA	stderr	FILE* ; as stdin
+stdin	DATA	stdin	FILE* ; Bionic's FILE stays opaque, one stdio world in the process
+stdout	DATA	stdout	FILE* ; as stdin
+strcat	FWD	strcat	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+strchr	FWD	strchr	same name exported by arm64 Bionic libc/libm/libdl
+strcmp	FWD	strcmp	same name exported by arm64 Bionic libc/libm/libdl
+strcoll_l	FWD	strcoll_l	same name exported by arm64 Bionic libc/libm/libdl
+strcpy	FWD	strcpy	same name exported by arm64 Bionic libc/libm/libdl
+strcspn	FWD	strcspn	same name exported by arm64 Bionic libc/libm/libdl
+strdup	FWD	strdup	same name exported by arm64 Bionic libc/libm/libdl
+strerror	FWD	strerror	same name exported by arm64 Bionic libc/libm/libdl
+strerror_r	FWD	strerror_r	same name exported by arm64 Bionic libc/libm/libdl
+strftime	FWD	strftime	same name exported by arm64 Bionic libc/libm/libdl
+strftime_l	FWD	strftime_l	same name exported by arm64 Bionic libc/libm/libdl
+strlcpy	FWD	strlcpy	same name exported by arm64 Bionic libc/libm/libdl
+strlen	FWD	strlen	same name exported by arm64 Bionic libc/libm/libdl
+strncasecmp	FWD	strncasecmp	same name exported by arm64 Bionic libc/libm/libdl
+strncmp	FWD	strncmp	same name exported by arm64 Bionic libc/libm/libdl
+strncpy	FWD	strncpy	same name exported by arm64 Bionic libc/libm/libdl
+strndup	FWD	strndup	same name exported by arm64 Bionic libc/libm/libdl
+strnlen	FWD	strnlen	same name exported by arm64 Bionic libc/libm/libdl
+strrchr	FWD	strrchr	same name exported by arm64 Bionic libc/libm/libdl
+strsignal	FWD	strsignal	same name exported by arm64 Bionic libc/libm/libdl
+strspn	FWD	strspn	same name exported by arm64 Bionic libc/libm/libdl
+strstr	FWD	strstr	same name exported by arm64 Bionic libc/libm/libdl
+strtod	FWD	strtod	same name exported by arm64 Bionic libc/libm/libdl
+strtod_l	FWD	strtod_l	same name exported by arm64 Bionic libc/libm/libdl
+strtof	FWD	strtof	same name exported by arm64 Bionic libc/libm/libdl
+strtof_l	FWD	strtof_l	same name exported by arm64 Bionic libc/libm/libdl
+strtok	FWD	strtok	same name exported by arm64 Bionic libc/libm/libdl
+strtok_r	FWD	strtok_r	same name exported by arm64 Bionic libc/libm/libdl
+strtol	FWD	strtol	same name exported by arm64 Bionic libc/libm/libdl
+strtold	FWD	strtold	same name exported by arm64 Bionic libc/libm/libdl
+strtold_l	FWD	strtold_l	same name exported by arm64 Bionic libc/libm/libdl
+strtoll	FWD	strtoll	same name exported by arm64 Bionic libc/libm/libdl
+strtoul	FWD	strtoul	same name exported by arm64 Bionic libc/libm/libdl
+strtoull	FWD	strtoull	same name exported by arm64 Bionic libc/libm/libdl
+strxfrm_l	FWD	strxfrm_l	same name exported by arm64 Bionic libc/libm/libdl
+swprintf	FWD	swprintf	same name exported by arm64 Bionic libc/libm/libdl
+symlink	FWD	symlink	same name exported by arm64 Bionic libc/libm/libdl
+syscall	FWD	syscall	same name exported by arm64 Bionic libc/libm/libdl
+sysconf	XLAT	sysconf	_SC_* numbering differs between the libcs (musl _SC_PAGESIZE 30, Bionic 0x27); table-mapped (mc_misc.c)
+system	FWD	system	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+tan	FWD	tan	same name exported by arm64 Bionic libc/libm/libdl
+tanh	FWD	tanh	same name exported by arm64 Bionic libc/libm/libdl
+time	FWD	time	same name exported by arm64 Bionic libc/libm/libdl
+timer_create	FWD	timer_create	struct sigevent identical on LP64 (musl signal.h vs Bionic uapi siginfo.h: 64 B, same offsets); a SIGEV_THREAD pthread_attr_t* is already Bionic-layout because every pthread_attr_* is FWD (2026-11-10, libmodem_halo)
+timer_delete	FWD	timer_delete	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+timer_gettime	FWD	timer_gettime	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+timer_settime	FWD	timer_settime	same name exported by arm64 Bionic libc/libm/libdl (2026-11-10, libmodem_halo / libmodem-utils)
+tolower	FWD	tolower	same name exported by arm64 Bionic libc/libm/libdl
+tolower_l	FWD	tolower_l	same name exported by arm64 Bionic libc/libm/libdl
+toupper	FWD	toupper	same name exported by arm64 Bionic libc/libm/libdl
+toupper_l	FWD	toupper_l	same name exported by arm64 Bionic libc/libm/libdl
+towlower_l	FWD	towlower_l	same name exported by arm64 Bionic libc/libm/libdl
+towupper_l	FWD	towupper_l	same name exported by arm64 Bionic libc/libm/libdl
+truncate	FWD	truncate	same name exported by arm64 Bionic libc/libm/libdl
+uname	FWD	uname	same name exported by arm64 Bionic libc/libm/libdl
+ungetc	FWD	ungetc	same name exported by arm64 Bionic libc/libm/libdl
+ungetwc	FWD	ungetwc	same name exported by arm64 Bionic libc/libm/libdl
+unlink	FWD	unlink	same name exported by arm64 Bionic libc/libm/libdl
+unlinkat	FWD	unlinkat	same name exported by arm64 Bionic libc/libm/libdl
+uselocale	FWD	uselocale	same name exported by arm64 Bionic libc/libm/libdl
+usleep	FWD	usleep	same name exported by arm64 Bionic libc/libm/libdl
+utimensat	FWD	utimensat	same name exported by arm64 Bionic libc/libm/libdl
+vasprintf	FWD	vasprintf	same name exported by arm64 Bionic libc/libm/libdl
+vfprintf	FWD	vfprintf	same name exported by arm64 Bionic libc/libm/libdl
+vsnprintf	FWD	vsnprintf	same name exported by arm64 Bionic libc/libm/libdl
+vsprintf	FWD	vsprintf	same name exported by arm64 Bionic libc/libm/libdl
+vsscanf	FWD	vsscanf	same name exported by arm64 Bionic libc/libm/libdl
+wait	FWD	wait	same name exported by arm64 Bionic libc/libm/libdl
+waitpid	FWD	waitpid	same name exported by arm64 Bionic libc/libm/libdl
+wcrtomb	FWD	wcrtomb	same name exported by arm64 Bionic libc/libm/libdl
+wcscoll_l	FWD	wcscoll_l	same name exported by arm64 Bionic libc/libm/libdl
+wcslen	FWD	wcslen	same name exported by arm64 Bionic libc/libm/libdl
+wcsnrtombs	FWD	wcsnrtombs	same name exported by arm64 Bionic libc/libm/libdl
+wcstod	FWD	wcstod	same name exported by arm64 Bionic libc/libm/libdl
+wcstof	FWD	wcstof	same name exported by arm64 Bionic libc/libm/libdl
+wcstol	FWD	wcstol	same name exported by arm64 Bionic libc/libm/libdl
+wcstold	FWD	wcstold	same name exported by arm64 Bionic libc/libm/libdl
+wcstoll	FWD	wcstoll	same name exported by arm64 Bionic libc/libm/libdl
+wcstombs	FWD	wcstombs	same name exported by arm64 Bionic libc/libm/libdl
+wcstoul	FWD	wcstoul	same name exported by arm64 Bionic libc/libm/libdl
+wcstoull	FWD	wcstoull	same name exported by arm64 Bionic libc/libm/libdl
+wcsxfrm_l	FWD	wcsxfrm_l	same name exported by arm64 Bionic libc/libm/libdl
+wctob	FWD	wctob	same name exported by arm64 Bionic libc/libm/libdl
+wctomb	FWD	wctomb	same name exported by arm64 Bionic libc/libm/libdl
+wmemchr	FWD	wmemchr	same name exported by arm64 Bionic libc/libm/libdl
+wmemcmp	FWD	wmemcmp	same name exported by arm64 Bionic libc/libm/libdl
+write	FWD	write	same name exported by arm64 Bionic libc/libm/libdl

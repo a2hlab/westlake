@@ -1,0 +1,20 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_storage_rdb.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_storage_rdb.h
+@@ -32,11 +32,16 @@
+     bool LoadAllData(std::map<std::string, InnerBundleInfo> &infos) override;
+     bool SaveStorageBundleInfo(const InnerBundleInfo &innerBundleInfo) override;
+     bool DeleteStorageBundleInfo(const InnerBundleInfo &innerBundleInfo) override;
++#ifdef OH_ADAPTER_ANDROID
++    InstallIdentityStatus ReadInstallIdentity(const std::string &name, InnerBundleInfo &info) override;
++    bool VerifyStorageBundleAbsent(const std::string &name) override;
++    bool ReadAccountBundleInventory(int32_t userId, AccountBundleInventory &inventory) override;
++#endif
+     virtual bool ResetKvStore() override;
+     ErrCode SaveStorageBundleInfoWithCode(const InnerBundleInfo &innerBundleInfo) override;
+ 
+ private:
+-    void TransformStrToInfo(
++    bool TransformStrToInfo(
+         const std::map<std::string, std::string> &datas,
+         std::map<std::string, InnerBundleInfo> &infos);
+     void UpdateDataBase(std::map<std::string, InnerBundleInfo> &infos);

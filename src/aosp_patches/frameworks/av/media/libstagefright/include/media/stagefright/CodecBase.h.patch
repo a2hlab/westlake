@@ -1,0 +1,22 @@
+--- a/frameworks/av/media/libstagefright/include/media/stagefright/CodecBase.h
++++ b/frameworks/av/media/libstagefright/include/media/stagefright/CodecBase.h
+@@ -37,6 +37,7 @@
+ #include <utils/NativeHandle.h>
+ 
+ class C2Buffer;
++struct ANativeWindow;   // oh-adapter: global-scope C struct (system/window.h), see setOhWindow
+ 
+ namespace android {
+ class BufferChannelBase;
+@@ -286,6 +287,11 @@
+         return INVALID_OPERATION;
+     }
+ 
++    // oh-adapter (video_decode_adapter_design.html ch6): an adapter-owned
++    // Surface is an ANativeWindow-layout shim, not an android::Surface, so it
++    // reaches the codec as a raw window pointer.
++    virtual status_t setOhWindow(ANativeWindow* /*window*/) { return INVALID_OPERATION; }
++
+     virtual void signalFlush() = 0;
+     virtual void signalResume() = 0;
+ 

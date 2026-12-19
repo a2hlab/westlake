@@ -1,0 +1,14 @@
+libgralloctypes.z.so
+libhilog.so
+libaosp_utils.z.so
+libmapper4.0.z.so
+libhidlbase.z.so
+libnativewindow.z.so
+libsurface.z.so
+libsec_shared.z.so
+libutils.z.so
+libipc_single.z.so
+libc.so
+libc++.so
+libclang_rt.ubsan_minimal.so
+libGLES_mali.z.so

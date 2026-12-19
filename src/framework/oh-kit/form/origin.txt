@@ -1,0 +1,76 @@
+# origin.txt - pristine file provenance + md5 baseline for oh-kit/form
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# Removed 3 entries deleted upstream by 7.0.0.39 and referenced by nothing else in this module: form_status_print.h, provider_connect_proxy.h, provider_connect_stub.h
+# Retired patches (change already contained in 7.0.0.39): 0003-form_js_info-drop-dead-includes.patch, 0004-form_provider_data-drop-buffer-handle.patch
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-08-19 (cp -a from ~/oh).
+# Scope: IFormMgr client proxy closure only (appwidget->OH Form bridge, batch 2):
+#        form_fwk interfaces/inner_api include/ (whole) + form_mgr_proxy.cpp and
+#        the form-specific value-type TUs its single-TU proxy marshals.
+#        FormInfo/FormStateInfo (appexecfwk_base) + Want come from liboh_kit_ability.
+# Format: <md5>  <path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+54191f30727ceb6a94f7edc25a7a0363 *foundation/ability/form_fwk/interfaces/inner_api/include/fms_log_wrapper.h
+3d36aa213344f0e69b44307e9cebd0d3 *foundation/ability/form_fwk/interfaces/inner_api/include/form_ashmem.h
+642156c8ec796f74f4126016a151638c *foundation/ability/form_fwk/interfaces/inner_api/include/form_constants.h
+fffdd9906c37a76ac9b977bf2d09e89e *foundation/ability/form_fwk/interfaces/inner_api/include/form_death_callback.h
+414cd532827a05d6dcdfd946c135805f *foundation/ability/form_fwk/interfaces/inner_api/include/form_ecological_rule_interface.h
+3e3f47a58c7ea99e7cd69b3b9290d7ba *foundation/ability/form_fwk/interfaces/inner_api/include/form_ecological_rule_param.h
+5f4f9d0d2130a2807ee474de024a6ca2 *foundation/ability/form_fwk/interfaces/inner_api/include/form_event_hiappevent.h
+97caea2fb49f49309a48380e78884b2b *foundation/ability/form_fwk/interfaces/inner_api/include/form_event_report_define.h
+77862b0f33c72c5fe33c018204f128e0 *foundation/ability/form_fwk/interfaces/inner_api/include/form_event_report.h
+871f0801b0f531c339997d3c02454173 *foundation/ability/form_fwk/interfaces/inner_api/include/form_file_util.h
+fdf989abb9deb28b3e5272c4766c196c *foundation/ability/form_fwk/interfaces/inner_api/include/form_host_interface.h
+e6199dbb54086dadf760b8b670b5c93e *foundation/ability/form_fwk/interfaces/inner_api/include/form_host_proxy.h
+83003acacbad2fe2486f1dcda810739a *foundation/ability/form_fwk/interfaces/inner_api/include/form_host_stub.h
+ac2ad95627ef9899c96356be0bde7fc8 *foundation/ability/form_fwk/interfaces/inner_api/include/form_info_filter.h
+31fd2531f9f145ed7e956d466d0720d6 *foundation/ability/form_fwk/interfaces/inner_api/include/form_instance.h
+5575b32d43565a708e8b0ecdeeb63269 *foundation/ability/form_fwk/interfaces/inner_api/include/form_instances_filter.h
+8a17cc07732bd26d65b23d4b821304f0 *foundation/ability/form_fwk/interfaces/inner_api/include/form_js_info.h
+867fbb72fb035a94f26fbdb158ae490e *foundation/ability/form_fwk/interfaces/inner_api/include/form_lock_info.h
+46dddddbee663ca915b978a92ef054c1 *foundation/ability/form_fwk/interfaces/inner_api/include/form_major_info.h
+0c990634d19b435bd1d9197effeb4ad6 *foundation/ability/form_fwk/interfaces/inner_api/include/form_mgr_errors.h
+3b6c58c101b718e0c4afec304df06639 *foundation/ability/form_fwk/interfaces/inner_api/include/form_mgr_interface.h
+1c266d3c4a21adf94790c0f7c4c425cf *foundation/ability/form_fwk/interfaces/inner_api/include/form_mgr_proxy.h
+bd1e586c3e17c982c5eb30af50b2a0e4 *foundation/ability/form_fwk/interfaces/inner_api/include/form_mgr_stub.h
+f06c8ccfd388792fa1d75bef274a6f98 *foundation/ability/form_fwk/interfaces/inner_api/include/form_provider_data.h
+2e245c4521a92917cf468321f3954fd3 *foundation/ability/form_fwk/interfaces/inner_api/include/form_provider_data_proxy.h
+97d13f17ac506904e662cc3210c73dd5 *foundation/ability/form_fwk/interfaces/inner_api/include/form_provider_info.h
+94831ec121d845ac8dbc4c3a33387cde *foundation/ability/form_fwk/interfaces/inner_api/include/form_provider_interface.h
+042467f4a9d9353af75188731fd26b07 *foundation/ability/form_fwk/interfaces/inner_api/include/form_provider_proxy.h
+601faa1aa134b48b6fd78e40f7cb8dea *foundation/ability/form_fwk/interfaces/inner_api/include/form_provider_stub.h
+99c3e2619855da010c4775fbaea11a7e *foundation/ability/form_fwk/interfaces/inner_api/include/form_publish_interceptor_interface.h
+935fbbcbd80986cdc9ca007cf2d250c1 *foundation/ability/form_fwk/interfaces/inner_api/include/form_publish_interceptor_proxy.h
+d185c2524eb21301662e5cdcd758d501 *foundation/ability/form_fwk/interfaces/inner_api/include/form_publish_interceptor_stub.h
+7a7d12d48d819bd38732b459fb7fd014 *foundation/ability/form_fwk/interfaces/inner_api/include/form_render_interface.h
+6bdb33a8af9ca79bbad09a909ae42082 *foundation/ability/form_fwk/interfaces/inner_api/include/form_render_proxy.h
+f24cc3dc98b98764aba42458865f438c *foundation/ability/form_fwk/interfaces/inner_api/include/form_render_stub.h
+fdd2787ea10ae5e79c1d49339549a36b *foundation/ability/form_fwk/interfaces/inner_api/include/form_share_info.h
+a42f46a36e5306c202716d1e81838fcb *foundation/ability/form_fwk/interfaces/inner_api/include/form_supply_interface.h
+160787d3e0cb8ea65b7ee22572a03fb5 *foundation/ability/form_fwk/interfaces/inner_api/include/form_supply_proxy.h
+de74a0c0e1d38e0008e3c767c29d867e *foundation/ability/form_fwk/interfaces/inner_api/include/form_supply_stub.h
+cf8741dc48dc682e3f6b0526170938e2 *foundation/ability/form_fwk/interfaces/inner_api/include/form_surface_info.h
+fdca229e8df65f87e20045a8f050a597 *foundation/ability/form_fwk/interfaces/inner_api/include/js_form_state_observer_interface.h
+c643c2f8096ac63d9956a1729565a389 *foundation/ability/form_fwk/interfaces/inner_api/include/js_form_state_observer_proxy.h
+fc26788f49056762e90ad9434b51e583 *foundation/ability/form_fwk/interfaces/inner_api/include/js_form_state_observer_stub.h
+6a7f91dc0ea9a3be09baf97bc8bcd71e *foundation/ability/form_fwk/interfaces/inner_api/include/running_form_info.h
+7feee25562e83f9f5d38670150b43b0d *foundation/ability/form_fwk/interfaces/inner_api/include/template_form_detail_info.h
+651ace5c8ea2c38745556717729bd7ab *foundation/ability/form_fwk/interfaces/inner_api/include/theme_manager_service_interface.h
+afd4890e2a0740e390e9713bf53f7f3a *foundation/ability/form_fwk/interfaces/inner_api/include/theme_manager_service_param.h
+369c883fc55bd095f17f782d010385b6 *foundation/ability/form_fwk/interfaces/inner_api/src/form_ashmem.cpp
+fa1faf282086821e3108d3eaaa7d0580 *foundation/ability/form_fwk/interfaces/inner_api/src/form_info_filter.cpp
+68b27d0f49abb006662ccc9278b89915 *foundation/ability/form_fwk/interfaces/inner_api/src/form_instance.cpp
+c69ed0f8c567359865538d110dbcc3b4 *foundation/ability/form_fwk/interfaces/inner_api/src/form_instances_filter.cpp
+d660a82071f27588746877c678fe62bc *foundation/ability/form_fwk/interfaces/inner_api/src/form_js_info.cpp
+0909e746b2324ddbf0eef2581669f0f2 *foundation/ability/form_fwk/interfaces/inner_api/src/form_lock_info.cpp
+162dc3140de1141c37493c8b654d9b61 *foundation/ability/form_fwk/interfaces/inner_api/src/form_major_info.cpp
+cdcb4884da9f6657438f6e9287a7887f *foundation/ability/form_fwk/interfaces/inner_api/src/form_mgr_proxy.cpp
+7c035ccf62b0bfdca08c01dc03fd048d *foundation/ability/form_fwk/interfaces/inner_api/src/form_provider_data.cpp
+43546ff196ab3c2e019c651459decaa4 *foundation/ability/form_fwk/interfaces/inner_api/src/form_share_info.cpp
+ed47114f06de41faf5677b16bbf61e26 *foundation/ability/form_fwk/interfaces/inner_api/src/running_form_info.cpp
+8ef0353ebca784201bf61201092a5fe9 *foundation/ability/form_fwk/interfaces/inner_api/src/template_form_detail_info.cpp
+# 2026-11-04 (.39 closure, approved loop): added from clean ECS ~/oh 7.0.0.39 (gen/ = out/wukong100/gen)
+1228ef9b45cc101f40b23d5eca8e261e *foundation/ability/form_fwk/interfaces/inner_api/include/form_custom_config.h
+95c0c9480b1ad5163ecfd9dcf6a002cf *foundation/ability/form_fwk/interfaces/inner_api/include/form_record_filter.h
+28173e633e9f717198d72e4fd876b69e *foundation/ability/form_fwk/common/include/json_util_form.h
+# 2026-11-04 (.39 closure, link-time): 7.0.0.39 sources that define symbols the .39 TUs now reference
+99d4ffac96fefb70c6e7965367ed903d *foundation/ability/form_fwk/common/src/json_util_form.cpp

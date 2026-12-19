@@ -1,0 +1,262 @@
+# ============================================================================
+# oh-shim module manifest — render_service IPC proxy layer
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: oh_interface_bionic_impl_design_v2.html §2.1 (framework) / §2.8 (this
+# module: interface face, evidence, patch cuts, staged plan)
+#
+# TYPE 1, NOT TYPE 2. This module ports RS's *binder proxy and wire format*,
+# not the RS client library. RSNode / RSProperties / ModifierNG / Drawing stay
+# out: they are the in-process LOCAL render node tree, and in the Bionic app
+# process the drawing is done by AOSP HWUI. Only RSTransactionData crosses the
+# process boundary.
+#
+# Why the library port was abandoned (link-level measurement, not compile-only):
+#   106/106 TUs compiled clean under Bionic, but the link needed 967 symbols
+#   and none of it was trimmable — RSProperties 177, ModifierNG 173,
+#   RSMarshallingHelper 81, Drawing(->Skia m133) 52, RSRenderNode 43,
+#   RSSurfaceRenderNode 35. Per file: rs_node.cpp ALONE needed 418,
+#   rs_surface_node.cpp 120, while transaction/ alone needed just 17.
+#   Root cause: RSNode's property setters pass RSProperties/ModifierNG member
+#   function pointers as NON-TYPE TEMPLATE ARGUMENTS, so client TUs take the
+#   address of the render-side implementation and the whole node tree becomes
+#   a link-time dependency -> 2d_graphics -> Skia m133. AOSP's Skia cannot
+#   stand in: libhwui.so exports only 91 Sk* symbols (LIBHWUI_PLATFORM version
+#   script) and is a different Skia lineage.
+#
+# Staged plan (§2.8): C-1 connect -> C-2 CREATE_NODE_AND_SURFACE producer ->
+# C-3 RSTransactionData + COMMIT_TRANSACTION -> C-4 RSSurfaceNode 3-field
+# marshalling. This manifest carries C-1/C-2/C-3 and grows by link evidence.
+# ============================================================================
+
+SHIM_NAME=rs
+# 2026-11-04 P1.1 (OH 7.0.0.39): source set per SceneBoard_Window_Bridge_P1 4.3.1 -
+# RSTransactionProxy group + rs_surface_node.cpp out (adapter commits RSTransactionData
+# on the render connection itself; wm proxies read the 3-field node). Self-contained:
+# no wm: include prefixes. Patches regrouped per 4.3.2.
+SHIM_SA_ID=10          # RENDER_SERVICE (system_ability_definition.h:36)
+SHIM_TOKEN=ohos.rosen.RenderService
+
+# Three descriptors on the wire, plus the client-implemented callback token:
+#   ohos.rosen.RenderService            rs_irender_service.h:27
+#   ohos.rosen.ClientToRenderConnection rs_iclient_to_render_connection.h:81
+#   ohos.rosen.ClientToServiceConnection rs_iclient_to_service_connection.h:68
+#   ohos.rosen.RSIConnectionToken       rs_irender_connection_token.h:25
+SHIM_OUTBOUND=(
+    "CREATE_CONNECTION=0"              # rs_irender_service_ipc_interface_code.h:23
+    "COMMIT_TRANSACTION=0x000000"      # rs_iclient_to_render_connection_ipc_interface_code.h:28
+    "CREATE_NODE=0x000002"             # :29
+    "CREATE_NODE_AND_SURFACE=0x000003" # :30
+    "GET_UNI_RENDER_ENABLED=0x000001"  # rs_iclient_to_service_connection_ipc_interface_code.h:28 (service conn; raw call, patch 0007)
+)
+SHIM_REVERSE=("RSIConnectionToken")    # IRemoteStub, no methods of our own
+SHIM_VALUES=("RSTransactionData" "RSSurfaceRenderNodeConfig" "IBufferProducer")
+
+SHIM_TRIMS=(
+    "B1 server-side execution: the RS command sources carry BOTH the client
+     encoder and the server executor (RSCommand::Process(RSContext&) and the
+     XxxCommandHelper::*(RSContext&, ...) handlers). The executor half is what
+     drags RSContext/RSRenderNode/RSProperties/Drawing in. It is patched out on
+     the copy; execution happens in the RenderService process, never here."
+    "B1 rs_client_to_service_connection_proxy.cpp (4966 lines): NOT COMPILED.
+     The whole adapter use face - CREATE_NODE_AND_SURFACE and COMMIT_TRANSACTION
+     - sits on the RENDER connection; this one carries screen management,
+     virtual screens, surface capture, profiler and memory statistics, all
+     server-facing. Its ~150 screen/profiler methods were the source of nearly
+     every remaining undefined symbol (RSScreen*, RSVirtualScreenResolution,
+     MemoryGraphic, PixelMap::Unmarshalling, Typeface::GetHash,
+     RSMarshallingHelper, RSAshmemHelper). Patch 0004 stops the connect hub
+     from requiring this half, patch 0005 drops the iface_cast that would
+     otherwise instantiate BrokerDelegator<RSClientToServiceConnectionProxy>
+     and pull the proxy's constructor back in at link time, and patch 0006
+     removes the last include of the proxy header (its static inline
+     delegator_ member re-created the same constructor reference from any
+     including TU). conn_ then stays null, honestly reporting 'no
+     screen-management capability in this process'."
+    "B1 rs_system_properties.cpp follow-up (patch 0007): IsSceneBoardEnabled()
+     definition removed - zero callers in this source set, and the wm shim
+     compiles scene_board_judgement.cpp itself (rs cannot depend on wm; a
+     future caller resurfaces as a loud link error). GetUniRenderEnabled() is
+     rewritten to carry the GET_UNI_RENDER_ENABLED(0x000001) wire call
+     directly on the raw service-connection remote stashed by patch 0005,
+     byte-identical to rs_client_to_service_connection_proxy.cpp:47-69 - the
+     RSRenderServiceClient wrapper (1968-line TU, VSync/RSSurface deps) stays
+     unported."
+    "B3 render-connection proxy readback/capture methods (patch 0009):
+     GetBitmap / GetPixelmap / TakeSurfaceCaptureSoloNode bodies replaced
+     with loud ROSEN_LOGE + error return (definitions kept for the vtable) -
+     server-facing, zero callers in this set; cuts the whole
+     RSMarshallingHelper/RSAshmemHelper undefined family except the two
+     use-face members. Those two are REAL instead: rs_ashmem_helper.cpp
+     joined the source set (CreateAshmemParcel - large-transaction branch of
+     FillParcelWithTransactionData; zero Drawing deps, the C-3 hold-back
+     reason never applied to it). Its transitional MarshallingTransactionVer
+     carry (former patch 0011) retired 2026-08-06: patch 0019 brought the
+     TVer family back at its true source in rs_marshalling_helper.cpp. Patch 0010 drops the static inline
+     RSCommandRegister decode registrar in rs_node_showing_command.h:149 -
+     third static-inline-in-header trap, server decode LUT, same nature as
+     patch 0003."
+    "B1 rs_transaction_data.cpp server-exec refs (patch 0013): the
+     Marshalling-path RSAnimationTraceUtils test-mode trace block is dropped
+     (its TU's include face is pipeline/rs_render_node.h) and
+     IsCallingPidValid loses its nodeMap.IsUIExtensionSurfaceNode call
+     (rs_render_node_map.cpp, server-side node map; the whole function is
+     stub-side pid gating, never called in this process)."
+    "B2 rs_transaction_proxy.cpp telemetry (patch 0014): MemMgrClient
+     DMA-reclaim block and ReportUiSkipEvent's HiSysEventWrite removed
+     (memmgr + hisysevent client stacks; same nature as surface 0003)."
+    "B1 rs_render_pipeline_client.cpp (patch 0015): only the two
+     RSIRenderClient overrides survive (CommitTransaction /
+     ExecuteSynchronousTask, both routed through the connect hub) plus the
+     CreateRenderPiplineClient factory + renderClient_ static relocated
+     verbatim from rs_render_service_client.cpp:59-74 (that 1968-line TU
+     stays unported). The other ~100 non-virtual methods are deleted:
+     default visibility exports every compiled function, each a gc-sections
+     root whose callees must close under --no-undefined."
+    "B1 rs_ui_context_manager.cpp (patch 0016): CreateRSUIContext body
+     replaced with loud nullptr (RSUIContext ctor drags rs_ui_context.cpp ->
+     modifier/command tree = the client library); GetRandomUITaskRunnerCtx
+     deleted (sole ref to non-inline RSUIContext::HasTaskRunner, zero
+     callers, non-virtual)."
+)
+
+SHIM_DEPS=(utils hilog begetutil ipc samgr eventhandler surface)   # surface: Surface::CreateSurfaceAsProducer (CreateNodeAndSurface, C-2)
+
+RSROOT=foundation/graphic/graphic_2d/rosen/modules
+RSC=$RSROOT/render_service_client/core
+RSB=$RSROOT/render_service_base
+
+# ---- C-1 connect + C-3 wire format. Grown strictly by link evidence: every
+# ---- file below was named by an undefined symbol from the C-1 link. ----
+SHIM_SRC_FILES=(
+    "$RSB/src/platform/ohos/rs_render_service_connect_hub.cpp"   # bootstrap :140-178
+    "$RSB/src/platform/ohos/rs_render_service_proxy.cpp"         # CreateConnection :33-76
+    "$RSB/src/platform/ohos/transaction/zidl/rs_client_to_render_connection_proxy.cpp"
+    # NOTE: zidl/rs_client_to_service_connection_proxy.cpp is NOT built - see the
+    # second SHIM_TRIMS entry and patch 0004.
+    "$RSB/src/command/rs_command_factory.cpp"                    # RSCommandFactory::Instance/Register
+    "$RSB/src/platform/ohos/rs_log.cpp"                          # RSLogManager::GetInstance
+    "$RSB/src/platform/ohos/rs_system_properties.cpp"            # GetUniRenderEnabled
+    "$RSB/src/pipeline/rs_uni_render_judgement.cpp"              # GetUniRenderEnabledType (7.0.0.39 rs_system_properties.cpp); 81 lines, rs_log only
+    # RSColor real implementation (2026-11-05, P1.2): the 7.0.0.39 default ctor initializes
+    # headroom_ through the non-inline Float32ToFloat16, so any RSColor needs this TU
+    # (used by rs_property_wire via RSColor::FromArgbInt)
+    "$RSB/src/common/rs_color.cpp"
+    "$RSB/src/platform/ohos/rs_ashmem_helper.cpp"                # CreateAshmemParcel (FillParcelWithTransactionData large-transaction branch) + MarshallingTransactionVer carry (patch 0011)
+    "$RSB/src/memory/rs_memory_flow_control.cpp"                 # AshmemFlowControlUnit (97 lines, header+rs_log only), needed by rs_ashmem_helper.cpp:452
+    "$RSROOT/2d_graphics/src/drawing/utils/system_properties.cpp" # Drawing::SystemProperties::systemGpuApiType_ = OPENGL under the rk3568 GL-only macro set; vulkan machinery all under ROSEN_ARKUI_X&&RS_ENABLE_VK guards, not compiled
+    "foundation/graphic/graphic_surface/sandbox/sandbox_utils.cpp"  # GetRealPid
+    # ---- C-3 transaction group (2026-08-06): the 8 symbols wm's
+    # ---- rs_adapter.cpp needs (RSTransactionProxy / RSTransactionHandler /
+    # ---- RSSyncTransactionController) plus their closure. ----
+    "$RSB/src/transaction/rs_transaction_data.cpp"               # COMMIT_TRANSACTION payload (patch 0013)
+    "$RSB/src/transaction/rs_transaction_data_callback_manager.cpp" # TriggerTransactionDataCallback (rs_transaction_data.cpp:216)
+    # 2026-11-05 (P1.1 wm link): transaction wrappers used by wm rs_adapter.cpp (C-3) and
+    # session_stage_stub (RSTransaction::Unmarshalling) - SceneBoard_Window_Bridge_design 11.3 'add when wm needs them'
+    "$RSB/src/transaction/rs_transaction_proxy.cpp"
+    "$RSB/src/transaction/rs_transaction_handler.cpp"
+    "$RSC/transaction/rs_transaction.cpp"
+    "$RSC/transaction/rs_sync_transaction_controller.cpp"
+    "$RSC/transaction/rs_sync_transaction_handler.cpp"
+    # SceneBoardJudgement (RSSystemProperties::IsSceneBoardEnabled), moved down from wm 2026-11-05
+    "foundation/window/window_manager/window_scene/interfaces/innerkits/src/scene_board_judgement.cpp"
+    "$RSC/ui/rs_ui_context_manager.cpp"   # referenced by rs_transaction.cpp; multi-instance trims = patch 0016 (restored 2026-11-05)
+    "$RSB/src/info_collection/rs_gpu_dirty_region_collection.cpp" # AddCommandNumberForDFX (rs_transaction_data.cpp:134), self-contained
+    "$RSB/src/platform/ohos/rs_render_pipeline_client.cpp"       # CommitTransaction -> render connection (patch 0015) + RegisterBufferAvailableListener (patch 0022)
+    "$RSB/src/ipc_callbacks/buffer_available_callback_stub.cpp"  # reverse-IPC stub base for CustomBufferAvailableCallback (patch 0022); RS -> client buffer-available notification, which hwui asks for via ASurfaceControl_registerSurfaceStatsListener
+    # ---- C-4 (2026-08-06): RSSurfaceNode wire value carrier ----
+    "$RSB/src/platform/ohos/rs_marshalling_helper.cpp"           # patch 0019: primitives + TVer family only (first-round trim; retires the 0011 carry)
+)
+
+# ---- marshalling helper note (2026-08-06): IN, first-round trim ----
+# rs_marshalling_helper.cpp joined with patch 0019: primitive codec blocks
+# (bool..double x2 + CompatibleUnmarshallingObsolete - every §2.8
+# minimal-command-set argument type; Vector4f rides the header template) +
+# the CommitTransaction version-header family back at its true source.
+# Patch 0011 (the transitional MarshallingTransactionVer carry in
+# rs_ashmem_helper.cpp) is RETIRED - the patch file was deleted, the ashmem
+# TU is pristine again. Still cut inside 0019: Drawing::Data codecs +
+# DATA_CALLBACKS_REGISTER, all Drawing/RS heavy-type codec pairs and the
+# BATCH_EXPLICIT_INSTANTIATION blocks (:3265-3345) - each T returns
+# individually when a command-constructing TU references it (link evidence,
+# never speculation).
+
+SHIM_SRC_GLOBS=()
+SHIM_SRC_EXCLUDE=()
+
+SHIM_INC_TREES=(
+    "$RSC"
+    "$RSB/include"
+)
+
+SHIM_INC_DIRS=(
+    "$RSROOT"                        # path-qualified: render_service_base/include/...
+    "$RSB/src"                       # platform/, ipc_callbacks/ internal headers
+    "$RSROOT/2d_graphics/include"
+    "$RSROOT/2d_graphics/src"
+    "$RSROOT/2d_graphics/src/drawing/engine_adapter"
+    "$RSROOT/composer/vsync/include"
+    "$RSROOT/render_service_profiler"
+    "foundation/graphic/graphic_2d/utils/log"                          # rs_trace.h
+    "foundation/graphic/graphic_2d/frameworks/text/interface/export/rosen_text"
+    "foundation/graphic/graphic_surface/sandbox"                       # sandbox_utils.h
+    "foundation/multimedia/image_framework/interfaces/innerkits/include"
+    "foundation/resourceschedule/memmgr/interface/innerkits/include"
+    "foundation/resourceschedule/memmgr/services/memmgrservice/include/memory_level_manager"
+    "foundation/deviceprofile/device_info_manager/common/include/utils" # single_instance.h
+    "base/hiviewdfx/hisysevent/interfaces/native/innerkits/hisysevent/include"
+    "base/hiviewdfx/hicollie/interfaces/native/innerkits/include"
+    # Local copy, not wm's: rs_common_def.h:34 reaches color_space.h through a
+    # RELATIVE include ("../../../../utils/color_manager/export/color_space.h")
+    # resolved from .../rosen/modules/<x>/include, so the walk has to land
+    # inside this module's own pristine. A wm:-prefixed dir is a different
+    # root and the walk would escape it. Sole relative include in the set.
+    "foundation/graphic/graphic_2d/utils/color_manager/export"
+    "surface:foundation/graphic/graphic_surface/surface/include"                          # buffer_utils.h (rs_marshalling_helper.cpp:70)
+    "ipc:foundation/communication/ipc/ipc/native/src/core/framework/include"         # sys_binder.h
+    "foundation/graphic/graphic_surface/interfaces/inner_api/surface_hdrs"
+    # NOTE: inner_api/sync_fence is deliberately NOT listed. It holds a stale
+    # sync_fence.h carrying the SAME include guard (UTILS_INCLUDE_SYNC_FENCE_H)
+    # as inner_api/utils/sync_fence.h but WITHOUT SyncFence::InvalidFence()
+    # (utils copy declares it at :74). Whichever dir is searched first wins and
+    # the guard suppresses the other — same duplicate-header trap as
+    # vsync_receiver.h. Only the utils copy is complete.
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/utils"
+    "surface:foundation/graphic/graphic_surface/interfaces/inner_api/buffer_handle"
+    "foundation/graphic/graphic_2d/interfaces/inner_api/common"
+    "foundation/graphic/graphic_2d/interfaces/inner_api/composer"
+    "third_party/skia/m133"
+    "third_party/skia/m133/include"
+    "staging:skia_compat/include"
+    "staging:skia_compat"
+    # sibling shim exported headers
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include/syspara"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    "ipc:foundation/communication/ipc/utils/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace_meter"
+    "ipc:third_party/json/include"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/dynamic_cache/include"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/common/include"
+    "samgr:foundation/systemabilitymgr/samgr/utils/native/include"
+    "eventhandler:base/notification/eventhandler/interfaces/inner_api"
+    "eventhandler:base/notification/eventhandler/frameworks/eventhandler/include"
+    "foundation/window/window_manager/window_scene/interfaces/innerkits/include"   # scene_board_judgement.h (own pristine)
+)
+
+SHIM_SKIA_COMPAT=1
+# GL/GPU macro set beyond the base three: verbatim from the device build of
+# BOTH render_service_base_src.ninja and 2d_graphics_source_ohos.ninja
+# (~/oh/out/rk3568, GL-only, no RS_ENABLE_VK). Without them
+# rs_system_properties.cpp:51-57 fell through to the #else branch and set
+# RSSystemProperties::systemGpuApiType_ = VULKAN on a GL device; wire-visible
+# header #ifdefs now match the RS process on the other side of the binder.
+SHIM_DEFINES=(-DUSE_M133_SKIA -D__OHOS__ -DROSEN_OHOS
+    -DACE_ENABLE_GL -DRS_ENABLE_GL -DRS_ENABLE_GPU -DRS_ENABLE_EGLIMAGE
+    -DRS_ENABLE_EGLQUERYSURFACE -DRS_ENABLE_PARALLEL -DRS_ENABLE_PREFETCH)
+SHIM_EXCEPTIONS=0

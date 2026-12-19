@@ -1,0 +1,106 @@
+--- a/base/security/access_token/services/accesstokenmanager/main/cpp/src/permission/accesstoken_info_manager.cpp
++++ b/base/security/access_token/services/accesstokenmanager/main/cpp/src/permission/accesstoken_info_manager.cpp
+@@ -921,13 +921,19 @@
+     return RET_SUCCESS;
+ }
+ 
++static bool IsGmsHapPackage(const std::string &name)
++{
++    return name == "com.google.android.gsf" || name == "com.google.android.gms";
++}
++
+ int32_t AccessTokenInfoManager::RemoveHapTokenInfoInner(std::shared_ptr<HapTokenInfoInner>& info,
+-    AccessTokenID id, bool isTokenReserved)
++    AccessTokenID id, bool isTokenReserved, bool transactional)
+ {
+     std::unique_lock<std::shared_mutex> infoGuard(this->hapTokenInfoLock_);
+-    PermissionKernelUtils::RemovePermFromKernel(id); // remove hap to kernel
+-    AccessTokenIDManager::GetInstance().ReleaseTokenId(id);
+-
++    if (!transactional) {
++        PermissionKernelUtils::RemovePermFromKernel(id);
++        AccessTokenIDManager::GetInstance().ReleaseTokenId(id);
++    }
+     if (hapTokenInfoMap_.count(id) == 0) {
+         LOGC(ATM_DOMAIN, ATM_TAG, "Hap token %{public}u no exist.", id);
+         return ERR_TOKENID_NOT_EXIST;
+@@ -942,6 +948,18 @@
+         LOGC(ATM_DOMAIN, ATM_TAG, "Remote hap token %{public}u can not delete.", id);
+         return ERR_IDENTITY_CHECK_FAILED;
+     }
++    if (transactional) {
++        if (!IsGmsHapPackage(info->GetBundleName())) {
++            return ERR_PARAM_INVALID;
++        }
++        const int32_t ret = RemoveHapTokenInfoFromDb(info, isTokenReserved, id);
++        if (ret != RET_SUCCESS) {
++            return ret;
++        }
++        PermissionKernelUtils::RemovePermFromKernel(id);
++        AccessTokenIDManager::GetInstance().ReleaseTokenId(id);
++    }
++
+     std::string hapUniqueKey = AccessTokenInfoUtils::GetHapUniqueStr(info);
+     auto iter = hapTokenIdMap_.find(hapUniqueKey);
+     if ((iter != hapTokenIdMap_.end()) && (iter->second == id)) {
+@@ -954,7 +972,7 @@
+     return RET_SUCCESS;
+ }
+ 
+-int AccessTokenInfoManager::RemoveHapTokenInfo(AccessTokenID id, bool isTokenReserved)
++int AccessTokenInfoManager::RemoveHapTokenInfo(AccessTokenID id, bool isTokenReserved, bool transactional)
+ {
+     ATokenTypeEnum type = AccessTokenIDManager::GetInstance().GetTokenIdType(id);
+     if (type != TOKEN_HAP) {
+@@ -962,15 +980,16 @@
+         return ERR_PARAM_INVALID;
+     }
+     std::shared_ptr<HapTokenInfoInner> info;
+-    int32_t ret = RemoveHapTokenInfoInner(info, id, isTokenReserved);
++    int32_t ret = RemoveHapTokenInfoInner(info, id, isTokenReserved, transactional);
+     if (ret != RET_SUCCESS) {
+         return ret;
+     }
+-    ret = RemoveHapTokenInfoFromDb(info, isTokenReserved, id);
+-    if (ret != RET_SUCCESS) {
+-        LOGC(ATM_DOMAIN, ATM_TAG, "Remove info from db failed, ret is %{public}d", ret);
++    if (!transactional) {
++        ret = RemoveHapTokenInfoFromDb(info, isTokenReserved, id);
++        if (ret != RET_SUCCESS) {
++            LOGC(ATM_DOMAIN, ATM_TAG, "Remove info from db failed, ret is %{public}d", ret);
++        }
+     }
+-
+     LOGI(ATM_DOMAIN, ATM_TAG, "Remove hap token %{public}u ok!", id);
+     std::vector<std::string> permissionList;
+     HapTokenInfoInner::GetGrantedPermList(id, permissionList);
+@@ -1199,6 +1218,29 @@
+         tokenIdEx.tokenIdExStruct.tokenAttr |= DEBUG_APP_FLAG;
+     }
+     return RET_SUCCESS;
++}
++
++int32_t AccessTokenInfoManager::QueryHapTokenID(
++    int32_t userID, const std::string& bundleName, int32_t instIndex, AccessTokenIDEx& tokenId)
++{
++    tokenId = GetHapTokenID(userID, bundleName, instIndex);
++    if (tokenId.tokenIdExStruct.tokenID != INVALID_TOKENID ||
++        !IsGmsHapPackage(bundleName)) {
++        return RET_SUCCESS;
++    }
++
++    GenericValues condition;
++    condition.Put(TokenFiledConst::FIELD_USER_ID, userID);
++    condition.Put(TokenFiledConst::FIELD_BUNDLE_NAME, bundleName);
++    condition.Put(TokenFiledConst::FIELD_INST_INDEX, instIndex);
++    std::vector<GenericValues> rows;
++    const int32_t ret = AccessTokenDbOperator::Find(AtmDataType::ACCESSTOKEN_HAP_TOKEN_INFO, condition, rows);
++    if (ret != RET_SUCCESS) {
++        return ret;
++    }
++    // A row absent from the cache can outlive an old failed deletion or
++    // a failed cache restore. Only an empty completed query proves absence.
++    return rows.empty() ? RET_SUCCESS : AccessTokenError::ERR_DATABASE_OPERATE_FAILED;
+ }
+ 
+ AccessTokenIDEx AccessTokenInfoManager::GetHapTokenID(int32_t userID, const std::string& bundleName, int32_t instIndex)

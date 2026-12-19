@@ -1,0 +1,55 @@
+--- a/frameworks/base/core/java/com/android/internal/os/ZygoteServer.java
++++ b/frameworks/base/core/java/com/android/internal/os/ZygoteServer.java
+@@ -205,9 +205,36 @@
+         }
+     }
+ 
++    /*
++     * adapter project (direction 2 / zygote-x): spawn requests on this platform come from
++     * OH's AMS through libappspawn_client, which speaks the appspawn binary TLV protocol
++     * rather than AOSP's text protocol.  OhZygoteConnection handles that format; the rest
++     * of this server -- the poll loop, the child escape path (mIsForkChild), connection
++     * cleanup on isClosedByPeer -- stays upstream code.
++     *
++     * This method is the factory AOSP itself provides for exactly this purpose
++     * (AppZygoteInit and WebViewZygoteInit override it the same way), so the diff against
++     * pristine stays at one returned type.
++     * Design: doc/design/infra/zygote_x_design.html section 4 (G2).
++     */
+     protected ZygoteConnection createNewConnection(LocalSocket socket, String abiList)
+             throws IOException {
+-        return new ZygoteConnection(socket, abiList);
++        // adapter project: a peer the connection refuses (OhZygoteConnection.isTrustedPeer)
++        // costs only that connection.  Upstream lets the ZygoteSecurityException escape
++        // runSelectLoop and the whole zygote dies, which is harmless there (only
++        // system_server can reach the socket) but here would take every Android app down
++        // with one stray connect.  runSelectLoop skips the null.
++        try {
++            return new OhZygoteConnection(socket, abiList);
++        } catch (ZygoteSecurityException ex) {
++            Log.w(TAG, "Refused zygote connection: " + ex.getMessage());
++            try {
++                socket.close();
++            } catch (IOException ignored) {
++                // Already rejected; nothing else to release.
++            }
++            return null;
++        }
+     }
+ 
+     /**
+@@ -508,8 +535,12 @@
+                     if (pollIndex == 0) {
+                         // Zygote server socket
+                         ZygoteConnection newPeer = acceptCommandPeer(abiList);
+-                        peers.add(newPeer);
+-                        socketFDs.add(newPeer.getFileDescriptor());
++                        // adapter project: null = refused peer, already closed
++                        // (createNewConnection); keep polling.
++                        if (newPeer != null) {
++                            peers.add(newPeer);
++                            socketFDs.add(newPeer.getFileDescriptor());
++                        }
+                     } else if (pollIndex < usapPoolEventFDIndex) {
+                         // Session socket accepted from the Zygote server socket
+ 

@@ -1,0 +1,30 @@
+--- a/frameworks/base/native/android/looper.cpp
++++ b/frameworks/base/native/android/looper.cpp
+@@ -19,11 +19,9 @@
+ 
+ #include <android/looper.h>
+ #include <utils/Looper.h>
+-#include <binder/IPCThreadState.h>
+ 
+ using android::Looper;
+ using android::sp;
+-using android::IPCThreadState;
+ 
+ static inline Looper* ALooper_to_Looper(ALooper* alooper) {
+     return reinterpret_cast<Looper*>(alooper);
+@@ -56,7 +54,6 @@
+         return ALOOPER_POLL_ERROR;
+     }
+ 
+-    IPCThreadState::self()->flushCommands();
+     return looper->pollOnce(timeoutMillis, outFd, outEvents, outData);
+ }
+ 
+@@ -67,7 +64,6 @@
+         return ALOOPER_POLL_ERROR;
+     }
+ 
+-    IPCThreadState::self()->flushCommands();
+     return looper->pollAll(timeoutMillis, outFd, outEvents, outData);
+ }
+ 

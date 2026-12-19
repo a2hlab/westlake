@@ -1,0 +1,131 @@
+--- a/frameworks/base/core/java/android/app/ActivityThread.java
++++ b/frameworks/base/core/java/android/app/ActivityThread.java
+@@ -934,6 +934,8 @@
+
+         @UnsupportedAppUsage
+         final Intent intent;
++        // Non-null only after the opt-in T149 hook claimed an exact local delivery.
++        IBinder mAdapterT149DeliveryToken;
+         @UnsupportedAppUsage
+         ActivityInfo info;
+         @UnsupportedAppUsage
+@@ -1255,9 +1257,29 @@
+                 boolean ordered, boolean assumeDelivered, int sendingUser, int processState,
+                 int sendingUid, String sendingPackage) {
+             updateProcessState(processState, false);
++            final IBinder sharedToken = mAppThread.asBinder();
++            IBinder deliveryToken = sharedToken;
++            // Default OFF does not load adapter classes or allocate a delivery Binder.
++            if (sAdapterT149HookActive) {
++                try {
++                    Class<?> hook = Class.forName("adapter.broadcast.T149AndroidRuntime");
++                    Object claimed = hook.getMethod("claimTokenIfT149", Intent.class,
++                            ActivityInfo.class, int.class, int.class, String.class)
++                            .invoke(null, intent, info, sendingUser, sendingUid, sendingPackage);
++                    if (claimed instanceof IBinder && claimed != sharedToken) {
++                        deliveryToken = (IBinder) claimed;
++                    }
++                } catch (Throwable unverified) {
++                    Slog.w(TAG, "T149 token not claimed; adapter retains UNKNOWN");
++                    return; // A failed/expired owned claim cannot fall through into a new receiver queue.
++                }
++            }
+             ReceiverData r = new ReceiverData(intent, resultCode, data, extras,
+-                    ordered, false, assumeDelivered, mAppThread.asBinder(), sendingUser,
++                    ordered, false, assumeDelivered, deliveryToken, sendingUser,
+                     sendingUid, sendingPackage);
++            if (deliveryToken != sharedToken) {
++                r.mAdapterT149DeliveryToken = deliveryToken;
++            }
+             r.info = info;
+             if (DEBUG_STORE_ENABLED) {
+                 DebugStore.recordScheduleBroadcastReceive(System.identityHashCode(r), intent);
+@@ -3194,6 +3216,23 @@
+
+     @UnsupportedAppUsage
+     public static IPackageManager getPackageManager() {
++        // [OH_ADAPTER B.40] Delegate to OHEnvironment system-classloader factory
++        if (sPackageManager == null) {
++            try {
++                Class<?> envClass = Class.forName("adapter.core.OHEnvironment");
++                Boolean isOH = (Boolean) envClass.getMethod("isOHEnvironment").invoke(null);
++                if (Boolean.TRUE.equals(isOH)) {
++                    Object adapter = envClass.getMethod("getPackageManagerAdapter").invoke(null);
++                    if (adapter != null) {
++                        sPackageManager = (IPackageManager) adapter;
++                        return sPackageManager;
++                    }
++                }
++            } catch (Throwable t) {
++                android.util.Log.w("ActivityThread",
++                    "OH adapter init failed, falling back: " + t);
++            }
++        }
+         if (sPackageManager != null) {
+             return sPackageManager;
+         }
+@@ -5326,6 +5365,26 @@
+     }
+
+     @UnsupportedAppUsage(maxTargetSdk = Build.VERSION_CODES.P, trackingBug = 115609023)
++    private static volatile boolean sAdapterT149HookActive;
++
++    /** Activated by the opted-in adapter before publishing endpoints; retained for in-flight revoke checks. */
++    public static void enableAdapterT149Hook() {
++        sAdapterT149HookActive = true;
++    }
++
++    private static void ohT149Lifecycle(ReceiverData data, String event) {
++        if (data.mAdapterT149DeliveryToken == null) {
++            return;
++        }
++        try {
++            Class.forName("adapter.broadcast.T149AndroidRuntime")
++                    .getMethod("recordReceiverLifecycle", IBinder.class, String.class)
++                    .invoke(null, data.mAdapterT149DeliveryToken, event);
++        } catch (Throwable unverified) {
++            Slog.w(TAG, "T149 lifecycle witness unavailable; success remains unverified");
++        }
++    }
++
+     private void handleReceiver(ReceiverData data) {
+         // If we are getting ready to gc after going to the background, well
+         // we are back active so skip it.
+@@ -5362,6 +5421,7 @@
+         } catch (Exception e) {
+             if (DEBUG_BROADCAST) Slog.i(TAG,
+                     "Finishing failed broadcast to " + data.intent.getComponent());
++            ohT149Lifecycle(data, "ABORT_INSTANTIATE");
+             data.sendFinished(mgr);
+             throw new RuntimeException(
+                 "Unable to instantiate receiver " + component, e);
+@@ -5372,6 +5432,7 @@
+             debugStoreId = DebugStore.recordBroadcastReceive(System.identityHashCode(data),
+                 receiver.getClass().getSimpleName());
+         }
++        boolean ohT149ReturnedNormally = false;
+         try {
+             if (localLOGV) Slog.v(
+                 TAG, "Performing receive of " + data.intent
+@@ -5385,9 +5446,11 @@
+             receiver.setPendingResult(data);
+             receiver.onReceive(context.getReceiverRestrictedContext(),
+                     data.intent);
++            ohT149ReturnedNormally = true;
+         } catch (Exception e) {
+             if (DEBUG_BROADCAST) Slog.i(TAG,
+                     "Finishing failed broadcast to " + data.intent.getComponent());
++            ohT149Lifecycle(data, "ABORT_RECEIVE");
+             data.sendFinished(mgr);
+             if (!mInstrumentation.onException(receiver, e)) {
+                 throw new RuntimeException(
+@@ -5400,6 +5463,9 @@
+             }
+         }
+
++        if (ohT149ReturnedNormally) {
++            ohT149Lifecycle(data, "RETURNED");
++        }
+         if (receiver.getPendingResult() != null) {
+             data.finish();
+         }

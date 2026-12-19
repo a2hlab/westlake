@@ -1,0 +1,10 @@
+--- a/external/okhttp/Android.bp
++++ b/external/okhttp/Android.bp
+@@ -136,6 +136,7 @@
+     apex_available: [
+         "com.android.art",
+         "com.android.art.debug",
++        "//apex_available:platform",
+     ],
+     min_sdk_version: "31",
+ }
