@@ -1,0 +1,24 @@
+--- a/system/logging/liblog/Android.bp
++++ b/system/logging/liblog/Android.bp
+@@ -46,6 +46,11 @@
+     "pmsg_writer.cpp",
+     "logd_reader.cpp",
+     "logd_writer.cpp",
++    // OH-Adapter direction 2: impersonating-liblog transport. A constructor
++    // installs an __android_log_set_logger() backend that writes to the OH
++    // hilogd input socket, making liblog the Bionic world's log gate.  The
++    // file is COPY'd here by apply_bionic_runtime_patches (see its header).
++    "oh_hilog_transport.cpp",
+ ]
+ 
+ cc_library_headers {
+@@ -175,6 +180,9 @@
+ cc_library_static {
+     name: "liblog_for_runtime_apex",
+     defaults: ["liblog.defaults"],
++    // This static variant is linked into linker64 before libdl is available.
++    // Keep the hilog socket writer without its optional dlopen-based switches.
++    cflags: ["-DOH_HILOG_STATIC_RUNTIME"],
+     apex_available: [
+         "//apex_available:platform",
+         "com.android.runtime",

@@ -1,0 +1,282 @@
+# origin.txt — pristine file provenance + md5 baseline for oh-shim/mmi
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# gen/ and gen-idl/ entries: taken from ECS ~/oh/out/wukong100 after a targeted ninja run of only these generated outputs (2026-11-02, IDL plan A, ~/tmp/okit_idl.sh); same standing debt as before (self-run idl_tool).
+# Moved upstream by 7.0.0.39: base/customization/config_policy/frameworks/config_policy/include/config_policy_impl.h -> base/customization/config_policy/interfaces/inner_api/include/config_policy_impl.h
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-08-06 (tar -h).
+# Format: <md5>  <path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+#
+# 2026-08-10 (stage 6.6, client half): +79 files — libmmi-client (39 TU) +
+#   libmmi-util (11 TU) sources/headers from ~/oh, plus the IDL-generated
+#   proxy/stub mirrored under pristine/gen/ (surface-kit precedent). Fetched
+#   via cp -L on ECS, tar-transferred byte-faithful (verified md5 both sides).
+#   Plus third_party/cJSON (cJSON.c/.h) compiled into this kit, mirroring the
+#   surface kit which does the same (pure C, zero deps): util.cpp and
+#   json_parser.cpp need its symbols, and borrowing them from another kit
+#   would drag an unrelated .so into the link.
+#   Plus base/customization/config_policy (config_policy_utils.c + 2 headers):
+#   multimodal_event_handler.cpp:397 calls ::GetOneCfgFile, and the API it
+#   backs (InputManager::GetMaxMultiTouchPointNum, input_manager.cpp:1002) is
+#   live facade capability - one 548-line C file whose only deps (securec,
+#   init_param.h) are already in the kit, so porting beats trimming.
+#   Plus foundation/resourceschedule/qos_manager (qos.cpp + qos_interface.cpp,
+#   ~375 lines): mmi_client.cpp:108 sets QOS_USER_INTERACTIVE on the MMI
+#   receive thread. Self-contained (ioctl + begetutil parameters), so ported
+#   rather than dropped - the receive thread keeps its scheduling priority.
+#   Plus base/security/security_component_manager (enhance kit + adapter,
+#   ~400 lines): input_event_data_transformation.cpp:558,615 call
+#   SecCompEnhanceKit::GetPointerEventEnhanceData on the MARSHAL path, which
+#   OHOS_BUILD_ENABLE_SECURITY_COMPONENT makes part of the wire layout - so it
+#   must be ported, never trimmed. The adapter dlopens the real enhance
+#   library and degrades cleanly when it is absent.
+#   Plus third_party/json/single_include (nlohmann json.hpp, header-only):
+#   sec_comp_enhance_adapter.h:20 includes it.
+#
+# LINE-ENDING NOTE: 10 files below were LF-normalized when pristine was first
+#   populated (2026-08-06), so their md5 differs from the CRLF original in
+#   ~/oh. Content is otherwise identical (md5 matches after LF->CRLF). The
+#   rows below register what pristine ACTUALLY holds — that is the baseline
+#   patches/ apply against. Listed here so the deviation stays traceable:
+#     foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_event_hook_handler.h  (~/oh CRLF 1ae1d237ffabddf812102f54edf7b34f -> pristine LF 782f50f122b1343a2d2172d95677fb4e)
+#     foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_event_stager.h  (~/oh CRLF f613a75b20e190eefd9153dcd4b2277b -> pristine LF f3e8a4e45ad7bb747202562c0af9797f)
+#     foundation/multimodalinput/input/frameworks/proxy/event_handler/include/long_press_event_subscribe_manager.h  (~/oh CRLF 61d97833ad90ac5aced990b54dc7181c -> pristine LF 235787e01636c6311f67afcc55563e98)
+#     foundation/multimodalinput/input/frameworks/proxy/events/test/pointer_event_ndk_test.cpp  (~/oh CRLF 6a4fc3db5c8bac2c680646346359e31d -> pristine LF 9e2eb5e087c6f582e3e99b134f4c09f9)
+#     foundation/multimodalinput/input/interfaces/native/innerkits/event/include/long_press_event.h  (~/oh CRLF 50ac8da2f66f79ff7cccacf324a1f31e -> pristine LF 1cdad52b57eb96b0e095743779d56b47)
+#     foundation/multimodalinput/input/interfaces/native/innerkits/event/include/plugin_stage.h  (~/oh CRLF e241ebec9f191ea5f488b0fbdb61878b -> pristine LF 47425815cc20f186cda9de579a54327e)
+#     foundation/multimodalinput/input/interfaces/native/innerkits/event/include/pointer_event_ndk.h  (~/oh CRLF a74cdec8fb2ef06feba3e4c636c92ff3 -> pristine LF 4f8e80101be9ebcf4ec39edf048bffde)
+#     foundation/multimodalinput/input/interfaces/native/innerkits/proxy/include/extra_data.h  (~/oh CRLF dee63564b2b59882424b08621ce4d2bf -> pristine LF c3e32deaa8326315d928f25513bddff9)
+#     foundation/multimodalinput/input/util/common/include/mmi_transform.h  (~/oh CRLF 84016acd2850b6058400cfff340f6a3c -> pristine LF eea1b3546daa21fe8b1a14259fca4c36)
+#     foundation/multimodalinput/input/util/common/include/napi_constants.h  (~/oh CRLF 14bb8ae174bc6ab905214c506f7bb7b2 -> pristine LF 7843f5f07c4b2678cc9914f6b6b93dee)
+81e90a578e84494094ee79df97b494fb *base/customization/config_policy/interfaces/inner_api/include/config_policy_impl.h
+7ec45cdfbef78bb0b8d17fb318f837eb *base/customization/config_policy/frameworks/config_policy/src/config_policy_utils.c
+8a0018f35d73ba5091f156bf715f62c8 *base/customization/config_policy/interfaces/inner_api/include/config_policy_utils.h
+93a59bf2724328cd3128f08a35316e13 *base/security/security_component_manager/frameworks/common/include/sec_comp_log.h
+2fe3049edf1d7debd998c3012e3174b4 *base/security/security_component_manager/frameworks/common/include/sec_comp_rawdata.h
+5c50449c18218403674805055fbb9fce *base/security/security_component_manager/frameworks/common/include/sec_comp_tool.h
+29d8474ea69d9111714dcba00fde6645 *base/security/security_component_manager/frameworks/enhance_adapter/src/sec_comp_enhance_adapter.cpp
+479371addf03030c48baa51ac3146f20 *base/security/security_component_manager/frameworks/inner_api/enhance_kits/src/sec_comp_enhance_kit.cpp
+305053f4fd9826424e8fca684adc3c2b *base/security/security_component_manager/frameworks/inner_api/security_component/include/i_sec_comp_dialog_callback.h
+b4458883e7bb2b7b053af3bb0d966039 *base/security/security_component_manager/frameworks/inner_api/security_component/include/sec_comp_caller_authorization.h
+9024ba0b34d51497efa22d129a0e948b *base/security/security_component_manager/frameworks/inner_api/security_component/include/sec_comp_client.h
+8acbf0a3821713e4feb74c5ba82481ac *base/security/security_component_manager/frameworks/inner_api/security_component/include/sec_comp_death_recipient.h
+b2f28deb1eef9be2cc8679c3d93540e3 *base/security/security_component_manager/frameworks/inner_api/security_component/include/sec_comp_dialog_callback.h
+49dba602b16552604a3d1f769fa0e883 *base/security/security_component_manager/frameworks/inner_api/security_component/include/sec_comp_dialog_callback_stub.h
+79717f8f463d71a5457702cddb52fd26 *base/security/security_component_manager/frameworks/inner_api/security_component/include/sec_comp_load_callback.h
+f424aefdc12d016027da5ba3663e70e3 *base/security/security_component_manager/frameworks/security_component/include/sec_comp_click_event_parcel.h
+d2f92efa16dbbb826001e25ff9e82452 *base/security/security_component_manager/interfaces/inner_api/security_component/include/i_sec_comp_probe.h
+598da066def9df1fbebcdd520bc6fab2 *base/security/security_component_manager/interfaces/inner_api/security_component/include/location_button.h
+175fc7141fdc57d1d9cd07dd41465301 *base/security/security_component_manager/interfaces/inner_api/security_component/include/paste_button.h
+2fb13945a519f93de409632f8d1e3eac *base/security/security_component_manager/interfaces/inner_api/security_component/include/save_button.h
+d6f774cfebbe6af606716a8612500e79 *base/security/security_component_manager/interfaces/inner_api/security_component/include/sec_comp_base.h
+75039fc19cab09717780c03a8308af0e *base/security/security_component_manager/interfaces/inner_api/security_component/include/sec_comp_enhance_adapter.h
+1660544153dc7839c87494b63743e605 *base/security/security_component_manager/interfaces/inner_api/security_component/include/sec_comp_enhance_kit.h
+433256dac757a5277fb745218e0ae1bd *base/security/security_component_manager/interfaces/inner_api/security_component/include/sec_comp_enhance_kit_c.h
+b06e9d2545871d37311d9988b2545009 *base/security/security_component_manager/interfaces/inner_api/security_component/include/sec_comp_err.h
+7efbd2b6c3274b97c6b6574e40bd2cf1 *base/security/security_component_manager/interfaces/inner_api/security_component/include/sec_comp_info.h
+722655ab1553f9926f4ded419e419e81 *base/security/security_component_manager/interfaces/inner_api/security_component/include/sec_comp_kit.h
+2fe3049edf1d7debd998c3012e3174b4 *base/security/security_component_manager/interfaces/inner_api/security_component/include/sec_comp_rawdata.h
+10845c07cef8dc71f307539afb696928 *base/security/security_component_manager/interfaces/inner_api/security_component/include/sec_comp_ui_register.h
+e594fc5497653d7507075cc125f7bb0c *base/security/security_component_manager/interfaces/inner_api/security_component/include/security_component_service_ipc_interface_code.h
+d12b1f5f30f6b0dff5e5ced039f49dcc *foundation/multimodalinput/input/common/anco/comm/include/anco_channel.h
+e61559371224d5273d0fdf1c254f31f9 *foundation/multimodalinput/input/common/anco/comm/include/anco_channel_death_recipient.h
+f04c6e004e81a78289b9d06e402bf081 *foundation/multimodalinput/input/common/anco/comm/src/anco_channel.cpp
+4d41244012b1a1d626e6e1a64302fd58 *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/anr_handler.h
+471af75615a758d0e42d8ac69aaa9b91 *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/bytrace_adapter.h
+d70cfca765ca5d0937faa58d75c92dcb *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/client_msg_handler.h
+3a2e653274a80ed21aec4e86804a9d5b *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_active_subscribe_manager.h
+bbbe5764d2e5070aa4c0283f6b5b187c *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_device_consumer.h
+08d4c509c2b2f110222f833168b8167f *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_device_impl.h
+1ae1d237ffabddf812102f54edf7b34f *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_event_hook_handler.h
+f613a75b20e190eefd9153dcd4b2277b *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_event_stager.h
+ae84158e7b4998fdffb2e01110dd2c60 *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_handler_manager.h
+0f6c8632d232291035131159b0632518 *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_interceptor_manager.h
+db4fe02111c881a508cbdf0ce0258b2a *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_manager_impl.h
+39c2687bcaf6d487b8181f83f9fcda8b *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_monitor_manager.h
+66308d9d4c61e2bd55faf5d45f4b192e *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/input_scene_board_judgement.h
+ab7f33a5a576f96555f2298885e459b0 *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/key_event_hook_handler.h
+c134b2a8f8d69693c77a27ef89061f8e *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/key_event_input_subscribe_manager.h
+61d97833ad90ac5aced990b54dc7181c *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/long_press_event_subscribe_manager.h
+48dee8e4f5969cc035d7bd9b6b9e007d *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/multimodal_event_handler.h
+75b464482098f67745a2e6da97d42e60 *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/pre_monitor_manager.h
+1add4463dabc8c4d175e9914e1f07cd7 *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/switch_event_input_subscribe_manager.h
+2502eb1fa8cd7659e953d94b2a0105c9 *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/tablet_event_input_subscribe_manager.h
+10da0319a425379ee715fe5562fd597a *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/anr_handler.cpp
+bedb9ca28a74bf5ef1da766b8f9739e1 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/bytrace_adapter.cpp
+c6363a401457b8c227192a4478f61655 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/client_msg_handler.cpp
+50fbd227ae9211fa2dfb8b789439805a *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/input_active_subscribe_manager.cpp
+491dc131e79c0219c633e71a8ca0bf54 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/input_device_consumer.cpp
+c82c3e9d5d30ecc51b08a4cac0c64544 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/input_device_consumer_proxy.cpp
+c5a0c18db1e559d448798295b0522b45 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/input_device_impl.cpp
+afb05fc67acf3112e28aff9dd1ef5842 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/input_event_hook_handler.cpp
+71e594c030148ffe904d6e499efa66a5 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/input_event_stager.cpp
+85f64af90482d34343cb71007f73d530 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/input_handler_manager.cpp
+8d241df4298297307dde6a73a9a84a04 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/input_interceptor_manager.cpp
+748b19cf1d3ce1c60623c11fdc14d9ef *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/input_manager_impl.cpp
+90d4da6fb30d7698e5ff76e4602bf712 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/input_monitor_manager.cpp
+6599bea97ec880f33719df399786142d *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/key_event_hook_handler.cpp
+070d318452b89b1d3d2d8a762aa8b77b *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/key_event_input_subscribe_manager.cpp
+2475b2ae17e7b5ff17477f05d285f4a4 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/long_press_event_subscribe_manager.cpp
+abb31dd0d0ab283159f5569c96c72157 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/multimodal_event_handler.cpp
+b9f973ed1543ad41213f26768f194181 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/pre_monitor_manager.cpp
+dff50f3af87cf5441fcdf30938703cf8 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/scene_board_judgement.cpp
+2215fa9484748b87cf0a6031d0068e7c *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/switch_event_input_subscribe_manager.cpp
+0c6692e4192155358bf745aaf2010ea6 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/tablet_event_input_subscribe_manager.cpp
+191fc0a16914dac0ca01248cb4c9723d *foundation/multimodalinput/input/frameworks/proxy/events/include/event_log_helper.h
+aedcfe6db60d950ec04018d1cafed24a *foundation/multimodalinput/input/frameworks/proxy/events/src/axis_event.cpp
+da94bc2927f3d47ebee7814a7ec3a67b *foundation/multimodalinput/input/frameworks/proxy/events/src/i_anco_consumer.cpp
+4ad09fabc445b1ba48eea1a6d754f5f2 *foundation/multimodalinput/input/frameworks/proxy/events/src/input_device.cpp
+8e44cbbb82773047cda97a33e2998c8b *foundation/multimodalinput/input/frameworks/proxy/events/src/input_event.cpp
+d53bbaef15581a2a0d28783c526a4679 *foundation/multimodalinput/input/frameworks/proxy/events/src/input_manager.cpp
+19d77a935d1589d04080071f8a43d936 *foundation/multimodalinput/input/frameworks/proxy/events/src/key_event.cpp
+39ef008bdf70c147861d2fbbce491a82 *foundation/multimodalinput/input/frameworks/proxy/events/src/key_option.cpp
+e8b1e7312dfaee4067016c96bf44b2d6 *foundation/multimodalinput/input/frameworks/proxy/events/src/pointer_event.cpp
+c96893e6cd4f3d988657c6952e58eaed *foundation/multimodalinput/input/frameworks/proxy/events/src/pointer_style.cpp
+ef6697dfc92fbe1d99a83eb0182c0ebc *foundation/multimodalinput/input/frameworks/proxy/events/test/BUILD.gn
+7a5435d7b6b7f9a98f060e53c5558b4a *foundation/multimodalinput/input/frameworks/proxy/events/test/input_event_test.cpp
+3f8a7aa1b941b897d5617e3c773f8ada *foundation/multimodalinput/input/frameworks/proxy/events/test/input_manager_anco_test.cpp
+238040420f12a7307ca1b6e7055ffef3 *foundation/multimodalinput/input/frameworks/proxy/events/test/input_manager_filter_manual_test.cpp
+cea3e1c1a9e0f690bdd5f03bfd3ca388 *foundation/multimodalinput/input/frameworks/proxy/events/test/input_manager_inject_test.cpp
+009f19458b835b9e730464aba57f847d *foundation/multimodalinput/input/frameworks/proxy/events/test/input_manager_interceptor_test.cpp
+9e9ceab6b8bab30ce9e90e0bee6cae51 *foundation/multimodalinput/input/frameworks/proxy/events/test/input_manager_manual_test.cpp
+c1648ee001f11bf7d315ec8992cd7874 *foundation/multimodalinput/input/frameworks/proxy/events/test/input_manager_pointer_test.cpp
+dc0676298f82be16f5dae1a41abb8dc5 *foundation/multimodalinput/input/frameworks/proxy/events/test/input_manager_simulate_test.cpp
+3d0f5701225db6b9865e9602e41b7713 *foundation/multimodalinput/input/frameworks/proxy/events/test/input_manager_test.cpp
+326c5c8ece7049d98d5a90e76fdb8066 *foundation/multimodalinput/input/frameworks/proxy/events/test/input_manager_update_display_info_test.cpp
+05fdd93f4f4ba9a8074ace22b96239d6 *foundation/multimodalinput/input/frameworks/proxy/events/test/input_manager_util.cpp
+eb2154c4f9a347cd674424364160562a *foundation/multimodalinput/input/frameworks/proxy/events/test/input_manager_util.h
+e802c8804785a75314d2cf0dbe97a103 *foundation/multimodalinput/input/frameworks/proxy/events/test/key_event_test.cpp
+b703958b21b9b631a805225202d05eb7 *foundation/multimodalinput/input/frameworks/proxy/events/test/pointer_event_ex_test.cpp
+6a4fc3db5c8bac2c680646346359e31d *foundation/multimodalinput/input/frameworks/proxy/events/test/pointer_event_ndk_test.cpp
+6655d68fbb094297e7ab46e1af89b7f7 *foundation/multimodalinput/input/frameworks/proxy/events/test/pointer_event_test.cpp
+bed3bbe7dcf35e5f8ac54c87671dbc39 *foundation/multimodalinput/input/frameworks/proxy/events/test/pointer_style_test.cpp
+047b52dbffb027d2d197eb8d5a59a579 *foundation/multimodalinput/input/frameworks/proxy/events/test/virtual_input_device_test.cpp
+1fa095ab96519678634c6bc01c0512f4 *foundation/multimodalinput/input/frameworks/proxy/module_loader/include/if_mmi_client.h
+7f740a94f0f712d43ad2f9db07d97aeb *foundation/multimodalinput/input/frameworks/proxy/module_loader/include/mmi_client.h
+094b3923ec74861bde89e5d56241ceb3 *foundation/multimodalinput/input/frameworks/proxy/module_loader/include/mmi_fd_listener.h
+655e2e78be5b31decaa50a5dbc17fcf7 *foundation/multimodalinput/input/frameworks/proxy/module_loader/src/mmi_client.cpp
+8d25415185e2c9d0bd44e692c67552f9 *foundation/multimodalinput/input/frameworks/proxy/module_loader/src/mmi_fd_listener.cpp
+d2720d5496a2212e67b0ccb68ba05247 *foundation/multimodalinput/input/interfaces/kits/c/input/oh_axis_type.h
+249a2a8e711eaf1fdc1932851ad81e5a *foundation/multimodalinput/input/interfaces/kits/c/input/oh_input_manager.h
+7fe29897335d22a54bf63a72921aad83 *foundation/multimodalinput/input/interfaces/kits/c/input/oh_key_code.h
+ceb00a31aa78b34ea91f4be392e894da *foundation/multimodalinput/input/interfaces/kits/c/input/oh_pointer_style.h
+366e7adae33a8ba473f7bbc54a2df583 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/axis_event.h
+c6ecdbc91acb40116a78919289d2ed79 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/i_anr_observer.h
+d654879fe17ea1d6f80b7e640a209552 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/i_input_device_listener.h
+a0131fbed75b52c644ea096517c18a6c *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/i_input_event_consumer.h
+2f373d726ca9fc392422866a69c3756e *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/i_input_event_filter.h
+850cf7e7ce1f3c37c08689174278d6c7 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/i_window_checker.h
+d04652b3a2e25bb32fd84c69cd52aa9c *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/infrared_frequency_info.h
+4b62f693c7d2f8bbd18cf27bffc8d6f1 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/input_device.h
+a94e17ef339f8cf7d54568f9213085f5 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/input_event.h
+026a619a2f680536343f675842b45d18 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/input_handler_type.h
+fe8ebbc346c7956d1fdf118e72827342 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/key_event.h
+6cea507006c5337cde24f83e82d7ee6f *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/key_option.h
+50ac8da2f66f79ff7cccacf324a1f31e *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/long_press_event.h
+7171296c7385bf7ef84c489e07fa8074 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/mmi_event_observer.h
+ec12bd9fd06eec385217f2eb7e427020 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/plugin_stage.h
+bb4550aed3f03382c9f5bc205904715b *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/pointer_event.h
+a74cdec8fb2ef06feba3e4c636c92ff3 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/pointer_event_ndk.h
+c5545427617cdadef72029cd86cf4dc2 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/pointer_style.h
+c6641616aa099cc3e016a75649a260f2 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/shift_info.h
+37a22239bbd9056ac52dce325985f9c3 *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/switch_event.h
+565cd5ae8c0773a8792ebb6d4d9852fc *foundation/multimodalinput/input/interfaces/native/innerkits/event/include/touchpad_control_display_gain.h
+dee63564b2b59882424b08621ce4d2bf *foundation/multimodalinput/input/interfaces/native/innerkits/proxy/include/extra_data.h
+2c57655f1443721d665dca06146bc95c *foundation/multimodalinput/input/interfaces/native/innerkits/proxy/include/i_anco_consumer.h
+39ba18788a4907e4fec495a1cd956403 *foundation/multimodalinput/input/interfaces/native/innerkits/proxy/include/i_input_service_watcher.h
+192e71c33d63c03c8f29f010fe272c5f *foundation/multimodalinput/input/interfaces/native/innerkits/proxy/include/input_manager.h
+6a0f37ae11c5f860429578313a1d210a *foundation/multimodalinput/input/interfaces/native/innerkits/proxy/include/mmi_event_map.h
+75945b14044287f28b49a3dd23217c5a *foundation/multimodalinput/input/interfaces/native/innerkits/proxy/include/window_info.h
+0fffdd5c5692b6fedac8ee80c9001eaa *foundation/multimodalinput/input/service/connect_manager/include/i_uds_server.h
+aba17d0ae23922113a2fe7e337aa4bc1 *foundation/multimodalinput/input/service/connect_manager/include/input_binder_client_death_recipient.h
+b4c751402f3968b73fe2fc28ca91efd1 *foundation/multimodalinput/input/service/connect_manager/include/input_binder_client_server.h
+d1a689da2163d46e89ca60b660ee1d13 *foundation/multimodalinput/input/service/connect_manager/include/input_binder_client_server_impl.h
+f3c00c3531bfa6aa89da6f3d65232103 *foundation/multimodalinput/input/service/connect_manager/include/multimodal_input_connect_death_recipient.h
+1b9a4c9433a73391e8262714bce46684 *foundation/multimodalinput/input/service/connect_manager/include/multimodal_input_connect_def_parcel.h
+d86fe3c6042a1a3486673e5d6864a537 *foundation/multimodalinput/input/service/connect_manager/include/multimodal_input_connect_define.h
+9f9b64611d131bb42bea77b205b49aaf *foundation/multimodalinput/input/service/connect_manager/include/multimodal_input_connect_manager.h
+964e0c21e7022e19a3e4742262dff8a3 *foundation/multimodalinput/input/service/connect_manager/src/input_binder_client_server.cpp
+e437c2290f361a95be0052ea856fbef9 *foundation/multimodalinput/input/service/connect_manager/src/input_binder_client_server_impl.cpp
+44e609f2132be6376da7ad334aac2286 *foundation/multimodalinput/input/service/connect_manager/src/multimodal_input_connect_death_recipient.cpp
+e6070d9ac2ceed4b05a7a8bebe291e61 *foundation/multimodalinput/input/service/connect_manager/src/multimodal_input_connect_def_parcel.cpp
+79bc544a0793b81c09babe6177bc9bdf *foundation/multimodalinput/input/service/connect_manager/src/multimodal_input_connect_manager.cpp
+87a1591021ef790410faf4e30b59e4d6 *foundation/multimodalinput/input/service/filter/include/event_filter_death_recipient.h
+94dc8164c8bd19b69bdf8a4f0ffa90df *foundation/multimodalinput/input/service/filter/include/event_filter_handler.h
+b9a6193936cb233b345de677b96b59a6 *foundation/multimodalinput/input/service/filter/include/event_filter_service.h
+789c1cdade48e6a3d359eeb7acf7340a *foundation/multimodalinput/input/service/filter/src/event_filter_service.cpp
+d7f5cfc6cf07a815dca1be2e65438041 *foundation/multimodalinput/input/util/common/include/aggregator.h
+6ce9c2b9d158fdb2cd8153cee95dd50d *foundation/multimodalinput/input/util/common/include/config_multimodal.h
+8762fdf1d19300c73242ca9180812bb7 *foundation/multimodalinput/input/util/common/include/define_multimodal.h
+a00cb24e0c4fc9b7fc78f23260345da2 *foundation/multimodalinput/input/util/common/include/device_observer.h
+bbc7e38bf69ad5006abe948904a887d4 *foundation/multimodalinput/input/util/common/include/error_multimodal.h
+0a7c03745bcdc5f953b3e4ba6b6fafa0 *foundation/multimodalinput/input/util/common/include/i_input_device_consumer.h
+7465b40f9ae490b6fc8d20a67b6797b3 *foundation/multimodalinput/input/util/common/include/id_factory.h
+d2edbcd058db8aaceb718f0d4b5dfe71 *foundation/multimodalinput/input/util/common/include/input_device_consumer_proxy.h
+6d043744cf9d6d4d667a24f678b14deb *foundation/multimodalinput/input/util/common/include/input_event_data_transformation.h
+0f9ff62fa4fba69515e83423f53385e4 *foundation/multimodalinput/input/util/common/include/klog.h
+b33928ac98438a4baea4861e1dbe9578 *foundation/multimodalinput/input/util/common/include/mmi_log.h
+b72259ed4c77d636ba174a560a440d6f *foundation/multimodalinput/input/util/common/include/mmi_matrix3.h
+84016acd2850b6058400cfff340f6a3c *foundation/multimodalinput/input/util/common/include/mmi_transform.h
+2f524aec9554d0cd73e3bb00b9a14be2 *foundation/multimodalinput/input/util/common/include/mmi_vector2.h
+0627fbed336eb9cba5e8dd648c9fccdf *foundation/multimodalinput/input/util/common/include/mmi_vector3.h
+170ecf4b18fce10caa3aba0ad701186f *foundation/multimodalinput/input/util/common/include/msg_handler.h
+14bb8ae174bc6ab905214c506f7bb7b2 *foundation/multimodalinput/input/util/common/include/napi_constants.h
+faa7a7933684571890c440366a127c6f *foundation/multimodalinput/input/util/common/include/proto.h
+b3289b0b4b86401c7f31b0d05c0c8c5f *foundation/multimodalinput/input/util/common/include/struct_multimodal.h
+fc3cb064ca7fef0e248cea85b4f912b6 *foundation/multimodalinput/input/util/common/include/table_dump.h
+d6e2e4cfc14ba233d6dd287fe1e5a725 *foundation/multimodalinput/input/util/common/include/time_cost_chk.h
+f77a9f72315f98fdefb1a6e8a07f19cb *foundation/multimodalinput/input/util/common/include/util.h
+15907f586bd7e9915533a07de3e545fe *foundation/multimodalinput/input/util/common/include/util_ex.h
+dfd29a4f4bb463578a7035716008078e *foundation/multimodalinput/input/util/common/src/input_event_data_transformation.cpp
+028bc1b408df0030fea38a56069451b5 *foundation/multimodalinput/input/util/common/src/klog.cpp
+c08c13653be56fafd70a1151b0018033 *foundation/multimodalinput/input/util/common/src/mmi_log.cpp
+acee32d6eae9783a6bdccb0571fda952 *foundation/multimodalinput/input/util/common/src/util.cpp
+f24b5bf9f5990fc221a89fdb3621d61f *foundation/multimodalinput/input/util/json_parser/include/json_parser.h
+49188a6a055fdfdac6c5cb9117883d90 *foundation/multimodalinput/input/util/json_parser/src/json_parser.cpp
+9871d0f25511edc62a8ef540dca00d0b *foundation/multimodalinput/input/util/network/include/circle_stream_buffer.h
+f5f06ef6530fe5205e39f4a6bb8b2019 *foundation/multimodalinput/input/util/network/include/net_packet.h
+83577ab62209aa22d74b65ffc6ba2ed8 *foundation/multimodalinput/input/util/network/include/stream_buffer.h
+5cec5d77caf79a4edfb674e5f68f0135 *foundation/multimodalinput/input/util/network/src/circle_stream_buffer.cpp
+41de3f94a9aa023c34b676f086f206f4 *foundation/multimodalinput/input/util/network/src/net_packet.cpp
+9d36681f18b458c605840c661a37e611 *foundation/multimodalinput/input/util/network/src/stream_buffer.cpp
+1afaa11923147f1ba055b0dbe748eed8 *foundation/multimodalinput/input/util/socket/include/uds_client.h
+65e9951dd73b25ffc60e544171d3cb80 *foundation/multimodalinput/input/util/socket/include/uds_session.h
+2683082d1eff78a5709fdec7e92ed1e9 *foundation/multimodalinput/input/util/socket/include/uds_socket.h
+1be985013806816bd1f05125562cc486 *foundation/multimodalinput/input/util/socket/src/uds_client.cpp
+7aa703c93f5f1fe2c1c905a378c18536 *foundation/multimodalinput/input/util/socket/src/uds_socket.cpp
+598620881b99923b0560b31836a7ac4e *foundation/resourceschedule/qos_manager/common/include/concurrent_task_utils.h
+a64bc56ac2f5bc2d62ca3797e846543a *foundation/resourceschedule/qos_manager/common/src/concurrent_task_utils.cpp
+8595c76b4ad99480f1a14bb6fe577111 *foundation/resourceschedule/qos_manager/include/concurrent_task_log.h
+a290ace82e7f2f3b08f20cca45ea407b *foundation/resourceschedule/qos_manager/interfaces/inner_api/qos.h
+44e968964371d44057dacac51c5bc7bf *foundation/resourceschedule/qos_manager/qos/qos.cpp
+71671dd281e52a475ca4f75e9160f12a *foundation/resourceschedule/qos_manager/services/include/qos_interface.h
+fcdfbb017cb6a1a4168139a972b2a209 *foundation/resourceschedule/qos_manager/services/src/qos_interface.cpp
+ce407b5683ec5fcef9a38db44ac520e7 *gen/foundation/multimodalinput/input/common/anco/comm/anco_channel_proxy.cpp
+f87a63ac5eb6335d25152dc54099aafd *gen/foundation/multimodalinput/input/common/anco/comm/anco_channel_proxy.h
+fc2024cf0a79dd07247031c557af4ec3 *gen/foundation/multimodalinput/input/common/anco/comm/anco_channel_stub.cpp
+e4c54a19b701d3e1511984234e6c1651 *gen/foundation/multimodalinput/input/common/anco/comm/anco_channel_stub.h
+3f3a2f5da9b7884a92167a3f200c9f69 *gen/foundation/multimodalinput/input/common/anco/comm/ianco_channel.h
+3d34ea66fdc6e99ff5b2e05114fa9304 *gen/foundation/multimodalinput/input/service/connect_manager/iinput_binder_client.h
+162594789edcbe01235c7e45db9f080d *gen/foundation/multimodalinput/input/service/connect_manager/imultimodal_input_connect.h
+0e7beeb0cabd8a2b9972f5c1afbdaae1 *gen/foundation/multimodalinput/input/service/connect_manager/input_binder_client_proxy.cpp
+5f1be411fcd06da06960ca3dfc90c200 *gen/foundation/multimodalinput/input/service/connect_manager/input_binder_client_proxy.h
+77d4f3a7dcbfe64b5c9b22e0a03db335 *gen/foundation/multimodalinput/input/service/connect_manager/input_binder_client_stub.cpp
+de30cbd82748ff812641b5c008751f2e *gen/foundation/multimodalinput/input/service/connect_manager/input_binder_client_stub.h
+14f6f45ca583f8d9b0072f350763cbfd *gen/foundation/multimodalinput/input/service/connect_manager/multimodal_input_connect_proxy.cpp
+3ffdce5cf75a20c7f860490eb0796828 *gen/foundation/multimodalinput/input/service/connect_manager/multimodal_input_connect_proxy.h
+fdc401f298fd3c858e1552c2e9c7c6fc *gen/foundation/multimodalinput/input/service/connect_manager/multimodal_input_connect_stub.cpp
+062c95810c1d2ad70306fe4b09d49bab *gen/foundation/multimodalinput/input/service/connect_manager/multimodal_input_connect_stub.h
+022007994225c9c4c699b0d6e1f7c4c7 *gen/foundation/multimodalinput/input/service/filter/event_filter_proxy.cpp
+3abfae9d6daeb6490a4d2174052f21bf *gen/foundation/multimodalinput/input/service/filter/event_filter_proxy.h
+de17005c2feb628698c87ba0bca71197 *gen/foundation/multimodalinput/input/service/filter/event_filter_stub.cpp
+b15197f2711a4d339371db36676d2aa0 *gen/foundation/multimodalinput/input/service/filter/event_filter_stub.h
+216b92340acf6d42e333cefeb2603cd2 *gen/foundation/multimodalinput/input/service/filter/ievent_filter.h
+25d030af46afde718ef8b961a0e6cfc7 *third_party/cJSON/cJSON.c
+8a34ff93cf64864c57e119edf7700b91 *third_party/cJSON/cJSON.h
+57678c38c69af31d32a6ae56a9cf9548 *third_party/json/single_include/nlohmann/json.hpp
+# 2026-11-04 (.39 closure, approved loop): added from clean ECS ~/oh 7.0.0.39 (gen/ = out/wukong100/gen)
+2ff60923bb5b00c4b983d4c116e67317 *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/mouse_controller_impl.h
+fefaa2db3346d25f5ea0b8d43f352997 *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/keyboard_controller_impl.h
+67ab2fb972efc97102045b2a888b5c91 *foundation/multimodalinput/input/frameworks/proxy/event_handler/include/touch_controller_impl.h
+# 2026-11-04 (.39 closure, link-time): 7.0.0.39 sources that define symbols the .39 TUs now reference
+ec70f64225d483aefeb59a722a5a39f2 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/mouse_controller_impl.cpp
+92cfcd7163743e1f8eac48c83c60be94 *foundation/multimodalinput/input/frameworks/proxy/event_handler/src/keyboard_controller_impl.cpp

@@ -1,0 +1,74 @@
+# origin.txt - pristine file provenance + md5 baseline for oh-kit/thermal
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# gen/ and gen-idl/ entries: taken from ECS ~/oh/out/wukong100 after a targeted ninja run of only these generated outputs (2026-11-02, IDL plan A, ~/tmp/okit_idl.sh); same standing debt as before (self-run idl_tool).
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-09-08.
+# Scope: ThermalMgrClient closure (thermal domain,
+#        doc/design/sub-service/thermal_service_adapter_design_v3.html ch3/ch4):
+#        frameworks/native + inner_api headers + services/zidl callback stubs
+#        + utils headers.  The thermal domain is a HARD PREREQUISITE of the
+#        power domain: AOSP's SystemServiceRegistry builds PowerManager from
+#        BOTH the "power" and the "thermalservice" binders.
+# NOTE: the IThermalSrv IPC proxy is NOT part of the OH source tree -- it is
+#       produced by idl_tool during the OH build.  Same decision as oh-kit/power
+#       and oh-kit/workschedclient: the generated proxy is vendored under
+#       gen-idl/ (see the "gen-idl" section at the end of this file).
+# DEVIATION: patches/0001-drop-xcollie-dfx-timer.patch removes the hicollie DFX
+#       watchdog timer from the two callback stubs this module compiles.  It is
+#       a deviation, not a stub -- rationale and OH's own equivalent variant are
+#       documented in the patch header and in the design doc ch7.2.
+# Format: <md5>  <path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+# ---------------------------------------------------------------------------
+# gen-idl/ - STANDING DEBT: idl_tool output vendored into the repo.
+#
+# Produced by the OH build from the thermal_manager idl interface and copied
+# from ECS ~/oh/out/rk3568/gen/base/powermgr/thermal_manager/services/zidl on
+# 2026-09-08.  Kept under pristine/ so the md5 baseline check in
+# shim_stage_module covers them too.
+#
+# Why vendored instead of generated: running idl_tool needs the whole OH gn/
+# ninja graph, which the oh-kit clang-only build chain deliberately does not
+# have.  Same trade-off already taken for oh-kit/power and workschedclient.
+#
+# Refresh rule: whenever ~/oh is re-synced to a new OH release, re-extract the
+# three files and update the md5 lines below; a silent drift between the
+# vendored proxy and the device's thermal_srv_stub is an IPC-code mismatch that
+# only shows up as ERR_TRANSACTION_FAILED at runtime.
+52221d744329824b477257f1551b9a2e *base/powermgr/thermal_manager/frameworks/native/thermal_level_callback_stub.cpp
+14b91632122d1062b996903c3d8f9f6c *base/powermgr/thermal_manager/frameworks/native/thermal_mgr_client.cpp
+af5442721011713513934959de86a0e4 *base/powermgr/thermal_manager/frameworks/native/thermal_mgr_listener.cpp
+b1658affc52ae89d70f318d1e7595dd5 *base/powermgr/thermal_manager/frameworks/native/thermal_srv_sensor_info.cpp
+9660978a894929d30b2dee5530eb0110 *base/powermgr/thermal_manager/interfaces/inner_api/native/include/ithermal_action_callback.h
+a0bada75468f7d98bd6f1d1c7d02fc44 *base/powermgr/thermal_manager/interfaces/inner_api/native/include/ithermal_level_callback.h
+56a79d2ceffefe3a956f5f038723f6d6 *base/powermgr/thermal_manager/interfaces/inner_api/native/include/ithermal_temp_callback.h
+1d325a6c99b9657b15ef0cb5f51f5595 *base/powermgr/thermal_manager/interfaces/inner_api/native/include/thermal_action_callback_ipc_interface_code.h
+c54ebede869bed3eafbef57938932d3f *base/powermgr/thermal_manager/interfaces/inner_api/native/include/thermal_level_callback_ipc_interface_code.h
+24f02b1316a19be4315f77ffd3b3cbfa *base/powermgr/thermal_manager/interfaces/inner_api/native/include/thermal_level_callback_stub.h
+2a4eb48e177dda4100680ed75499c110 *base/powermgr/thermal_manager/interfaces/inner_api/native/include/thermal_level_info.h
+0e2e43488f2553444a1ae13f577bf592 *base/powermgr/thermal_manager/interfaces/inner_api/native/include/thermal_mgr_client.h
+d4d992d45ea57b04cb2b5e60425fc2cf *base/powermgr/thermal_manager/interfaces/inner_api/native/include/thermal_mgr_listener.h
+8007d07fd30e4e8162d7d86442cb138c *base/powermgr/thermal_manager/interfaces/inner_api/native/include/thermal_srv_sensor_info.h
+97071a41787b1e893898043c2f97b4ec *base/powermgr/thermal_manager/interfaces/inner_api/native/include/thermal_temp_callback_ipc_interface_code.h
+a1730c5451c2280962f4e1681924ff19 *base/powermgr/thermal_manager/services/zidl/include/thermal_action_callback_proxy.h
+0c4d1c5362e2947f97150260369c6a02 *base/powermgr/thermal_manager/services/zidl/include/thermal_action_callback_stub.h
+aae5ff209f9dc9c0d1c14194470729e1 *base/powermgr/thermal_manager/services/zidl/include/thermal_level_callback_proxy.h
+5c6601ec86d6ba4028a27230358f29b6 *base/powermgr/thermal_manager/services/zidl/include/thermal_level_callback_stub.h
+018ab15c415672e9d8a067a75cbfd1f1 *base/powermgr/thermal_manager/services/zidl/include/thermal_temp_callback_proxy.h
+1950fd50c554270c91899b70fb3ac67e *base/powermgr/thermal_manager/services/zidl/include/thermal_temp_callback_stub.h
+81eacf2a6f1c2b50c72c94042a343bb0 *base/powermgr/thermal_manager/services/zidl/src/thermal_action_callback_proxy.cpp
+018f24c67e4b5a3d0aa2a013fdfb315c *base/powermgr/thermal_manager/services/zidl/src/thermal_action_callback_stub.cpp
+16e5fd6cc1b9360f2d6f353da2d02d5d *base/powermgr/thermal_manager/services/zidl/src/thermal_level_callback_proxy.cpp
+3a67d214b6387052adcc5ffe54b4903b *base/powermgr/thermal_manager/services/zidl/src/thermal_level_callback_stub.cpp
+a4a7fbc90d5b6af7270bd083fdf064c2 *base/powermgr/thermal_manager/services/zidl/src/thermal_temp_callback_proxy.cpp
+4e1aca5da58def6383fb907c16f5bb36 *base/powermgr/thermal_manager/services/zidl/src/thermal_temp_callback_stub.cpp
+6bdd251ba3e89938ef48f32e8aa76d5e *base/powermgr/thermal_manager/utils/native/include/constants.h
+468bafd597d9f96ff5cb016b607297f2 *base/powermgr/thermal_manager/utils/native/include/file_operation.h
+34090e1ce8429511020b1b3ed1d935fa *base/powermgr/thermal_manager/utils/native/include/string_operation.h
+e025c3dd31f25cb930fe381e363ca6cc *base/powermgr/thermal_manager/utils/native/include/thermal_common.h
+b65f6bc867213885ad5909ea2e65bef2 *base/powermgr/thermal_manager/utils/native/include/thermal_hisysevent.h
+3c8bf64243f5eee5ece6ddffc371e4da *base/powermgr/thermal_manager/utils/native/include/thermal_log.h
+aadb019ef2ca1f2c9826d1bf2c32aa71 *base/powermgr/thermal_manager/utils/native/include/thermal_mgr_errors.h
+b02369870409ada2960bdd0f543f69ec *base/powermgr/thermal_manager/utils/native/include/thermal_xcollie.h
+153de797d664c726e9b9b33ea1845fac *gen-idl/thermal_manager/ithermal_srv.h
+73ae5d1569718a29bd1640e89de73957 *gen-idl/thermal_manager/thermal_srv_proxy.cpp
+2ce045a293736a6bfa95c9f908dcac39 *gen-idl/thermal_manager/thermal_srv_proxy.h

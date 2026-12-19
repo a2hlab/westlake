@@ -1,0 +1,36 @@
+--- a/base/security/access_token/interfaces/innerkits/accesstoken/src/accesstoken_kit.cpp
++++ b/base/security/access_token/interfaces/innerkits/accesstoken/src/accesstoken_kit.cpp
+@@ -206,6 +206,11 @@
+         return AccessTokenError::ERR_PARAM_INVALID;
+     }
+     return AccessTokenManagerClient::GetInstance().DeleteToken(tokenID, isTokenReserved);
++}
++
++int AccessTokenKit::DeleteGmsTokenTransactional(AccessTokenID tokenID)
++{
++    return AccessTokenManagerClient::GetInstance().DeleteGmsTokenTransactional(tokenID);
+ }
+ 
+ int32_t AccessTokenKit::DeleteToolTokenByPid(int32_t pid)
+@@ -287,6 +292,21 @@
+     AccessTokenIDEx tokenIdEx =
+         AccessTokenManagerClient::GetInstance().GetHapTokenID(userID, bundleName, instIndex);
+     return tokenIdEx.tokenIdExStruct.tokenID;
++}
++
++int32_t AccessTokenKit::QueryHapTokenID(
++    int32_t userID, const std::string& bundleName, int32_t instIndex, AccessTokenID& tokenId)
++{
++    tokenId = INVALID_TOKENID;
++    if (!DataValidator::IsUserIdValid(userID) || !DataValidator::IsBundleNameValid(bundleName)) {
++        return AccessTokenError::ERR_PARAM_INVALID;
++    }
++    AccessTokenIDEx result = {0};
++    const int32_t ret = AccessTokenManagerClient::GetInstance().QueryHapTokenID(userID, bundleName, instIndex, result);
++    if (ret == RET_SUCCESS) {
++        tokenId = result.tokenIdExStruct.tokenID;
++    }
++    return ret;
+ }
+ 
+ AccessTokenIDEx AccessTokenKit::GetHapTokenIDEx(int32_t userID, const std::string& bundleName, int32_t instIndex)

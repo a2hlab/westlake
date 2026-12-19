@@ -1,0 +1,8 @@
+--- a/base/security/access_token/services/accesstokenmanager/idl/IAccessTokenManager.idl
++++ b/base/security/access_token/services/accesstokenmanager/idl/IAccessTokenManager.idl
+@@ -114,4 +114,5 @@
+     [ipccode 206] void GetCliPermissions([in] unsigned int hostTokenID, [in] String agentID, [in] List<CliInfoIdl> cliInfoList, [out] CliPermissionsResultIdl resultIdl);
+     [ipccode 208] void GenerateCliAuthResult([in] unsigned int hostTokenID, [in] String agentID, [in] List<CliAuthInfoIdl> authInfoList, [out] ToolAuthResultIdl resultIdl);
+     [ipccode 210] void IsSupportPermission([in] String permission, [out] boolean isSupported);
++    [ipccode 211] void DeleteGmsTokenTransactional([in] unsigned int tokenID);
+ }

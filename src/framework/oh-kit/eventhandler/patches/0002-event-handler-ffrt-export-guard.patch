@@ -1,0 +1,41 @@
+# oh-shim/eventhandler patch 0002 - gate the ffrt C-export block of
+# event_handler.cpp behind FFRT_USAGE_ENABLE.
+#
+# Every other ffrt use in this file already sits behind that macro; the
+# ffrt_descriptor_listener.h include and the AddFdListenerByFFRT /
+# RemoveFdListenerByFFRT exports at the tail do not, so they demand the
+# ffrt type ffrt_poller_cb even when ffrt is compiled out. Shim builds
+# never define FFRT_USAGE_ENABLE and the manifest drops
+# ffrt_descriptor_listener.cpp, so those exports have no implementation
+# to serve. OH's own build defines the macro unconditionally, so the
+# guarded form is behaviour-identical for the OH tree.
+#
+# Generated mechanically by build/tools/gen_eventhandler_ffrt_guard_patch.py
+--- a/base/notification/eventhandler/frameworks/eventhandler/src/event_handler.cpp	2026-08-05 15:49:16.982387307 +0800
++++ b/base/notification/eventhandler/frameworks/eventhandler/src/event_handler.cpp	2026-08-05 15:51:31.972341992 +0800
+@@ -28,7 +28,9 @@
+ #include "parameters.h"
+ #include "thread_local_data.h"
+ #include "event_hitrace_meter_adapter.h"
++#ifdef FFRT_USAGE_ENABLE
+ #include "ffrt_descriptor_listener.h"
++#endif // FFRT_USAGE_ENABLE
+ #include "async_stack_adapter.h"
+ 
+ using namespace OHOS::HiviewDFX;
+@@ -771,6 +773,7 @@
+     (*ptr)->RemoveAllEvents();
+ }
+ 
++#ifdef FFRT_USAGE_ENABLE
+ extern "C" int AddFdListenerByFFRT(void* handler, uint32_t fd, uint32_t event, void* data, ffrt_poller_cb cb)
+ {
+     if (handler == nullptr) {
+@@ -806,6 +809,7 @@
+     return FFRT_SUCCESS;
+ }
+ 
++#endif // FFRT_USAGE_ENABLE
+ extern "C" void EventSetAsyncStackFunc(EventCollectAsyncStackFunc collectFunc, EventSetStackIdFunc setStackIdFunc)
+ {
+     AsyncStackAdapter::GetInstance().SetAsyncStackFunc(collectFunc);

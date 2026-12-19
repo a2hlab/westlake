@@ -1,0 +1,21 @@
+--- a/frameworks/base/core/jni/android_view_TextureView.cpp
++++ b/frameworks/base/core/jni/android_view_TextureView.cpp
+@@ -81,6 +81,18 @@
+ 
+ static void android_view_TextureView_createNativeWindow(JNIEnv* env, jobject textureView,
+         jobject surface) {
++    // oh-adapter: the SurfaceTexture is OH-backed (android_graphics_SurfaceTexture.cpp
++    // patch); its producer end is already an ANativeWindow, no libgui Surface
++    // to build.  One reference is taken here; nDestroyNativeWindow's decStrong
++    // below reaches the same common.decRef slot and returns it.
++    {
++        ANativeWindow* w = android_SurfaceTexture_getOhWindow(env, surface);
++        if (w != nullptr) {
++            w->common.incRef(&w->common);
++            SET_LONG(textureView, gTextureViewClassInfo.nativeWindow, jlong(w));
++            return;
++        }
++    }
+ #if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_SURFACETEXTURE)
+     sp<ANativeWindow> window = SurfaceTexture_getSurface(env, surface);
+ #else

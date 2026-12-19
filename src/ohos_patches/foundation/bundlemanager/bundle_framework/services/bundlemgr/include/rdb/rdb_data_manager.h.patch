@@ -1,0 +1,60 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/rdb/rdb_data_manager.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/rdb/rdb_data_manager.h
+@@ -27,6 +27,30 @@
+ 
+ namespace OHOS {
+ namespace AppExecFwk {
++#ifdef OH_ADAPTER_ANDROID
++class BundleRestoreGate;
++
++// Synchronous installer operations share a single recovery lease with their
++// BMS writes. The outer operation owns it through all cleanup and publication.
++class BundleInstallRestoreGuard {
++public:
++    explicit BundleInstallRestoreGuard(
++        const std::string &path = ServiceConstants::BUNDLE_MANAGER_SERVICE_PATH);
++    ~BundleInstallRestoreGuard();
++    BundleInstallRestoreGuard(const BundleInstallRestoreGuard &) = delete;
++    BundleInstallRestoreGuard &operator=(const BundleInstallRestoreGuard &) = delete;
++
++    explicit operator bool() const { return admitted_; }
++    static const BundleInstallRestoreGuard *Current();
++    bool Allows(const std::string &path) const;
++    int Directory() const { return dir_; }
++
++private:
++    std::unique_ptr<BundleRestoreGate> gate_;
++    int dir_ = -1;
++    bool admitted_ = false;
++};
++#endif
+ class RdbDataManager : public std::enable_shared_from_this<RdbDataManager> {
+ public:
+     RdbDataManager(const BmsRdbConfig &bmsRdbConfig);
+@@ -40,6 +64,7 @@
+     bool DeleteData(const std::string &key);
+     bool QueryData(const std::string &key, std::string &value);
+     bool QueryAllData(std::map<std::string, std::string> &datas);
++    bool QueryAllData(std::map<std::string, std::string> &datas, bool acceptEmpty);
+ 
+     bool BatchInsert(int64_t &outInsertNum, const std::vector<NativeRdb::ValuesBucket> &valuesBuckets);
+     bool UpdateData(const NativeRdb::ValuesBucket &valuesBucket,
+@@ -68,12 +93,18 @@
+     bool ExecuteSql();
+ private:
+     std::shared_ptr<NativeRdb::RdbStore> GetRdbStore(ErrCode &result);
++#ifdef OH_ADAPTER_ANDROID
++    std::shared_ptr<NativeRdb::RdbStore> GetRdbStoreForWrite(ErrCode &result, BundleRestoreGate &gate);
++#endif
+     ErrCode GetRdbStoreFromNative();
+     int32_t InsertWithRetry(std::shared_ptr<NativeRdb::RdbStore> rdbStore, int64_t &rowId,
+         const NativeRdb::ValuesBucket &valuesBucket);
+     bool IsRetryErrCode(int32_t errCode);
+     std::mutex &GetRdbRestoreMutex(const std::string &dbName);
+     bool isInitial_ = false;
++#ifdef OH_ADAPTER_ANDROID
++    bool bundleRestoreBlocked_ = false;  // Guarded by rdbMutex_, including cached and reopened handles.
++#endif
+     std::mutex rdbMutex_;
+     static std::mutex restoreRdbMapMutex_;
+     static std::unordered_map<std::string, std::mutex> restoreRdbMap_;

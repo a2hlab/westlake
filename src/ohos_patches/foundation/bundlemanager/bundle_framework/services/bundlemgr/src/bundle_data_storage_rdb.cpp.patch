@@ -1,0 +1,203 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_data_storage_rdb.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_data_storage_rdb.cpp
+@@ -121,23 +121,31 @@
+     }
+ 
+     std::map<std::string, std::string> datas;
++#ifdef OH_ADAPTER_ANDROID
++    if (!rdbDataManager_->QueryAllData(datas, true)) {
++#else
+     if (!rdbDataManager_->QueryAllData(datas)) {
++#endif
+         APP_LOGE("QueryAllData failed");
+         return false;
+     }
++#ifdef OH_ADAPTER_ANDROID
++    if (datas.empty()) {
++        return true;
++    }
++#endif
+ 
+-    TransformStrToInfo(datas, infos);
+-    return !infos.empty();
++    return TransformStrToInfo(datas, infos) && !infos.empty();
+ }
+ 
+-void BundleDataStorageRdb::TransformStrToInfo(
++bool BundleDataStorageRdb::TransformStrToInfo(
+     const std::map<std::string, std::string> &datas,
+     std::map<std::string, InnerBundleInfo> &infos)
+ {
+     APP_LOGI_NOFUNC("bundle TransformStrToInfo start");
+     if (rdbDataManager_ == nullptr || datas.empty()) {
+         APP_LOGE_NOFUNC("rdbDataManager is null");
+-        return;
++        return false;
+     }
+     const size_t dataSize = datas.size();
+     uint8_t actualThreads = 1;
+@@ -166,6 +174,29 @@
+     for (auto &future : futures) {
+         future.get();
+     }
++#ifdef OH_ADAPTER_ANDROID
++    // A record that could not be decoded is not evidence of an absent install.
++    // Leave the input rows in place for diagnosis and recovery.
++    if (std::any_of(threadResults.begin(), threadResults.end(),
++        [](const auto &result) { return !result.errorKeys.empty(); })) {
++        APP_LOGE_NOFUNC("Bundle records could not all be decoded");
++        for (auto &result : threadResults) {
++            for (auto &entry : result.validInfos) {
++                auto &info = entry.second;
++                const auto status = info.GetInstallMark().status;
++                // The adapter's direct APK commit does not use the stock
++                // HAP install-mark state machine. Older committed APK rows
++                // therefore have the default UNKNOWN_STATUS.
++                if (status == InstallExceptionStatus::INSTALL_FINISH ||
++                    (status == InstallExceptionStatus::UNKNOWN_STATUS &&
++                     info.GetApplicationBundleType() == BundleType::APP_ANDROID)) {
++                    infos.try_emplace(entry.first, std::move(info));
++                }
++            }
++        }
++        return false;
++    }
++#endif
+     std::map<std::string, InnerBundleInfo> updateInfos;
+     uint64_t totalSize = 0;
+     auto handler = std::make_shared<BundleExceptionHandler>(shared_from_this());
+@@ -181,6 +212,7 @@
+         UpdateDataBase(updateInfos);
+     }
+     APP_LOGI_NOFUNC("bundle TransformStrToInfo end totalSize:%{public}" PRIu64, totalSize);
++    return true;
+ }
+ 
+ void BundleDataStorageRdb::UpdateDataBase(std::map<std::string, InnerBundleInfo> &infos)
+@@ -248,8 +280,126 @@
+     bool ret = rdbDataManager_->DeleteData(innerBundleInfo.GetBundleName());
+     APP_LOGD("DeleteStorageBundleInfo %{public}d", ret);
+     return ret;
++}
++
++#ifdef OH_ADAPTER_ANDROID
++InstallIdentityStatus BundleDataStorageRdb::ReadInstallIdentity(const std::string &name, InnerBundleInfo &info)
++{
++    std::map<std::string, std::string> rows;
++    if (name.empty() || rdbDataManager_ == nullptr || !rdbDataManager_->QueryAllData(rows, true)) {
++        return InstallIdentityStatus::UNKNOWN;
++    }
++    auto status = InstallIdentityStatus::ABSENT;
++    InnerBundleInfo installed;
++    for (const auto &[key, value] : rows) {
++        ThreadResult decoded;
++        TransResult(key, value, decoded);
++        if (!decoded.errorKeys.empty() || decoded.validInfos.size() != 1 ||
++            decoded.validInfos.begin()->first.empty()) {
++            return InstallIdentityStatus::UNKNOWN;
++        }
++        const auto match = decoded.validInfos.find(name);
++        if (match == decoded.validInfos.end()) {
++            if (key == name) {
++                return InstallIdentityStatus::UNKNOWN;
++            }
++            continue;
++        }
++        const auto &record = match->second;
++        const auto mark = record.GetInstallMark().status;
++        if (status == InstallIdentityStatus::PRESENT ||
++            (mark != InstallExceptionStatus::INSTALL_FINISH &&
++             !(mark == InstallExceptionStatus::UNKNOWN_STATUS &&
++               record.GetApplicationBundleType() == BundleType::APP_ANDROID))) {
++            return InstallIdentityStatus::UNKNOWN;
++        }
++        // OH's ApplicationInfo decoder defaults absent optional fields. Keep
++        // that compatibility for stock readers, but require their serialized
++        // presence before choosing a protected install or ordinary OFF.
++        const auto row = nlohmann::json::parse(value, nullptr, false, true);
++        const auto application = row.find("baseApplicationInfo");
++        if (application == row.end() || !application->is_object()) {
++            return InstallIdentityStatus::UNKNOWN;
++        }
++        const auto fingerprint = application->find("fingerprint");
++        const auto metadata = application->find("metadata");
++        if (fingerprint == application->end() || !fingerprint->is_string() ||
++            metadata == application->end() || !metadata->is_object()) {
++            return InstallIdentityStatus::UNKNOWN;
++        }
++        const auto signer = record.GetCertificateFingerprint();
++        if (!signer.empty() && (signer.size() != 64 ||
++            !std::all_of(signer.begin(), signer.end(), [](char c) {
++                return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
++            }))) {
++            return InstallIdentityStatus::UNKNOWN;
++        }
++        installed = record;
++        status = InstallIdentityStatus::PRESENT;
++    }
++    if (status == InstallIdentityStatus::PRESENT) {
++        info = std::move(installed);
++    }
++    return status;
+ }
+ 
++bool BundleDataStorageRdb::ReadAccountBundleInventory(int32_t userId, AccountBundleInventory &inventory)
++{
++    std::map<std::string, std::string> rows;
++    if (rdbDataManager_ == nullptr || !rdbDataManager_->QueryAllData(rows, true)) {
++        return false;
++    }
++
++    std::set<std::string> decodedNames;
++    AccountBundleInventory installed;
++    for (const auto &[key, value] : rows) {
++        ThreadResult decoded;
++        TransResult(key, value, decoded);
++        if (!decoded.errorKeys.empty() || decoded.validInfos.size() != 1) {
++            return false;
++        }
++        const auto &[name, info] = *decoded.validInfos.begin();
++        if (name.empty() || !decodedNames.insert(name).second) {
++            return false;
++        }
++        const auto type = info.GetApplicationBundleType();
++        const InnerBundleUserInfo *userInfo = nullptr;
++        if (type == BundleType::SHARED || !info.GetInnerBundleUserInfo(userId, userInfo)) {
++            continue;
++        }
++        const auto mark = info.GetInstallMark().status;
++        if (mark != InstallExceptionStatus::INSTALL_FINISH &&
++            !(mark == InstallExceptionStatus::UNKNOWN_STATUS && type == BundleType::APP_ANDROID)) {
++            return false;
++        }
++        if (userInfo == nullptr || !GetAccountUninstallCloneIndexes(*userInfo, installed[name])) {
++            return false;
++        }
++    }
++    inventory = std::move(installed);
++    return true;
++}
++
++bool BundleDataStorageRdb::VerifyStorageBundleAbsent(const std::string &name)
++{
++    std::map<std::string, std::string> rows;
++    if (name.empty() || rdbDataManager_ == nullptr || !rdbDataManager_->QueryAllData(rows, true) ||
++        rows.find(name) != rows.end()) {
++        return false;
++    }
++    for (const auto &[key, value] : rows) {
++        // The key may predate migration to the bundle name. A malformed row
++        // cannot prove that it doesn't contain the bundle being removed.
++        ThreadResult decoded;
++        TransResult(key, value, decoded);
++        if (!decoded.errorKeys.empty() || decoded.validInfos.find(name) != decoded.validInfos.end()) {
++            return false;
++        }
++    }
++    return true;
++}
++#endif
++
+ bool BundleDataStorageRdb::ResetKvStore()
+ {
+     return true;

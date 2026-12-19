@@ -1,0 +1,22 @@
+# oh-shim patch - add missing standard include(s) to
+# foundation/window/window_manager/interfaces/innerkits/wm/wm_animation_common.h
+#
+# Added: <array>
+#
+# The file uses those templates but never includes their headers; it
+# compiles in the OH tree only via transitive includes of OH's libc++
+# header layout. AOSP libc++ (external/libcxx) forward-declares them in
+# <iosfwd> only, so the shim build surfaces the latent bug. Pure include
+# hygiene, zero semantic change.
+#
+# Generated mechanically by build/tools/gen_missing_include_patch.py
+--- a/foundation/window/window_manager/interfaces/innerkits/wm/wm_animation_common.h	2026-08-05 14:45:56.762772551 +0800
++++ b/foundation/window/window_manager/interfaces/innerkits/wm/wm_animation_common.h	2026-08-05 14:49:49.977047266 +0800
+@@ -22,6 +22,7 @@
+ #include <string>
+ 
+ #include <parcel.h>
++#include <array>
+ 
+ namespace OHOS {
+ namespace Rosen {

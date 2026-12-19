@@ -1,0 +1,18 @@
+--- a/frameworks/base/core/java/android/permission/PermissionManager.java
++++ b/frameworks/base/core/java/android/permission/PermissionManager.java
+@@ -1972,8 +1972,14 @@
+     }
+ 
+     /** @hide */
++    public static boolean isD2IdentityPoisoned() {
++        return D2ScopedBinder.enabled() && D2ScopedBinder.poisoned();
++    }
++
++    /** @hide */
+     public static boolean isD2ScopedTransaction() {
+-        if (sD2ThreadScope.get() == null || D2ScopedBinder.IS_HANDLING == null) return false;
++        if (isD2IdentityPoisoned() || sD2ThreadScope.get() == null
++                || D2ScopedBinder.IS_HANDLING == null) return false;
+         try {
+             return Boolean.TRUE.equals(D2ScopedBinder.IS_HANDLING.invoke(null));
+         } catch (ReflectiveOperationException | LinkageError unavailable) {

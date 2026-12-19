@@ -1,0 +1,12 @@
+diff --git a/frameworks/base/libs/hwui/jni/BitmapFactory.cpp b/frameworks/base/libs/hwui/jni/BitmapFactory.cpp
+--- a/frameworks/base/libs/hwui/jni/BitmapFactory.cpp
++++ b/frameworks/base/libs/hwui/jni/BitmapFactory.cpp
+@@ -646,7 +646,7 @@
+             return nullObjectReturn("Failed to allocate a hardware bitmap");
+         }
+         if (hasGainmap) {
+-            auto gm = uirenderer::Gainmap::allocateHardwareGainmap(gainmap);
++            auto gm = uirenderer::Gainmap::allocateHardwareGainmapOrKeep(gainmap, hardwareBitmap->isHardware());
+             if (gm) {
+                 hardwareBitmap->setGainmap(std::move(gm));
+             }

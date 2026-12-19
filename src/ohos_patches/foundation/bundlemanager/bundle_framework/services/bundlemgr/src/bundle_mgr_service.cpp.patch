@@ -1,0 +1,33 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_service.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_service.cpp
+@@ -565,12 +565,21 @@
+             continue;
+         }
+ 
++#ifdef OH_ADAPTER_ANDROID
++        // Startup discovery does not yield an execution approval. Preserve
++        // every registration without a completed record, including proven absence.
++        auto state = AccountHelper::ReadStartupAccountState(userId);
++        if (state != StartupAccountState::Present) {
++            APP_LOGW("Account startup state %{public}d for user %{public}d; preserving registration",
++                static_cast<int>(state), userId);
++            continue;
++        }
++#else
+         bool isExists = false;
+         if (AccountHelper::IsOsAccountExists(userId, isExists) != ERR_OK) {
+             APP_LOGW("Failed query whether user(%{public}d) exists", userId);
+             continue;
+         }
+-
+         if (!isExists) {
+             APP_LOGE("Query user(%{public}d) success but not complete and remove it", userId);
+             userMgrHost_->RemoveUser(userId);
+@@ -582,6 +591,7 @@
+ #endif
+             continue;
+         }
++#endif
+         if (!dataMgr_->HasUserId(userId)) {
+             dataMgr_->AddUserId(userId);
+         }

@@ -1,0 +1,167 @@
+# oh-shim patch - trim the Media::PixelMap link face of the cursor-image path.
+#
+# pointer_style.cpp rejoins the source set at 6.6: the client half references
+# CursorPixelMap / CursorOptionsParcel / CustomCursorParcel (undefined vtable
+# and VTT symbols at link), so the TYPES must be compiled. Their marshal
+# bodies, however, are the only place in this kit that touches
+# Media::PixelMap::Unmarshalling / PixelMap::Marshalling, and the generated
+# MultimodalInputConnectProxy::GetUserDefinedCursorPixelMap reads a raw
+# PixelMap out of the reply parcel.
+#
+# Porting pixel_map.cpp would drag image_framework (and behind it skia) into a
+# kit that exists to carry input events. Same trade-off the ability kit already
+# settled (its patch 0003 trims the three PixelMap-carrying IAbilityManager
+# proxy methods for exactly this reason), so this follows that precedent rather
+# than inventing a new one.
+#
+# Legitimacy criterion (same as ability 0003): the adapter provably never
+# invokes the cursor-image path. The bridge's entire MMI call face is
+# InputManager::GetInstance / SetWindowInputEventConsumer / GetDeviceIds /
+# GetDevice (oh_input_bridge.cpp, oh_input_manager_bridge.cpp) - no custom
+# cursor, no pointer style, no cursor pixel map.
+#
+# NOT a stub: the trimmed bodies do not fake success. Each logs at ERROR and
+# returns an explicit failure (false / ERR_INVALID_VALUE), so any future caller
+# fails loudly at the call site instead of silently marshalling nothing.
+# Restoring the capability means restoring these bodies together with a real
+# image_framework port; pristine/ keeps the originals.
+#
+# Design: oh_interface_bionic_impl_design_v2.html 2.9 (6.6-T3) /
+#         core-service/Input_Adapter_design_v2.html 6.1
+--- a/foundation/multimodalinput/input/frameworks/proxy/events/src/pointer_style.cpp
++++ b/foundation/multimodalinput/input/frameworks/proxy/events/src/pointer_style.cpp
+@@ -28,41 +28,16 @@
+ 
+ bool CustomCursorParcel::Marshalling(Parcel &out) const
+ {
+-    if (pixelMap == nullptr) {
+-        return false;
+-    }
+-    OHOS::Media::PixelMap* pixelMapPtr = static_cast<OHOS::Media::PixelMap*>(pixelMap);
+-    if (pixelMapPtr == nullptr) {
+-        MMI_HILOGE("PixelMapPtr is nullptr");
+-        return false;
+-    }
+-    if (pixelMapPtr->GetCapacity() == 0) {
+-        return false;
+-    }
+-
+-    if (!pixelMapPtr->Marshalling(out)) {
+-        return false;
+-    }
+-    if (!out.WriteInt32(focusX)) {
+-        return false;
+-    }
+-    if (!out.WriteInt32(focusY)) {
+-        return false;
+-    }
+-    return true;
++    MMI_HILOGE("Custom cursor PixelMap marshalling is not available in this build "
++        "(image_framework not ported; adapter never sets cursor images)");
++    return false;
+ }
+ 
+ bool CustomCursorParcel::ReadFromParcel(Parcel &in)
+ {
+-    OHOS::Media::PixelMap* pixelMapPtr = Media::PixelMap::Unmarshalling(in);
+-    if (pixelMapPtr == nullptr) {
+-        return false;
+-    }
+-    pixelMap = (void *)pixelMapPtr;
+-    return (
+-        in.ReadInt32(focusX) &&
+-        in.ReadInt32(focusY)
+-    );
++    MMI_HILOGE("Custom cursor PixelMap marshalling is not available in this build "
++        "(image_framework not ported; adapter never sets cursor images)");
++    return false;
+ }
+ 
+ CustomCursorParcel *CustomCursorParcel::Unmarshalling(Parcel &in)
+@@ -107,32 +82,16 @@
+ 
+ bool CursorPixelMap::Marshalling(Parcel &out) const
+ {
+-    if (pixelMap == nullptr) {
+-        return false;
+-    }
+-    OHOS::Media::PixelMap* pixelMapPtr = static_cast<OHOS::Media::PixelMap*>(pixelMap);
+-    if (pixelMapPtr == nullptr) {
+-        MMI_HILOGE("PixelMapPtr is nullptr");
+-        return false;
+-    }
+-    if (pixelMapPtr->GetCapacity() == 0) {
+-        return false;
+-    }
+-
+-    if (!pixelMapPtr->Marshalling(out)) {
+-        return false;
+-    }
+-    return true;
++    MMI_HILOGE("Custom cursor PixelMap marshalling is not available in this build "
++        "(image_framework not ported; adapter never sets cursor images)");
++    return false;
+ }
+ 
+ bool CursorPixelMap::ReadFromParcel(Parcel &in)
+ {
+-    OHOS::Media::PixelMap* pixelMapPtr = Media::PixelMap::Unmarshalling(in);
+-    if (pixelMapPtr == nullptr) {
+-        return false;
+-    }
+-    pixelMap = (void *)pixelMapPtr;
+-    return true;
++    MMI_HILOGE("Custom cursor PixelMap marshalling is not available in this build "
++        "(image_framework not ported; adapter never sets cursor images)");
++    return false;
+ }
+ 
+ CursorPixelMap *CursorPixelMap::Unmarshalling(Parcel &in)
+--- a/gen/foundation/multimodalinput/input/service/connect_manager/multimodal_input_connect_proxy.cpp
++++ b/gen/foundation/multimodalinput/input/service/connect_manager/multimodal_input_connect_proxy.cpp
+@@ -6340,41 +6340,10 @@
+ ErrCode MultimodalInputConnectProxy::GetUserDefinedCursorPixelMap(
+     std::shared_ptr<PixelMap>& pixelMap)
+ {
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option(MessageOption::TF_SYNC);
+-
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        HiLog::Error(LABEL, "Write interface token failed!");
+-        return ERR_INVALID_VALUE;
+-    }
+-
+-
+-    sptr<IRemoteObject> remote = Remote();
+-    if (!remote) {
+-        HiLog::Error(LABEL, "Remote is nullptr!");
+-        return ERR_INVALID_DATA;
+-    }
+-    int32_t result = remote->SendRequest(
+-        static_cast<uint32_t>(IMultimodalInputConnectIpcCode::COMMAND_GET_USER_DEFINED_CURSOR_PIXEL_MAP), data, reply, option);
+-    if (FAILED(result)) {
+-        HiLog::Error(LABEL, "Send request failed! result = %{public}d", result);
+-        return result;
+-    }
+-
+-    ErrCode errCode = reply.ReadInt32();
+-    if (FAILED(errCode)) {
+-        HiLog::Error(LABEL, "Read result failed, code is: %{public}d.",
+-            static_cast<uint32_t>(IMultimodalInputConnectIpcCode::COMMAND_GET_USER_DEFINED_CURSOR_PIXEL_MAP));
+-        return errCode;
+-    }
+-
+-    pixelMap = std::shared_ptr<PixelMap>(reply.ReadParcelable<PixelMap>());
+-    if (!pixelMap) {
+-        HiLog::Error(LABEL, "Read [PixelMap] failed!");
+-        return ERR_INVALID_DATA;
+-    }
+-    return ERR_OK;
++    (void)pixelMap;
++    HiLog::Error(LABEL, "GetUserDefinedCursorPixelMap is not available in this build "
++        "(image_framework not ported; adapter never reads cursor images)");
++    return ERR_INVALID_VALUE;
+ }
+ 
+ ErrCode MultimodalInputConnectProxy::IsPointerInit(

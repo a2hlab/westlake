@@ -1,0 +1,80 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_user_mgr_host_impl.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_user_mgr_host_impl.h
+@@ -19,9 +19,38 @@
+ #include "bundle_data_mgr.h"
+ #include "bundle_installer_host.h"
+ #include "bundle_user_mgr_host.h"
++#ifdef OH_ADAPTER_ANDROID
++#include "bundle_data_storage_interface.h"
++#endif
+ 
+ namespace OHOS {
+ namespace AppExecFwk {
++#ifdef OH_ADAPTER_ANDROID
++struct AccountRemovalRequest {
++    int32_t userId;
++    int64_t accountSerial;
++    int64_t accountCreated;
++    uint64_t bmsGeneration;
++    std::string transactionId;
++};
++
++struct AccountRemovalApproval {
++    virtual ~AccountRemovalApproval() = default;
++    AccountRemovalRequest request;
++    bool started = false;
++    bool preparationCommitted = false;
++    std::optional<AccountBundleInventory> inventory;
++};
++
++class AccountRemovalAuthority {
++public:
++    virtual ~AccountRemovalAuthority() = default;
++    // Authenticate the original Account request, read the same-ID durable
++    // records and hold their execution fence until the approval is destroyed.
++    virtual std::unique_ptr<const AccountRemovalApproval> VerifyAndHold(const AccountRemovalRequest &request) = 0;
++};
++#endif
++
+ class BundleUserMgrHostImpl : public BundleUserMgrHost {
+ public:
+     static bool SkipThirdPreloadAppInstallation(const int32_t userId, const PreInstallBundleInfo &preInfo);
+@@ -39,6 +68,13 @@
+      * @param bundleUserStatus Indicates the bundleUserStatus.
+      */
+     virtual ErrCode RemoveUser(int32_t userId) override;
++#ifdef OH_ADAPTER_ANDROID
++    BundleUserMgrHostImpl() = default;
++    explicit BundleUserMgrHostImpl(std::shared_ptr<AccountRemovalAuthority> authority)
++        : accountRemovalAuthority_(std::move(authority)) {}
++    // Internal only. No legacy Binder parcel can provide this context.
++    ErrCode RemoveUser(const AccountRemovalRequest &request);
++#endif
+ 
+     void AddNotifyBundleEvents(const NotifyBundleEvents &notifyBundleEvents);
+ 
+@@ -49,7 +85,7 @@
+     void BootFailError(const char *exceptionInfo);
+     const std::shared_ptr<BundleDataMgr> GetDataMgrFromService();
+     const sptr<IBundleInstaller> GetBundleInstaller();
+-    void InnerUninstallBundle(int32_t userId, const std::vector<BundleInfo> &bundleInfos);
++    ErrCode InnerUninstallBundle(int32_t userId, const std::vector<BundleInfo> &bundleInfos);
+     ErrCode CheckInitialUser();
+     void BeforeCreateNewUser(int32_t userId);
+     ErrCode OnCreateNewUser(int32_t userId, bool needToSkipPreBundleInstall,
+@@ -74,9 +110,14 @@
+     bool InnerProcessSkipPreInstallBundles(
+         const std::set<std::string> &uninstallList, bool needToSkipPreBundleInstall);
+ 
++#ifdef OH_ADAPTER_ANDROID
++    ErrCode InnerRemoveUser(int32_t userId, bool needLock, const AccountRemovalRequest *request = nullptr);
++    ErrCode ProcessRemoveUser(int32_t userId, const AccountRemovalRequest *request = nullptr);
++    const std::shared_ptr<AccountRemovalAuthority> accountRemovalAuthority_;
++#else
+     ErrCode InnerRemoveUser(int32_t userId, bool needLock);
+-
+     ErrCode ProcessRemoveUser(int32_t userId);
++#endif
+ 
+     ErrCode CreateArkStartupCacheDir(int32_t userId);
+ 

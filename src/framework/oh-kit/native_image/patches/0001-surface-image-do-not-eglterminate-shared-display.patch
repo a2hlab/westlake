@@ -1,0 +1,17 @@
+# oh-shim patch - RC-01c:
+#   Do NOT call eglTerminate(disp) in SurfaceImage::CreateEGLImage() when
+#   eglCreateImageKHR() fails (e.g. Mesa rejecting a vendor YUV/NV12 frame).
+#   Terminating the caller-owned shared EGL_DEFAULT_DISPLAY destroys HWUI
+#   RenderThread's live EGLDisplay, causing immediate EGL_NOT_INITIALIZED
+#   (0x3001 / 12289) SIGABRT in EglManager::swapBuffers (e.g. com.taobao.taobao).
+--- a/foundation/graphic/graphic_2d/frameworks/surfaceimage/src/surface_image.cpp
++++ b/foundation/graphic/graphic_2d/frameworks/surfaceimage/src/surface_image.cpp
+@@ -329,7 +329,7 @@
+     if (img == EGL_NO_IMAGE_KHR) {
+         EGLint error = eglGetError();
+         BLOGE("eglCreateImageKHR failed, error %{public}d, uniqueId: %{public}" PRIu64 ".", error, uniqueId_);
+-        eglTerminate(disp);
++        // RC-01c: never terminate the caller-owned shared EGLDisplay on a single EGLImage failure.
+     }
+     DestroyNativeWindowBuffer(nBuffer);
+     return img;

@@ -1,0 +1,29 @@
+--- a/frameworks/av/media/libstagefright/MediaCodecList.cpp
++++ b/frameworks/av/media/libstagefright/MediaCodecList.cpp
+@@ -56,6 +56,10 @@
+ 
+ namespace android {
+ 
++// oh-adapter: defined in oh_mediacodec_list_builder.cpp; non-null only when the
++// adapter bridge (liboh_adapter_bridge.so) is loaded in this process.
++MediaCodecListBuilderBase *OhInfoBuilder_getIfOhHosted();
++
+ namespace {
+ 
+ constexpr const char* kProfilingResults =
+@@ -100,6 +104,15 @@
+ 
+ std::vector<MediaCodecListBuilderBase *> GetBuilders() {
+     std::vector<MediaCodecListBuilderBase *> builders;
++    // oh-adapter: in an OH-hosted process the codecs are the OpenHarmony
++    // decoders behind the OH-backed AMediaCodec (oh_mediacodec_list_builder.cpp).
++    // The OMX / Codec2 builders below can only probe hwservicemanager, which
++    // does not exist here: they returned nothing after ~2 s of HIDL lookups.
++    if (MediaCodecListBuilderBase *oh = OhInfoBuilder_getIfOhHosted()) {
++        ALOGI("OH-hosted process: MediaCodecList from the OpenHarmony codec capabilities");
++        builders.push_back(oh);
++        return builders;
++    }
+     // if plugin provides the input surface, we cannot use OMX video encoders.
+     // In this case, rely on plugin to provide list of OMX codecs that are usable.
+     sp<PersistentSurface> surfaceTest = CCodec::CreateInputSurface();

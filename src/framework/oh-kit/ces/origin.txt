@@ -1,0 +1,44 @@
+# origin.txt - pristine file provenance + md5 baseline for oh-kit/ces
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# gen/ and gen-idl/ entries: taken from ECS ~/oh/out/wukong100 after a targeted ninja run of only these generated outputs (2026-11-02, IDL plan A, ~/tmp/okit_idl.sh); same standing debt as before (self-run idl_tool).
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-08-07 (tar -h).
+# NOTE: gen-idl/ces_core = idl_tool-generated proxy/stub copied from
+#       ~/oh/out/rk3568/gen/base/notification/common_event_service/frameworks/core
+#       (standing debt: self-run idl_tool, same as wm/ability gen-idl).
+# Scope: CES client closure (impl plan 6.8 / broadcast domain): value types
+#        + CommonEventManager + core IPC client.  ces_xcollie NOT compiled
+#        (zero consumers in this closure; avoids the hicollie dependency).
+# Format: <md5>  <path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+e6eec6093b503f0b964c37df56cbab16 *base/notification/common_event_service/frameworks/core/include/ces_inner_error_code.h
+9da02ee201436bf3e0885c6b731d7ca9 *base/notification/common_event_service/frameworks/core/include/ces_xcollie.h
+b95603677a72eb96cd8de93e74e81250 *base/notification/common_event_service/frameworks/core/include/common_event_constant.h
+4264200ade497f36c5229f537cf0c67e *base/notification/common_event_service/frameworks/core/include/common_event_death_recipient.h
+a75ce4232d4d347998b58a017e9e48de *base/notification/common_event_service/frameworks/core/include/common_event.h
+c9f4d8a2642a9ed213b0dbe3f37442ee *base/notification/common_event_service/frameworks/core/include/common_event_listener.h
+846cde06e6c1edba16299022794d6165 *base/notification/common_event_service/frameworks/core/include/common_event_service_ipc_interface_code.h
+b69c74decf326065ee751278458eef8e *base/notification/common_event_service/frameworks/core/include/event_log_wrapper.h
+64c6a5aedc03eefae59cf57eccbdc767 *base/notification/common_event_service/frameworks/core/include/event_trace_wrapper.h
+0486485a6336a429c6743f916346bfca *base/notification/common_event_service/frameworks/core/include/hitrace_meter_adapter.h
+a211ea32138c2bbce47563e8af8ced18 *base/notification/common_event_service/frameworks/core/src/ces_xcollie.cpp
+5907930bfa4544125ea9c277410ef7f8 *base/notification/common_event_service/frameworks/core/src/common_event.cpp
+847966a26eecb8f576d68713ebb89fa1 *base/notification/common_event_service/frameworks/core/src/common_event_death_recipient.cpp
+efb4cd5dc46b9792e2776914df10103e *base/notification/common_event_service/frameworks/core/src/common_event_listener.cpp
+18081b9d65f54dc24705efdd0aaac291 *base/notification/common_event_service/frameworks/native/src/async_common_event_result.cpp
+116a6460633a52bca0bae37d1365721e *base/notification/common_event_service/frameworks/native/src/common_event_data.cpp
+808d369c1b906a387ab216575684b564 *base/notification/common_event_service/frameworks/native/src/common_event_manager.cpp
+2f9f877ed0a8100ecb1c2a2b604e34c5 *base/notification/common_event_service/frameworks/native/src/common_event_publish_info.cpp
+e1faca86b8c4dadcfa50d06357433fb8 *base/notification/common_event_service/frameworks/native/src/common_event_subscribe_info.cpp
+f0bb505fd7f2289f8bdc289980e7eaae *base/notification/common_event_service/frameworks/native/src/common_event_subscriber.cpp
+e65f8e5187b89cec3f65ce43ae9af33f *base/notification/common_event_service/frameworks/native/src/common_event_support.cpp
+b3e71bb5d84ad6fb7bfebfb426c58b6f *base/notification/common_event_service/frameworks/native/src/matching_skills.cpp
+32c6fc0dae2eedbd3d4703a3a8efb853 *gen-idl/ces_core/common_event_proxy.cpp
+528eed379614f8be70c0b436841e64cb *gen-idl/ces_core/common_event_proxy.h
+e6f821122aaeb2a0a83e07536823df55 *gen-idl/ces_core/common_event_stub.cpp
+2d3c22572121914fc54e7f7d69f14997 *gen-idl/ces_core/common_event_stub.h
+f3bdd9f3038d79c4af53d848b91f4d71 *gen-idl/ces_core/event_receive_proxy.cpp
+d9d8e4529b9eebe82c82629674a86df3 *gen-idl/ces_core/event_receive_proxy.h
+3555f200ba0717c58b7dcdd01e035033 *gen-idl/ces_core/event_receive_stub.cpp
+574522a53b59d89ee4d0ad94493369e9 *gen-idl/ces_core/event_receive_stub.h
+d9d61858836ea61742a19d57589f5b8e *gen-idl/ces_core/icommon_event.h
+4f60cd568cb0fd5948d29258d69bff68 *gen-idl/ces_core/ievent_receive.h

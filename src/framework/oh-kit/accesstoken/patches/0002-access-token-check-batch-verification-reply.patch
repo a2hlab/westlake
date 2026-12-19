@@ -1,0 +1,35 @@
+--- a/gen-idl/access_token/services/accesstokenmanager/idl/access_token_manager_proxy.cpp
++++ b/gen-idl/access_token/services/accesstokenmanager/idl/access_token_manager_proxy.cpp
+@@ -2475,20 +2475,28 @@
+         return result;
+     }
+
+-    ErrCode errCode = reply.ReadInt32();
++    int32_t errCode;
++    if (!reply.ReadInt32(errCode)) {
++        return ERR_INVALID_DATA;
++    }
+     if (FAILED(errCode)) {
+         HiLog::Error(LABEL, "Read result failed, code is: %{public}d.",
+             static_cast<uint32_t>(IAccessTokenManagerIpcCode::COMMAND_VERIFY_ACCESS_TOKEN_IN_UNSIGNED_INT_IN_LIST_STRING_OUT_LIST_INT));
+         return errCode;
+     }
+
+-    int32_t permStateListSize = reply.ReadInt32();
+-    if (permStateListSize > static_cast<int32_t>(VECTOR_MAX_SIZE)) {
++    int32_t permStateListSize;
++    if (!reply.ReadInt32(permStateListSize) || permStateListSize < 0 ||
++        static_cast<size_t>(permStateListSize) != permissionList.size()) {
+         HiLog::Error(LABEL, "The vector/array size exceeds the security limit!");
+         return ERR_INVALID_DATA;
+     }
+     for (int32_t i13 = 0; i13 < permStateListSize; ++i13) {
+-        int32_t value13 = reply.ReadInt32();
++        int32_t value13;
++        if (!reply.ReadInt32(value13)) {
++            permStateList.clear();
++            return ERR_INVALID_DATA;
++        }
+         permStateList.push_back(value13);
+     }
+     return ERR_OK;

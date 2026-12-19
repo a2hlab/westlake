@@ -1,0 +1,28 @@
+--- a/frameworks/base/core/java/android/webkit/WebViewFactory.java
++++ b/frameworks/base/core/java/android/webkit/WebViewFactory.java
+@@ -623,6 +623,25 @@
+ 
+     /** @hide */
+     static IWebViewUpdateService getUpdateServiceUnchecked() {
++        // [OH_ADAPTER WV-1] No Android system_server on this system: the
++        // "webviewupdate" binder service does not exist, and getProvider()
++        // has no fallback (NPE at waitForAndGetProvider, this file :421).
++        // Serve the semantics from the in-process adapter instead (single
++        // fixed preinstalled provider; design: webview_adapter_design_v2.html
++        // ch5). Any failure falls back to the stock lookup so non-OH builds
++        // keep original behavior.
++        try {
++            Class<?> envClass = Class.forName("adapter.core.OHEnvironment");
++            Boolean isOH = (Boolean) envClass.getMethod("isOHEnvironment").invoke(null);
++            if (Boolean.TRUE.equals(isOH)) {
++                Class<?> cls = Class.forName("adapter.webview.WebViewUpdateServiceAdapter");
++                Object inst = cls.getMethod("getInstance").invoke(null);
++                if (inst != null) return (IWebViewUpdateService) inst;
++            }
++        } catch (Throwable t) {
++            android.util.Log.w("WebViewFactory",
++                    "OH webviewupdate adapter unavailable, falling back: " + t);
++        }
+         return IWebViewUpdateService.Stub.asInterface(
+                 ServiceManager.getService(WEBVIEW_UPDATE_SERVICE_NAME));
+     }

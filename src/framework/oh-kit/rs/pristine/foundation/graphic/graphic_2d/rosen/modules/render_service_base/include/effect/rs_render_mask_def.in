@@ -1,0 +1,102 @@
+/*
+ * Copyright (c) 2025 Huawei Device Co., Ltd.
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+DECLARE_MASK(ImageMask, IMAGE_MASK,
+    ADD_PROPERTY_TAG(ImageMask, Image)
+);
+
+DECLARE_MASK(UseEffectMask, USE_EFFECT_MASK,
+    ADD_PROPERTY_TAG(UseEffectMask, Image),
+    ADD_PROPERTY_TAG(UseEffectMask, UseEffect)
+);
+
+DECLARE_MASK(RippleMask, RIPPLE_MASK,
+    ADD_PROPERTY_TAG(RippleMask, Center),
+    ADD_PROPERTY_TAG(RippleMask, Radius),
+    ADD_PROPERTY_TAG(RippleMask, Width),
+    ADD_PROPERTY_TAG(RippleMask, Offset)
+);
+
+DECLARE_MASK(PixelMapMask, PIXEL_MAP_MASK,
+    ADD_PROPERTY_TAG(PixelMapMask, Src),
+    ADD_PROPERTY_TAG(PixelMapMask, Dst),
+    ADD_PROPERTY_TAG(PixelMapMask, FillColor),
+    ADD_PROPERTY_TAG(PixelMapMask, Image)
+);
+
+DECLARE_MASK(RadialGradientMask, RADIAL_GRADIENT_MASK,
+    ADD_PROPERTY_TAG(RadialGradientMask, Center),
+    ADD_PROPERTY_TAG(RadialGradientMask, RadiusX),
+    ADD_PROPERTY_TAG(RadialGradientMask, RadiusY),
+    ADD_PROPERTY_TAG(RadialGradientMask, Colors),
+    ADD_PROPERTY_TAG(RadialGradientMask, Positions)
+);
+
+DECLARE_MASK(WaveGradientMask, WAVE_GRADIENT_MASK,
+    ADD_PROPERTY_TAG(WaveGradientMask, WaveCenter),
+    ADD_PROPERTY_TAG(WaveGradientMask, WaveWidth),
+    ADD_PROPERTY_TAG(WaveGradientMask, PropagationRadius),
+    ADD_PROPERTY_TAG(WaveGradientMask, BlurRadius),
+    ADD_PROPERTY_TAG(WaveGradientMask, TurbulenceStrength)
+);
+
+DECLARE_MASK(WaveDisturbanceMask, WAVE_DISTURBANCE_MASK,
+    ADD_PROPERTY_TAG(WaveDisturbanceMask, Progress),
+    ADD_PROPERTY_TAG(WaveDisturbanceMask, ClickPos),
+    ADD_PROPERTY_TAG(WaveDisturbanceMask, WaveRD),
+    ADD_PROPERTY_TAG(WaveDisturbanceMask, WaveLWH)
+);
+
+DECLARE_MASK(DoubleRippleMask, DOUBLE_RIPPLE_MASK,
+    ADD_PROPERTY_TAG(DoubleRippleMask, Center1),
+    ADD_PROPERTY_TAG(DoubleRippleMask, Center2),
+    ADD_PROPERTY_TAG(DoubleRippleMask, Radius),
+    ADD_PROPERTY_TAG(DoubleRippleMask, Width),
+    ADD_PROPERTY_TAG(DoubleRippleMask, Turbulence),
+    ADD_PROPERTY_TAG(DoubleRippleMask, HaloThickness)
+);
+
+DECLARE_MASK(FrameGradientMask, FRAME_GRADIENT_MASK,
+    ADD_PROPERTY_TAG(FrameGradientMask, InnerBezier),
+    ADD_PROPERTY_TAG(FrameGradientMask, OuterBezier),
+    ADD_PROPERTY_TAG(FrameGradientMask, CornerRadius),
+    ADD_PROPERTY_TAG(FrameGradientMask, InnerFrameWidth),
+    ADD_PROPERTY_TAG(FrameGradientMask, OuterFrameWidth),
+    ADD_PROPERTY_TAG(FrameGradientMask, RectWH),
+    ADD_PROPERTY_TAG(FrameGradientMask, RectPos),
+    ADD_PROPERTY_TAG(FrameGradientMask, AxialFeatherStrength),
+    ADD_PROPERTY_TAG(FrameGradientMask, AxialCenter),
+    ADD_PROPERTY_TAG(FrameGradientMask, AxialCoreWidth),
+    ADD_PROPERTY_TAG(FrameGradientMask, AxialDirection),
+    ADD_PROPERTY_TAG(FrameGradientMask, BoxAngleDeg)
+);
+
+DECLARE_MASK(DupoliNoiseMask, DUPOLI_NOISE_MASK,
+    ADD_PROPERTY_TAG(DupoliNoiseMask, Progress),
+    ADD_PROPERTY_TAG(DupoliNoiseMask, Granularity),
+    ADD_PROPERTY_TAG(DupoliNoiseMask, VerticalMoveDistance)
+);
+
+DECLARE_MASK(NoisyFrameGradientMask, NOISY_FRAME_GRADIENT_MASK,
+    ADD_PROPERTY_TAG(NoisyFrameGradientMask, GradientBezierControlPoints),
+    ADD_PROPERTY_TAG(NoisyFrameGradientMask, CornerRadius),
+    ADD_PROPERTY_TAG(NoisyFrameGradientMask, InnerFrameWidth),
+    ADD_PROPERTY_TAG(NoisyFrameGradientMask, MiddleFrameWidth),
+    ADD_PROPERTY_TAG(NoisyFrameGradientMask, OutsideFrameWidth),
+    ADD_PROPERTY_TAG(NoisyFrameGradientMask, RRectWH),
+    ADD_PROPERTY_TAG(NoisyFrameGradientMask, RRectPos),
+    ADD_PROPERTY_TAG(NoisyFrameGradientMask, Slope),
+    ADD_PROPERTY_TAG(NoisyFrameGradientMask, Progress)
+);

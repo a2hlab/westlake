@@ -1,0 +1,33 @@
+diff --git a/base/account/os_account/services/accountmgr/BUILD.gn b/base/account/os_account/services/accountmgr/BUILD.gn
+index fb02a00..e754540 100644
+--- a/base/account/os_account/services/accountmgr/BUILD.gn
++++ b/base/account/os_account/services/accountmgr/BUILD.gn
+@@ -236,11 +236,16 @@ ohos_shared_library("accountmgr") {
+     "${os_account_innerkits_native_path}/src/os_account_info_parcel.cpp",
+   ]
+   sources += account_service_sources
++  sources += [
++    "src/osaccount/account_delete_coordinator.cpp",
++    "src/osaccount/os_account_delete_port.cpp",
++  ]
+   sources += ability_manager_sources
+   sources += bundle_manager_sources
+ 
+   defines = [
+     "ACCOUNT_LOG_TAG = \"AccountMgrService\"",
++    "OH_ADAPTER_ANDROID",
+     "LOG_DOMAIN = 0xD001B00",
+   ]
+   if (target_cpu == "arm64") {
+@@ -283,9 +288,8 @@ ohos_shared_library("accountmgr") {
+     "samgr:samgr_proxy",
+   ]
+ 
+-  if (os_account_distributed_feature) {
+-    external_deps += [ "openssl:libcrypto_shared" ]
+-  } else {
++  external_deps += [ "openssl:libcrypto_shared" ]
++  if (!os_account_distributed_feature) {
+     cflags += [ "-DDLOPEN_OPENSSL" ]
+   }
+ 

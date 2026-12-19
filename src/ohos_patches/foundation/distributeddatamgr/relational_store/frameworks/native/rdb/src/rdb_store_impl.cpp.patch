@@ -1,0 +1,220 @@
+--- a/foundation/distributeddatamgr/relational_store/frameworks/native/rdb/src/rdb_store_impl.cpp
++++ b/foundation/distributeddatamgr/relational_store/frameworks/native/rdb/src/rdb_store_impl.cpp
+@@ -16,6 +16,11 @@
+ #include "rdb_store_impl.h"
+ 
+ #include <dlfcn.h>
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++#include <cerrno>
++#include <fcntl.h>
++#include <sys/file.h>
++#endif
+ #include <sys/stat.h>
+ #include <unistd.h>
+ 
+@@ -1323,8 +1328,80 @@
+     }
+ 
+     return openCallback.OnOpen(*this);
++}
++
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++static bool IsBmsPrimary(const std::string &path)
++{
++    return path == "/data/service/el1/public/bms/bundle_manager_service/bmsdb.db";
++}
++
++static bool HasBmsNativeRestoreMarker(const std::string &path)
++{
++    struct stat entry {};
++    return lstat((path + "-restoring").c_str(), &entry) == 0 || errno != ENOENT;
++}
++
++static bool PersistBmsNativeRestoreMarker(const std::string &path)
++{
++    const int dir = open(path.substr(0, path.rfind('/')).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
++    if (dir < 0) {
++        return false;
++    }
++    const int marker = openat(dir, "bmsdb.db-restoring", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, 0600);
++    const bool synced = marker >= 0 && fsync(marker) == 0 && fsync(dir) == 0;
++    if (marker >= 0) {
++        close(marker);
++    }
++    close(dir);
++    return synced;
+ }
++
++class BmsRestoreGate {
++public:
++    explicit BmsRestoreGate(const std::string &path) : required_(IsBmsPrimary(path))
++    {
++        if (!required_) {
++            return;
++        }
++        fd_ = open((path + ".adapter-restore-gate").c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
++        struct stat entry {};
++        locked_ = fd_ >= 0 && fstat(fd_, &entry) == 0 && S_ISREG(entry.st_mode) &&
++            entry.st_uid == geteuid() && entry.st_nlink == 1 && !(entry.st_mode & (S_IWGRP | S_IWOTH)) &&
++            flock(fd_, LOCK_EX | LOCK_NB) == 0;
++    }
++    ~BmsRestoreGate()
++    {
++        if (fd_ >= 0) {
++            close(fd_);
++        }
++    }
++    bool CanRepair(const RdbStoreConfig &config) const
++    {
++        if (!required_) {
++            return true;
++        }
++        const auto &path = config.GetPath();
++        if (!locked_ || HasBmsNativeRestoreMarker(path)) {
++            return false;
++        }
++        struct stat pending {};
++        if (lstat((path + ".adapter-restore-pending").c_str(), &pending) != 0 || !S_ISREG(pending.st_mode) ||
++            pending.st_uid != geteuid() || pending.st_nlink != 1 || (pending.st_mode & (S_IWGRP | S_IWOTH))) {
++            return false;
++        }
++        const auto functions = config.GetScalarFunctions();
++        const auto begin = functions.find("bms_restore_begin");
++        return begin != functions.end() && begin->second.function_ && begin->second.function_({}) == "1";
++    }
+ 
++private:
++    bool required_;
++    bool locked_ = false;
++    int fd_ = -1;
++};
++#endif
++
+ bool RdbStoreImpl::TryAsyncRepair()
+ {
+     std::string slavePath = SqliteUtils::GetSlavePath(path_);
+@@ -1332,6 +1409,14 @@
+         return false;
+     }
+ 
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++    // Integrity checking may replay the replica binlog. Take the gate
++    // before that work, not merely before removing the primary.
++    BmsRestoreGate restoreGate(path_);
++    if (!restoreGate.CanRepair(config_)) {
++        return false;
++    }
++#endif
+     int errCode = Connection::CheckReplicaIntegrity(config_);
+     if (errCode != E_OK) {
+         return false;
+@@ -1377,6 +1462,12 @@
+         if (TryAsyncRepair()) {
+             errCode = E_OK;
+         } else {
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++            BmsRestoreGate restoreGate(path_);
++            if (!restoreGate.CanRepair(config_)) {
++                return E_DATABASE_BUSY;
++            }
++#endif
+             std::tie(rebuild_, connectionPool_) = ConnectionPool::HandleDataCorruption(configHolder_, config_, errCode);
+         }
+         created = true;
+@@ -2887,7 +2978,14 @@
+ int RdbStoreImpl::StartAsyncRestore(std::shared_ptr<ConnectionPool> pool) const
+ {
+     auto keyFilesPtr = std::make_shared<RdbSecurityManager::KeyFiles>(path_ + ASYNC_RESTORE);
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++    const bool bmsPrimary = IsBmsPrimary(path_);
++    if (!bmsPrimary) {
++        SqliteUtils::SetSlaveRestoring(path_);
++    }
++#else
+     SqliteUtils::SetSlaveRestoring(path_);
++#endif
+     auto err = keyFilesPtr->Lock(false);
+     if (err == E_OK) {
+         auto taskPool = TaskExecutor::GetInstance().GetExecutor();
+@@ -2896,6 +2994,12 @@
+             keyFilesPtr->Unlock();
+             return E_ERROR;
+         }
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++        if (bmsPrimary && !PersistBmsNativeRestoreMarker(path_)) {
++            keyFilesPtr->Unlock();
++            return E_DATABASE_BUSY;
++        }
++#endif
+         bool isNeedSetAcl = isNeedSetAcl_ || SqliteUtils::HasAccessAcl(config_.GetPath(), SERVICE_GID);
+         taskPool->Execute([keyFilesPtr, config = config_, pool, isNeedSetAcl] {
+             auto dbPath = config.GetPath();
+@@ -2909,7 +3013,14 @@
+                 LOG_WARN("async restore failed, %{public}d", result);
+                 SqliteUtils::SetSlaveInvalid(dbPath);
+             }
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++            // The installed-bundle consumer owns marker retirement.
++            if (!IsBmsPrimary(dbPath)) {
++                SqliteUtils::SetSlaveRestoring(dbPath, false);
++            }
++#else
+             SqliteUtils::SetSlaveRestoring(dbPath, false);
++#endif
+             if (pool != nullptr) {
+                 pool->ReopenConns();
+             }
+@@ -2958,6 +3069,12 @@
+ int RdbStoreImpl::RestoreInner(const std::string &destPath, const std::vector<uint8_t> &newKey,
+     std::shared_ptr<ConnectionPool> pool)
+ {
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++    BmsRestoreGate restoreGate(path_);
++    if (!restoreGate.CanRepair(config_)) {
++        return E_DATABASE_BUSY;
++    }
++#endif
+     bool isUseAsync = SqliteUtils::IsUseAsyncRestore(config_, path_, destPath);
+     LOG_INFO("restore start, using async=%{public}d", isUseAsync);
+     if (!isUseAsync) {
+@@ -3052,6 +3169,11 @@
+     }
+ 
+     if (config_.GetHaMode() != HAMode::SINGLE && SqliteUtils::IsSlaveRestoring(config_.GetPath())) {
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++        if (IsBmsPrimary(path_)) {
++            return { E_DATABASE_BUSY, nullptr };
++        }
++#endif
+         auto keyFiles = RdbSecurityManager::KeyFiles(config_.GetPath() + ASYNC_RESTORE);
+         int32_t ret = keyFiles.Lock(false);
+         if (ret != E_OK) {
+@@ -3159,6 +3281,11 @@
+     if (!SqliteUtils::IsSlaveRestoring(dbPath)) {
+         return false;
+     }
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++    if (IsBmsPrimary(dbPath)) {
++        return true;
++    }
++#endif
+     auto keyFilesPtr = std::make_shared<RdbSecurityManager::KeyFiles>(dbPath + ASYNC_RESTORE);
+     auto err = keyFilesPtr->Lock(false);
+     if (err == E_OK) {
+@@ -3173,7 +3300,16 @@
+ {
+     if (isReadOnly_ || isMemoryRdb_ || rebuild_ != RebuiltType::NONE) {
+         return E_OK;
++    }
++#if defined(__linux__) && !defined(CROSS_PLATFORM)
++    if (IsBmsPrimary(path_)) {
++        struct stat entry {};
++        if (HasBmsNativeRestoreMarker(path_) ||
++            (lstat((path_ + ".adapter-restore-pending").c_str(), &entry) == 0 || errno != ENOENT)) {
++            return E_OK;
++        }
+     }
++#endif
+     auto [errCode, conn] = GetConn(false);
+     if (errCode != E_OK) {
+         return errCode;

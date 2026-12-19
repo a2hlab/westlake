@@ -1,0 +1,4 @@
+{
+  "_comment": "Reviewed, intentional differences for oh_kit_graph_audit.sh. Per kit: ignore_targets / native_only_ok / kit_only_ok / define_ok / export_ok / drift_ok / odr_ok map a pattern (fnmatch) to its reason; library_mapping adds native lib -> oh-kit module. _library_mapping applies to every kit. Add an entry only with a reason that cites the design doc or an R record.",
+  "_library_mapping": {}
+}

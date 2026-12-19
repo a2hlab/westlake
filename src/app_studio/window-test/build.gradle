@@ -1,0 +1,35 @@
+plugins {
+    id 'com.android.application'
+}
+
+// Window semantics test APK (doc/verify/test_apk_design_v3.html chapter 6).
+// Pure vanilla Android: platform SDK + the shared testlib sources only.
+android {
+    compileSdk 31
+
+    defaultConfig {
+        applicationId "com.example.windowtest"
+        minSdk 21
+        targetSdk 31
+        versionCode 1
+        versionName "1.0"
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+        }
+    }
+    // testlib is a shared source directory (no library module: keeps the
+    // build to the application toolchain, which works offline).
+    sourceSets {
+        main.java.srcDirs += ['../testlib/src/main/java']
+    }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+}
+
+dependencies {
+}

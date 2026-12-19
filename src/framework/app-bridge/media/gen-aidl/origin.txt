@@ -1,0 +1,45 @@
+# framework/app-bridge/media/gen-aidl/ — VENDORED AOSP NDK-AIDL 生成头（media.resource_manager）
+#
+# 用途：media_resource_manager_adapter 继承 AOSP 生成的
+# aidl::android::media::BnResourceManagerService（NDK backend），需要这一组
+# AIDL 生成头才能编译。它们只存在于 AOSP 的 out/soong/.intermediates/（构建产物），
+# 受 feedback_no_out_gen_include 铁律约束：不得 -I 到 out/ 生成目录。
+# 故按 audio/gen-aidl 先例把生成头固化进 repo，构建时 -I 本目录 include/。
+#
+# 与 audio/gen-aidl 的区别：这里只需要头。Bn/Bp 的实现体（createBinder、
+# onTransact、Parcelable 的 readFromParcel/writeToParcel）由
+# resourcemanager_aidl_interface-ndk 静态编进 libmedia.so 并导出
+# （ECS 核实 2026-11-05：nm -D --defined-only out/aosp_lib/spawn/libmedia.so
+#  | grep ResourceManager → 88 个符号，含 AOSP 17 才有的
+#  BpResourceManagerService::updateResource / checkResourceAvailability），
+# bridge 直接链 -lmedia，不再 vendored 生成 cpp。
+#
+# 同源约束（硬性）：这些头必须与所链接的 libmedia.so 出自同一 AOSP 版本。
+# 头只决定 adapter 的 vtable 布局与 Parcelable 结构体布局，交易分发
+# （onTransact）与读写解包在 libmedia.so 里——两边版本不一致时编译照样通过，
+# 运行时却按错位的槽位/布局调用。2026-11-05 实例：AOSP 14 头 + AOSP 17
+# libmedia.so，17 在第 2 位插入 updateResource（交易码与 vtable 槽位自
+# removeResource 起整体后移一位），ClientConfigParcel 删除 isHardware 字段。
+# 升级 AOSP 或重编 libmedia.so 时必须同时刷新本目录。
+#
+# 版本：AOSP 17（ECS ~/aosp，product oh_adapter，release cp2a），与
+# out/aosp_lib/spawn/libmedia.so 同源。2026-11-05 整套重取，替换原
+# AOSP 14 (android-14.0.0_r1) 版本（旧版备份：本机
+# bkup/ab_20261105_media/gen-aidl_aosp14.tgz）。
+# 总量：24 个 .h，目录 include/aidl/android/media/；逐文件 md5 见 files.md5。
+# IResourceManagerService 17 个方法（AOSP 14 为 13 个）。
+# 依赖的非生成头：<android/binder_*.h>（frameworks/native/libs/binder/ndk/include_ndk、
+# include_cpp、include_platform，源码树，可直接 -I）。
+#
+# 来源（ECS）：
+#   ~/aosp/out/soong/.intermediates/frameworks/av/services/mediaresourcemanager/
+#       resourcemanager_aidl_interface-ndk-source/gen/include/aidl/android/media/*.h
+#   AIDL 原文：frameworks/av/services/mediaresourcemanager/aidl/android/media/*.aidl
+#
+# 再生方法（AOSP 升级需刷新时；framework/ 为本机权威，Local->ECS push）：
+#   ECS: cd ~/aosp/out/soong/.intermediates/frameworks/av/services/mediaresourcemanager/resourcemanager_aidl_interface-ndk-source/gen/include
+#        tar czf ~/tmp/media_aidl.tgz aidl; find aidl -type f | sort | xargs md5sum > ~/tmp/media_files.md5
+#   本机：取回 tgz 解到临时目录，按 md5 清单核对后覆盖 include/aidl/，
+#        files.md5 = 清单路径前加 include/；两侧按 files.md5 逐件核对。
+#
+# 设计：doc/design/sub-service/video_decode_adapter_design.html 第 5 章。

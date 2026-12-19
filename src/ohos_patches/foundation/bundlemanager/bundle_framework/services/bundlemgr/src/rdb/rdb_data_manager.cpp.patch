@@ -1,0 +1,1499 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/rdb/rdb_data_manager.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/rdb/rdb_data_manager.cpp
+@@ -14,6 +14,16 @@
+  */
+ #include <atomic>
+ #include <cstdlib>
++#include <cstring>
++#ifdef OH_ADAPTER_ANDROID
++#include <cerrno>
++#include <fcntl.h>
++#include <openssl/evp.h>
++#include <optional>
++#include <sys/file.h>
++#include <sys/stat.h>
++#include <unistd.h>
++#endif
+ #include "bundle_service_constants.h"
+ #include "rdb_data_manager.h"
+ 
+@@ -25,6 +35,53 @@
+ 
+ namespace OHOS {
+ namespace AppExecFwk {
++#ifdef OH_ADAPTER_ANDROID
++constexpr char BUNDLE_RESTORE_GATE[] = "bmsdb.db.adapter-restore-gate";
++
++class BundleRestoreGate {
++public:
++    BundleRestoreGate() = default;
++    BundleRestoreGate(const BundleRestoreGate &) = delete;
++    BundleRestoreGate &operator=(const BundleRestoreGate &) = delete;
++    ~BundleRestoreGate()
++    {
++        Release();
++    }
++
++    void Release()
++    {
++        if (fd_ >= 0) {
++            close(fd_);
++            fd_ = -1;
++        }
++        locked_ = false;
++    }
++
++    bool Acquire(int dir, int mode = LOCK_EX)
++    {
++        fd_ = openat(dir, BUNDLE_RESTORE_GATE, O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
++        struct stat entry {};
++        locked_ = fd_ >= 0 && fstat(fd_, &entry) == 0 && S_ISREG(entry.st_mode) &&
++            entry.st_uid == geteuid() && entry.st_nlink == 1 && !(entry.st_mode & (S_IWGRP | S_IWOTH)) &&
++            flock(fd_, mode | LOCK_NB) == 0;
++        return Matches(dir);
++    }
++
++    bool Matches(int dir) const
++    {
++        struct stat held {}, named {};
++        return locked_ && fstat(fd_, &held) == 0 &&
++            fstatat(dir, BUNDLE_RESTORE_GATE, &named, AT_SYMLINK_NOFOLLOW) == 0 &&
++            held.st_dev == named.st_dev && held.st_ino == named.st_ino && held.st_nlink == 1 &&
++            held.st_uid == geteuid() && !(held.st_mode & (S_IWGRP | S_IWOTH));
++    }
++
++private:
++    int fd_ = -1;
++    bool locked_ = false;
++};
++#endif
++
+ namespace {
+ constexpr const char* BMS_KEY = "KEY";
+ constexpr const char* BMS_VALUE = "VALUE";
+@@ -39,6 +96,756 @@
+ constexpr int32_t RETRY_INTERVAL = 500; // 500ms
+ constexpr const char* INTEGRITY_CHECK = "PRAGMA integrity_check";
+ constexpr const char* CHECK_OK = "ok";
++#ifdef OH_ADAPTER_ANDROID
++constexpr const char* BUNDLE_RESTORE_PENDING = "bmsdb.db.adapter-restore-pending";
++constexpr const char* BUNDLE_RESTORE_TEMP = "bmsdb.db.adapter-restore-temp";
++constexpr const char* BUNDLE_REPLICA = "bmsdb_slave.db";
++constexpr const char* BUNDLE_PRIMARY = "bmsdb.db";
++constexpr const char* BUNDLE_RESTORE_BOUND = "bmsdb.db.adapter-restore-bound";
++constexpr const char* BUNDLE_RESTORE_BOUND_TEMP = "bmsdb.db.adapter-restore-bound-temp";
++constexpr const char* BUNDLE_RESTORING = "bmsdb.db-restoring";
++constexpr const char* BUNDLE_RESTORE_FAILURE = "bmsdb.db-slaveFailure";
++constexpr const char* BUNDLE_RESTORE_INTERRUPTED = "bmsdb.db-syncInterrupt";
++constexpr const char* BUNDLE_WAL = "bmsdb.db-wal";
++// RdbStoreImpl::ASYNC_RESTORE and RdbSecurityManager::KeyFiles::Lock:
++// RemoveSuffix leaves bmsdb.db-async.restore unchanged.
++constexpr const char* BUNDLE_RESTORE_LOCK = "bmsdb.db-async.restore.key_lock";
++constexpr size_t MAX_RESTORE_PROOF_SIZE = 16 * 1024 * 1024;
++constexpr char RESTORE_PROOF_PREFIX[] = "sha256:";
++constexpr char RESTORE_PENDING_PREFIX[] = "pending:";
++constexpr char HEALTHY_PENDING_PREFIX[] = "pending-healthy:";
++constexpr char RESTORE_BOUND_PREFIX[] = "bound:";
++constexpr char HEALTHY_BOUND_PREFIX[] = "bound:healthy:";
++constexpr char RESTORE_COMPLETION[] = "\ncomplete";
++constexpr size_t RESTORE_DIGEST_SIZE = sizeof(RESTORE_PROOF_PREFIX) - 1 + 32;
++
++bool FileIsAbsent(int dir, const char *name)
++{
++    struct stat entry {};
++    return fstatat(dir, name, &entry, AT_SYMLINK_NOFOLLOW) != 0 && errno == ENOENT;
++}
++
++bool BundleRestoreSettled(int dir)
++{
++    // The OH worker records failure before removing the in-progress marker.
++    return FileIsAbsent(dir, BUNDLE_RESTORING) && FileIsAbsent(dir, BUNDLE_RESTORE_FAILURE);
++}
++
++bool TransferRestoreProof(int fd, std::string &proof, bool writing)
++{
++    size_t processed = 0;
++    while (processed < proof.size()) {
++        const ssize_t count = writing ? write(fd, proof.data() + processed, proof.size() - processed)
++                                      : read(fd, proof.data() + processed, proof.size() - processed);
++        if (count < 0 && errno == EINTR) {
++            continue;
++        }
++        if (count <= 0) {
++            return false;
++        }
++        processed += static_cast<size_t>(count);
++    }
++    return true;
++}
++
++bool IsRestoreDigest(const std::string &proof)
++{
++    return proof.size() == RESTORE_DIGEST_SIZE &&
++        proof.compare(0, sizeof(RESTORE_PROOF_PREFIX) - 1, RESTORE_PROOF_PREFIX) == 0;
++}
++
++bool IsRestoreBoundRecord(const std::string &record)
++{
++    const auto separator = record.find('\n');
++    if (separator == std::string::npos || record.size() - separator - 1 < RESTORE_DIGEST_SIZE) {
++        return false;
++    }
++    const auto header = record.substr(0, separator);
++    const bool bound = header.compare(0, sizeof(RESTORE_BOUND_PREFIX) - 1, RESTORE_BOUND_PREFIX) == 0;
++    for (const char *prefix : {HEALTHY_BOUND_PREFIX, RESTORE_BOUND_PREFIX, HEALTHY_PENDING_PREFIX,
++        RESTORE_PENDING_PREFIX}) {
++        const std::string tag(prefix);
++        if (header.compare(0, tag.size(), tag) != 0) {
++            continue;
++        }
++        const auto split = header.find(':', tag.size());
++        if (split == std::string::npos || split == tag.size() || split + 1 == header.size() ||
++            header.find_first_not_of("0123456789", tag.size()) != split ||
++            header.find_first_not_of("0123456789", split + 1) != std::string::npos) {
++            return false;
++        }
++        const auto suffix = record.substr(separator + 1 + RESTORE_DIGEST_SIZE);
++        return IsRestoreDigest(record.substr(separator + 1, RESTORE_DIGEST_SIZE)) &&
++            (suffix.empty() || (bound && suffix == RESTORE_COMPLETION));
++    }
++    return false;
++}
++
++bool WriteRestoreMarker(int dir, const char *temporary, const char *name, std::string proof,
++    bool replace, bool requireNonEmpty = true)
++{
++    if (unlinkat(dir, temporary, 0) != 0 && errno != ENOENT) {
++        return false;
++    }
++    const int marker = openat(dir, temporary, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
++    if (marker < 0) {
++        return false;
++    }
++    bool valid = TransferRestoreProof(marker, proof, true) && fsync(marker) == 0;
++    struct stat markerEntry {};
++    valid = valid && fstat(marker, &markerEntry) == 0 && S_ISREG(markerEntry.st_mode) &&
++        markerEntry.st_size == static_cast<off_t>(proof.size()) &&
++        (!requireNonEmpty || markerEntry.st_size > 0);
++    if (close(marker) != 0) {
++        valid = false;
++    }
++    if (!valid) {
++        (void)unlinkat(dir, temporary, 0);
++        (void)fsync(dir);
++        return false;
++    }
++    const bool published = replace ? renameat(dir, temporary, dir, name) == 0 :
++        linkat(dir, temporary, dir, name, 0) == 0;
++    const bool cleaned = unlinkat(dir, temporary, 0) == 0 || errno == ENOENT;
++    if (!published || !cleaned || fsync(dir) != 0) {
++        // A new pending record has not authorized a native open yet. Roll it
++        // back only if the visible entry is the one this invocation published.
++        struct stat current {};
++        if (published && !replace && std::string(name) == BUNDLE_RESTORE_PENDING &&
++            fstatat(dir, name, &current, AT_SYMLINK_NOFOLLOW) == 0 &&
++            current.st_dev == markerEntry.st_dev && current.st_ino == markerEntry.st_ino) {
++            (void)unlinkat(dir, name, 0);
++        }
++        (void)unlinkat(dir, temporary, 0);
++        (void)fsync(dir);
++        return false;
++    }
++    return true;
++}
++
++bool PublishRestoreRecord(int dir, const char *temporary, const char *name, std::string proof, bool replace)
++{
++    if (temporary == nullptr || name == nullptr) {
++        return false;
++    }
++    const bool pending = std::string(BUNDLE_RESTORE_PENDING) == name;
++    const bool bound = std::string(BUNDLE_RESTORE_BOUND) == name;
++    if ((pending && !IsRestoreDigest(proof)) || (bound && !IsRestoreBoundRecord(proof)) || (!pending && !bound)) {
++        return false;
++    }
++    return WriteRestoreMarker(dir, temporary, name, std::move(proof), replace);
++}
++
++bool MarkBundleRestorePending(int dir, const std::string &proof)
++{
++    if (!IsRestoreDigest(proof)) {
++        return false;
++    }
++    BundleRestoreGate gate;
++    return gate.Acquire(dir) && BundleRestoreSettled(dir) &&
++        PublishRestoreRecord(dir, BUNDLE_RESTORE_TEMP, BUNDLE_RESTORE_PENDING, proof, false);
++}
++
++std::string ReadBundleRestoreProofFd(int fd)
++{
++    struct stat entry {};
++    if (fstat(fd, &entry) != 0 || !S_ISREG(entry.st_mode) || entry.st_uid != geteuid() ||
++        entry.st_nlink != 1 || (entry.st_mode & (S_IWGRP | S_IWOTH)) != 0 || entry.st_size <= 0 ||
++        entry.st_size > static_cast<off_t>(MAX_RESTORE_PROOF_SIZE)) {
++        return {};
++    }
++    std::string proof(static_cast<size_t>(entry.st_size), '\0');
++    return lseek(fd, 0, SEEK_SET) == 0 && TransferRestoreProof(fd, proof, false) ? proof : std::string();
++}
++
++std::string ReadBundleRestoreRecord(int dir, const char *name)
++{
++    const int fd = openat(dir, name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
++    if (fd < 0) {
++        return {};
++    }
++    ScopeGuard closeMarker([fd] { close(fd); });
++    return ReadBundleRestoreProofFd(fd);
++}
++
++std::string BundlePrimaryIdentity(const struct stat &entry)
++{
++    return std::to_string(entry.st_dev) + ":" + std::to_string(entry.st_ino);
++}
++
++struct RestoreBinding {
++    std::string header;
++    std::string digest;
++    bool complete = false;
++
++    bool IsBound() const
++    {
++        return header.compare(0, sizeof(RESTORE_BOUND_PREFIX) - 1, RESTORE_BOUND_PREFIX) == 0;
++    }
++
++    bool IsPending() const
++    {
++        return (IsBound() && !complete) ||
++            header.compare(0, sizeof(RESTORE_PENDING_PREFIX) - 1, RESTORE_PENDING_PREFIX) == 0 ||
++            header.compare(0, sizeof(HEALTHY_PENDING_PREFIX) - 1, HEALTHY_PENDING_PREFIX) == 0;
++    }
++
++    bool IsHealthy() const
++    {
++        return header.compare(0, sizeof(HEALTHY_BOUND_PREFIX) - 1, HEALTHY_BOUND_PREFIX) == 0 ||
++            header.compare(0, sizeof(HEALTHY_PENDING_PREFIX) - 1, HEALTHY_PENDING_PREFIX) == 0;
++    }
++
++    bool Matches(const struct stat &entry) const
++    {
++        const char *prefix = IsBound() ? (IsHealthy() ? HEALTHY_BOUND_PREFIX : RESTORE_BOUND_PREFIX) :
++            (IsHealthy() ? HEALTHY_PENDING_PREFIX : RESTORE_PENDING_PREFIX);
++        return header == prefix + BundlePrimaryIdentity(entry);
++    }
++};
++
++RestoreBinding ParseRestoreBindingRecord(const std::string &record)
++{
++    const auto separator = record.find('\n');
++    RestoreBinding binding {record.substr(0, separator), {}, false};
++    if (separator == std::string::npos) {
++        return binding;
++    }
++    const auto body = record.substr(separator + 1, RESTORE_DIGEST_SIZE);
++    const auto suffix = record.substr(separator + 1 + body.size());
++    if (IsRestoreDigest(body) && (suffix.empty() || (binding.IsBound() && suffix == RESTORE_COMPLETION))) {
++        binding.digest = body;
++        binding.complete = !suffix.empty();
++    }
++    return binding;
++}
++
++RestoreBinding ReadRestoreBindingFd(int fd)
++{
++    return ParseRestoreBindingRecord(ReadBundleRestoreProofFd(fd));
++}
++
++RestoreBinding ReadRestoreBinding(int dir)
++{
++    return ParseRestoreBindingRecord(ReadBundleRestoreRecord(dir, BUNDLE_RESTORE_BOUND));
++}
++
++bool BundleRestoreBound(int dir, bool allowMissingPrimary = false)
++{
++    if (FileIsAbsent(dir, BUNDLE_RESTORE_BOUND)) {
++        return true;
++    }
++    const auto binding = ReadRestoreBinding(dir);
++    if (!binding.complete) {
++        return false;
++    }
++    struct stat entry {};
++    if (fstatat(dir, BUNDLE_PRIMARY, &entry, AT_SYMLINK_NOFOLLOW) == 0) {
++        return S_ISREG(entry.st_mode) && binding.Matches(entry);
++    }
++    // An absent primary may be rebuilt from an independently read replica.
++    // A replacement inode must never inherit an existing binding.
++    return errno == ENOENT && allowMissingPrimary && !FileIsAbsent(dir, BUNDLE_REPLICA);
++}
++
++bool BundleRestoreClear(int dir)
++{
++    // A failed directory sync after retiring a marker leaves its absence visible
++    // before it is durable. Check under the restore gate, including cached readers.
++    return FileIsAbsent(dir, BUNDLE_RESTORE_PENDING) && BundleRestoreSettled(dir) &&
++        BundleRestoreBound(dir) && (FileIsAbsent(dir, BUNDLE_RESTORE_BOUND) || fsync(dir) == 0);
++}
++
++bool BundlePrimaryAvailableForInstall(int dir)
++{
++    struct stat primary {};
++    if (fstatat(dir, BUNDLE_PRIMARY, &primary, AT_SYMLINK_NOFOLLOW) == 0) {
++        return S_ISREG(primary.st_mode) && primary.st_uid == geteuid() &&
++            (primary.st_size > 0 || FileIsAbsent(dir, BUNDLE_REPLICA));
++    }
++    // An absent primary with a replica must enter the exclusive recovery
++    // path. A genuinely new database (neither file exists) may be created.
++    return errno == ENOENT && FileIsAbsent(dir, BUNDLE_REPLICA);
++}
++
++bool BundleRestoreClear(const std::string &path)
++{
++    const int dir = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++    if (dir < 0) {
++        return false;
++    }
++    ScopeGuard closeDir([dir] { close(dir); });
++    BundleRestoreGate gate;
++    return gate.Acquire(dir, LOCK_SH) && BundleRestoreClear(dir);
++}
++
++std::shared_ptr<NativeRdb::RdbStore> OpenBundleRestoreEvidence(
++    const std::string &path, BmsRdbOpenCallback &callback)
++{
++    NativeRdb::RdbStoreConfig config(path);
++    config.SetReadOnly(true);
++    config.SetCreateNecessary(false);
++    int32_t status = NativeRdb::E_OK;
++    return NativeRdb::RdbHelper::GetRdbStore(config, -1, callback, status);
++}
++
++std::string BundleIdentityPredicate(const struct stat &entry)
++{
++    return "bms_restore_same_object('" + BundlePrimaryIdentity(entry) + "')";
++}
++
++std::string GetBundleRestoreProof(const std::shared_ptr<NativeRdb::RdbStore> &store,
++    const struct stat *entry = nullptr, bool legacy = false, bool *empty = nullptr)
++{
++    if (store == nullptr) {
++        return {};
++    }
++    // Length-prefix every installed record so extra or substituted UID rows
++    // cannot compare equal, including old aliases and ordinary packages.
++    // The synthetic first row proves that the actual reader satisfied the
++    // identity predicate, even when installed_bundle is legitimately empty.
++    const std::string query = entry == nullptr ? "SELECT KEY, VALUE FROM installed_bundle ORDER BY KEY" :
++        "SELECT KEY, VALUE FROM (SELECT 0 AS proof_order, '' AS KEY, '' AS VALUE "
++        "UNION ALL SELECT 1, KEY, VALUE FROM installed_bundle) WHERE " +
++        BundleIdentityPredicate(*entry) + " ORDER BY proof_order, KEY";
++    auto rows = store->QueryByStep(query,
++        NativeRdb::RdbStore::Values{}, false);
++    if (rows == nullptr) {
++        return {};
++    }
++    ScopeGuard closeRows([&] { rows->Close(); });
++    std::string proof;
++    auto *digest = legacy ? nullptr : EVP_MD_CTX_new();
++    ScopeGuard freeDigest([&] { EVP_MD_CTX_free(digest); });
++    if (!legacy && (digest == nullptr || EVP_DigestInit_ex(digest, EVP_sha256(), nullptr) != 1)) {
++        return {};
++    }
++    auto rowStatus = rows->GoToFirstRow();
++    if (entry != nullptr) {
++        std::string key;
++        std::string value;
++        if (rowStatus != NativeRdb::E_OK || rows->GetString(BMS_KEY_INDEX, key) != NativeRdb::E_OK ||
++            rows->GetString(BMS_VALUE_INDEX, value) != NativeRdb::E_OK || !key.empty() || !value.empty()) {
++            return {};
++        }
++        rowStatus = rows->GoToNextRow();
++    }
++    const bool hasRows = rowStatus == NativeRdb::E_OK;
++    for (; rowStatus == NativeRdb::E_OK; rowStatus = rows->GoToNextRow()) {
++        std::string key;
++        std::string value;
++        if (rows->GetString(BMS_KEY_INDEX, key) != NativeRdb::E_OK || key.empty() ||
++            rows->GetString(BMS_VALUE_INDEX, value) != NativeRdb::E_OK || value.empty()) {
++            return {};
++        }
++        const std::string keyLength = std::to_string(key.size()) + ":";
++        const std::string valueLength = std::to_string(value.size()) + ":";
++        if (legacy) {
++            if (key.size() > MAX_RESTORE_PROOF_SIZE || value.size() > MAX_RESTORE_PROOF_SIZE ||
++                proof.size() + keyLength.size() + key.size() + valueLength.size() + value.size() >
++                    MAX_RESTORE_PROOF_SIZE) {
++                return {};
++            }
++            proof += keyLength + key + valueLength + value;
++        } else if (EVP_DigestUpdate(digest, keyLength.data(), keyLength.size()) != 1 ||
++            EVP_DigestUpdate(digest, key.data(), key.size()) != 1 ||
++            EVP_DigestUpdate(digest, valueLength.data(), valueLength.size()) != 1 ||
++            EVP_DigestUpdate(digest, value.data(), value.size()) != 1) {
++            return {};
++        }
++    }
++    if (rowStatus != NativeRdb::E_ROW_OUT_RANGE) {
++        return {};
++    }
++    if (empty != nullptr) {
++        *empty = !hasRows;
++    }
++    if (entry == nullptr && !hasRows) {
++        return {};
++    }
++    if (legacy) {
++        return proof;
++    }
++    unsigned char bytes[EVP_MAX_MD_SIZE] {};
++    unsigned int size = 0;
++    if (EVP_DigestFinal_ex(digest, bytes, &size) != 1 || size != 32) {
++        return {};
++    }
++    return std::string(RESTORE_PROOF_PREFIX) + std::string(reinterpret_cast<const char *>(bytes), size);
++}
++
++bool CheckRecoveredBundleIntegrity(const std::shared_ptr<NativeRdb::RdbStore> &store, const struct stat &entry)
++{
++    // Execute() is rejected by OH on read-only stores. Use a read-only query
++    // for the same integrity check and require exactly one successful row.
++    auto integrityRows = store->QueryByStep("SELECT integrity_check FROM pragma_integrity_check WHERE " +
++        BundleIdentityPredicate(entry),
++        NativeRdb::RdbStore::Values{}, false);
++    if (integrityRows == nullptr) {
++        return false;
++    }
++    ScopeGuard closeRows([&] { integrityRows->Close(); });
++    std::string integrity;
++    return integrityRows->GoToFirstRow() == NativeRdb::E_OK &&
++        integrityRows->GetString(0, integrity) == NativeRdb::E_OK && integrity == CHECK_OK &&
++        integrityRows->GoToNextRow() == NativeRdb::E_ROW_OUT_RANGE;
++}
++
++bool VerifyOpenedBundleIdentity(const std::shared_ptr<NativeRdb::RdbStore> &store, const struct stat &entry)
++{
++    auto rows = store->QueryByStep("SELECT " + BundleIdentityPredicate(entry), NativeRdb::RdbStore::Values{}, false);
++    if (rows == nullptr) {
++        return false;
++    }
++    ScopeGuard closeRows([&] { rows->Close(); });
++    int matched = 0;
++    return rows->GoToFirstRow() == NativeRdb::E_OK && rows->GetInt(0, matched) == NativeRdb::E_OK &&
++        matched == 1 && rows->GoToNextRow() == NativeRdb::E_ROW_OUT_RANGE;
++}
++
++bool SameRestoreObject(int dir, const char *name, const struct stat &expected)
++{
++    struct stat observed {};
++    return fstatat(dir, name, &observed, AT_SYMLINK_NOFOLLOW) == 0 &&
++        expected.st_dev == observed.st_dev && expected.st_ino == observed.st_ino;
++}
++
++bool SameRestoreFile(int dir, const char *name, const struct stat &expected)
++{
++    struct stat observed {};
++    return fstatat(dir, name, &observed, AT_SYMLINK_NOFOLLOW) == 0 &&
++        expected.st_dev == observed.st_dev && expected.st_ino == observed.st_ino &&
++        expected.st_size == observed.st_size && expected.st_mode == observed.st_mode &&
++        expected.st_uid == observed.st_uid && expected.st_nlink == observed.st_nlink &&
++        expected.st_mtim.tv_sec == observed.st_mtim.tv_sec && expected.st_mtim.tv_nsec == observed.st_mtim.tv_nsec &&
++        expected.st_ctim.tv_sec == observed.st_ctim.tv_sec && expected.st_ctim.tv_nsec == observed.st_ctim.tv_nsec;
++}
++
++bool TrustedRestoreFile(int fd, struct stat &entry)
++{
++    return fd >= 0 && fstat(fd, &entry) == 0 && S_ISREG(entry.st_mode) &&
++        entry.st_uid == geteuid() && entry.st_nlink == 1 && !(entry.st_mode & S_IWOTH);
++}
++
++bool VerifyBundlePrimaryForInstall(int dir, const std::string &path)
++{
++    struct stat entry {};
++    if (fstatat(dir, BUNDLE_PRIMARY, &entry, AT_SYMLINK_NOFOLLOW) != 0) {
++        return errno == ENOENT && FileIsAbsent(dir, BUNDLE_REPLICA);
++    }
++    if (!S_ISREG(entry.st_mode) || entry.st_uid != geteuid() || entry.st_nlink != 1 ||
++        (entry.st_mode & S_IWOTH)) {
++        return false;
++    }
++    if (entry.st_size == 0) {
++        return FileIsAbsent(dir, BUNDLE_REPLICA);
++    }
++
++    // Use the SQLite VFS to manage its POSIX locks. Closing an independently
++    // opened descriptor for the primary would release this process's locks.
++    // A corrupt or unreadable primary belongs to the exclusive recovery path.
++    BmsRdbConfig config;
++    config.dbPath = path;
++    config.dbName = ServiceConstants::BUNDLE_RDB_NAME;
++    BmsRdbOpenCallback callback(config);
++    auto store = OpenBundleRestoreEvidence(path + config.dbName, callback);
++    return store != nullptr && CheckRecoveredBundleIntegrity(store, entry) &&
++        SameRestoreObject(dir, BUNDLE_PRIMARY, entry);
++}
++
++bool RestoreTimeAtLeast(const struct timespec &later, const struct timespec &earlier)
++{
++    return later.tv_sec > earlier.tv_sec ||
++        (later.tv_sec == earlier.tv_sec && later.tv_nsec >= earlier.tv_nsec);
++}
++
++bool BundleRestoreCheckpointed(int dir)
++{
++    // Native copy-back checkpoints on success. A nonempty or unproven WAL
++    // prevents settling from a view that could depend on unverified sidecars.
++    struct stat wal {};
++    if (fstatat(dir, BUNDLE_WAL, &wal, AT_SYMLINK_NOFOLLOW) != 0) {
++        return errno == ENOENT;
++    }
++    return S_ISREG(wal.st_mode) && wal.st_uid == geteuid() && wal.st_size == 0;
++}
++
++ErrCode FinishBundleRestore(int dir, const BmsRdbConfig &config,
++    std::shared_ptr<NativeRdb::RdbStore> &consumer, const struct stat *unreplacedPrimary = nullptr,
++    const std::string *unreplacedProof = nullptr)
++{
++    BundleRestoreGate gate;
++    if (!gate.Acquire(dir)) {
++        return NativeRdb::E_DATABASE_BUSY;
++    }
++    constexpr int readFlags = O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC;
++    const bool hasPending = !FileIsAbsent(dir, BUNDLE_RESTORE_PENDING);
++    const int pending = hasPending ? openat(dir, BUNDLE_RESTORE_PENDING, readFlags) : -1;
++    ScopeGuard closePending([pending] {
++        if (pending >= 0) {
++            close(pending);
++        }
++    });
++    struct stat pendingEntry {};
++    const bool trustedPending = hasPending && TrustedRestoreFile(pending, pendingEntry) &&
++        (pendingEntry.st_mode & S_IWGRP) == 0;
++    const bool emptyPending = trustedPending && pendingEntry.st_size == 0;
++    const auto restoreError = emptyPending ? NativeRdb::E_SQLITE_IOERR : NativeRdb::E_SQLITE_CORRUPT;
++    if (emptyPending) {
++        APP_LOGE("EMPTY_RESTORE_PENDING_MARKER");
++        EventReport::SendDbErrorEvent(config.dbName, static_cast<int32_t>(DB_OPERATION_TYPE::OPEN), restoreError);
++        if (!BundleRestoreSettled(dir)) {
++            return restoreError;
++        }
++    }
++    const bool hasNativeMarker = !FileIsAbsent(dir, BUNDLE_RESTORING);
++    const int lockDir = openat(dir, "lock", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++    const int workerLock = lockDir < 0 ? -1 : openat(lockDir, BUNDLE_RESTORE_LOCK, readFlags);
++    const int workerError = workerLock < 0 ? errno : 0;
++    ScopeGuard closeWorker([=] {
++        if (workerLock >= 0) {
++            close(workerLock);
++        }
++        if (lockDir >= 0) {
++            close(lockDir);
++        }
++    });
++    struct stat lockEntry {}, lockDirectory {}, databaseDirectory {};
++    if ((workerLock < 0 && (hasNativeMarker || workerError != ENOENT)) ||
++        fstat(dir, &databaseDirectory) != 0 ||
++        (workerLock >= 0 && (!TrustedRestoreFile(workerLock, lockEntry) ||
++            flock(workerLock, LOCK_EX | LOCK_NB) != 0 || fstat(lockDir, &lockDirectory) != 0 ||
++            !SameRestoreObject(dir, "lock", lockDirectory) || !SameRestoreFile(lockDir, BUNDLE_RESTORE_LOCK, lockEntry)))) {
++        return emptyPending ? restoreError : NativeRdb::E_DATABASE_BUSY;
++    }
++
++    const int boundRecord = emptyPending ? openat(dir, BUNDLE_RESTORE_BOUND, readFlags) : -1;
++    ScopeGuard closeBound([boundRecord] {
++        if (boundRecord >= 0) {
++            close(boundRecord);
++        }
++    });
++    struct stat boundEntry {};
++    if (emptyPending && (boundRecord < 0 || fstat(boundRecord, &boundEntry) != 0)) {
++        return restoreError;
++    }
++    const bool boundPresent = !FileIsAbsent(dir, BUNDLE_RESTORE_BOUND);
++    const auto binding = emptyPending ? ReadRestoreBindingFd(boundRecord) : ReadRestoreBinding(dir);
++    if (boundPresent && binding.digest.empty()) {
++        return restoreError;
++    }
++    const bool resume = binding.IsPending();
++    const bool healthy = unreplacedPrimary != nullptr || ((resume || emptyPending) && binding.IsHealthy());
++    const char *pendingPrefix = healthy ? HEALTHY_PENDING_PREFIX : RESTORE_PENDING_PREFIX;
++    const int marker = hasNativeMarker ? openat(dir, BUNDLE_RESTORING, readFlags) : -1;
++    const int primary = openat(dir, BUNDLE_PRIMARY, readFlags);
++    ScopeGuard closeFiles([=] {
++        if (marker >= 0) {
++            close(marker);
++        }
++        if (primary >= 0) {
++            close(primary);
++        }
++    });
++    struct stat markerEntry {}, primaryEntry {};
++    if ((hasPending ? !trustedPending :
++        !resume || hasNativeMarker) || !TrustedRestoreFile(primary, primaryEntry) || primaryEntry.st_size <= 0 ||
++        (unreplacedPrimary != nullptr && (unreplacedProof == nullptr || hasNativeMarker ||
++            primaryEntry.st_dev != unreplacedPrimary->st_dev || primaryEntry.st_ino != unreplacedPrimary->st_ino)) ||
++        (hasNativeMarker && (!TrustedRestoreFile(marker, markerEntry) || markerEntry.st_size != 0 ||
++            !RestoreTimeAtLeast(markerEntry.st_mtim, pendingEntry.st_ctim) ||
++            !RestoreTimeAtLeast(primaryEntry.st_mtim, markerEntry.st_mtim)))) {
++        return restoreError;
++    }
++    if (emptyPending && (!binding.complete || !binding.IsBound() ||
++        !IsRestoreDigest(binding.digest) || !binding.Matches(primaryEntry))) {
++        return restoreError;
++    }
++    if (binding.complete && !hasPending && !hasNativeMarker) {
++        BmsRdbOpenCallback callback(config);
++        auto verified = OpenBundleRestoreEvidence(config.dbPath + config.dbName, callback);
++        if (verified == nullptr ||
++            (GetBundleRestoreProof(verified, &primaryEntry) != binding.digest &&
++             GetBundleRestoreProof(verified) != binding.digest)) {
++            return restoreError;
++        }
++        consumer = std::move(verified);
++        return NativeRdb::E_OK;
++    }
++    const auto proof = hasPending ? ReadBundleRestoreProofFd(pending) : std::string();
++    // Pending and uncompleted bound records both require the exact digest.
++    // A legacy identity-only bound record cannot prove the recovered rows.
++    if (resume && (!binding.Matches(primaryEntry) || binding.digest.empty())) {
++        return restoreError;
++    }
++    const std::string &expected = (resume || emptyPending) ? binding.digest : unreplacedPrimary == nullptr ? proof : *unreplacedProof;
++    const bool legacy = !IsRestoreDigest(expected);
++    auto primaryStable = [&] {
++        return SameRestoreObject(AT_FDCWD, config.dbPath.c_str(), databaseDirectory) &&
++            SameRestoreFile(dir, BUNDLE_PRIMARY, primaryEntry) &&
++            FileIsAbsent(dir, BUNDLE_RESTORE_FAILURE) && FileIsAbsent(dir, BUNDLE_RESTORE_TEMP) &&
++            ((healthy && !emptyPending) ||
++                (FileIsAbsent(dir, BUNDLE_RESTORE_INTERRUPTED) && BundleRestoreCheckpointed(dir))) &&
++            (workerLock < 0 || (SameRestoreObject(dir, "lock", lockDirectory) &&
++                SameRestoreFile(lockDir, BUNDLE_RESTORE_LOCK, lockEntry)));
++    };
++    auto pendingStable = [&] {
++        return hasPending ? SameRestoreFile(dir, BUNDLE_RESTORE_PENDING, pendingEntry) :
++            FileIsAbsent(dir, BUNDLE_RESTORE_PENDING);
++    };
++    auto markerStable = [&] {
++        return hasNativeMarker ? SameRestoreFile(dir, BUNDLE_RESTORING, markerEntry) :
++            FileIsAbsent(dir, BUNDLE_RESTORING);
++    };
++    if (!primaryStable() || !pendingStable() || !markerStable()) {
++        return restoreError;
++    }
++
++    // First reject bad recovery evidence without invoking a writable open.
++    // The later consumer is independently checked on its own SQLite connection.
++    if (unreplacedPrimary == nullptr || emptyPending) {
++        BmsRdbOpenCallback callback(config);
++        const auto evidence = OpenBundleRestoreEvidence(config.dbPath + config.dbName, callback);
++        if (expected.empty() || evidence == nullptr || !CheckRecoveredBundleIntegrity(evidence, primaryEntry) ||
++            GetBundleRestoreProof(evidence, &primaryEntry, legacy) != expected || !primaryStable() ||
++            !pendingStable() || !markerStable()) {
++            return restoreError;
++        }
++    }
++
++    // O_PATH pins the inode without opening it for I/O. Closing a regular
++    // descriptor here could release the live SQLite connection's POSIX locks.
++    const int replica = emptyPending ? openat(dir, BUNDLE_REPLICA, O_PATH | O_NOFOLLOW | O_CLOEXEC) : -1;
++    ScopeGuard closeReplica([replica] {
++        if (replica >= 0) {
++            close(replica);
++        }
++    });
++    struct stat replicaEntry {};
++    if (emptyPending && (!TrustedRestoreFile(replica, replicaEntry) ||
++        (replicaEntry.st_dev == primaryEntry.st_dev && replicaEntry.st_ino == primaryEntry.st_ino))) {
++        return NativeRdb::E_DATABASE_BUSY;
++    }
++    std::shared_ptr<std::atomic<bool>> replicaConfirmed;
++
++    // Open the first consumer while both locks and all recovery records remain
++    // in place. The native connection itself confirms the pinned inode.
++    std::shared_ptr<NativeRdb::RdbStore> opened;
++    if (unreplacedPrimary != nullptr && !emptyPending) {
++        opened = consumer;
++    } else {
++        // An asynchronous worker may have replaced connections underneath
++        // the provisional store. The caller only receives the proven open.
++        consumer.reset();
++    }
++    if (opened == nullptr) {
++        NativeRdb::RdbStoreConfig options(config.dbPath + config.dbName);
++        options.SetSecurityLevel(NativeRdb::SecurityLevel::S1);
++        options.SetWriteTime(WRITE_TIMEOUT);
++        options.SetCreateNecessary(false);
++        options.SetAllowRebuild(false);
++        options.SetHaMode(NativeRdb::HAMode::MAIN_REPLICA);
++        options.SetScalarFunction("bms_restore_expected_primary", 2, [primaryEntry](const auto &) {
++            return BundlePrimaryIdentity(primaryEntry);
++        });
++        if (emptyPending) {
++            replicaConfirmed = std::make_shared<std::atomic<bool>>(false);
++            // NativeRdb compares function names when reusing a cached store.
++            // A new name forces a fresh HA open and binds the receipt to this call.
++            static std::atomic<uint64_t> receiptSequence{0};
++            options.SetScalarFunction("bms_restore_replica_opened." + std::to_string(++receiptSequence), 2,
++                [proof = std::weak_ptr<std::atomic<bool>>(replicaConfirmed),
++                    expectedReplica = BundlePrimaryIdentity(replicaEntry), expectedDigest = expected](const auto &args) {
++                    if (auto observed = proof.lock(); observed != nullptr && args.size() == 2 &&
++                        args.front() == expectedReplica && args.back() == expectedDigest) {
++                        observed->store(true);
++                    }
++                    return std::string();
++                });
++        }
++        BmsRdbOpenCallback callback(config);
++        int32_t status = NativeRdb::E_OK;
++        opened = NativeRdb::RdbHelper::GetRdbStore(options, -1, callback, status);
++        if (emptyPending && !replicaConfirmed->load()) {
++            return NativeRdb::E_DATABASE_BUSY;
++        }
++        if (status != NativeRdb::E_OK) {
++            return emptyPending ? restoreError : status;
++        }
++    }
++    struct stat afterOpen {};
++    if (opened == nullptr || !TrustedRestoreFile(primary, afterOpen) ||
++        afterOpen.st_dev != primaryEntry.st_dev || afterOpen.st_ino != primaryEntry.st_ino ||
++        !VerifyOpenedBundleIdentity(opened, primaryEntry) || !CheckRecoveredBundleIntegrity(opened, primaryEntry)) {
++        return restoreError;
++    }
++    // OH may initialize the file's security xattr during the verified open.
++    // Rebase metadata only on the pinned fd and still check all row bytes.
++    primaryEntry = afterOpen;
++    if (expected.empty() || GetBundleRestoreProof(opened, &primaryEntry, legacy) != expected ||
++        !VerifyOpenedBundleIdentity(opened, primaryEntry) || fsync(primary) != 0 ||
++        !primaryStable() || !pendingStable() || !markerStable()) {
++        return restoreError;
++    }
++    if (emptyPending) {
++        struct stat replicaAfter {};
++        if (!TrustedRestoreFile(replica, replicaAfter) || replicaAfter.st_size <= 0 ||
++            !SameRestoreObject(dir, BUNDLE_REPLICA, replicaEntry)) {
++            return NativeRdb::E_DATABASE_BUSY;
++        }
++        const auto readback = ReadRestoreBindingFd(boundRecord);
++        if (!BundleRestoreSettled(dir) || !readback.complete || readback.header != binding.header ||
++            readback.digest != binding.digest || !SameRestoreFile(dir, BUNDLE_RESTORE_BOUND, boundEntry) ||
++            !primaryStable() || !pendingStable() || unlinkat(dir, BUNDLE_RESTORE_PENDING, 0) != 0 ||
++            fsync(dir) != 0) {
++            return restoreError;
++        }
++        APP_LOGI("RECOVERED_EMPTY_PENDING_WITH_BOUND_PROOF");
++        consumer = std::move(opened);
++        return NativeRdb::E_OK;
++    }
++    const auto digest = legacy ? GetBundleRestoreProof(opened, &primaryEntry) : expected;
++    if (!IsRestoreDigest(digest)) {
++        return restoreError;
++    }
++    const auto journal = pendingPrefix + BundlePrimaryIdentity(primaryEntry) + "\n" + digest;
++    if (!PublishRestoreRecord(dir, BUNDLE_RESTORE_BOUND_TEMP, BUNDLE_RESTORE_BOUND, journal, true) ||
++        !primaryStable() || !pendingStable() || !markerStable()) {
++        return NativeRdb::E_SQLITE_IOERR;
++    }
++    const char *boundPrefix = healthy ? HEALTHY_BOUND_PREFIX : RESTORE_BOUND_PREFIX;
++    const auto bound = boundPrefix + BundlePrimaryIdentity(primaryEntry) + "\n" + digest;
++    auto finalProof = [&] {
++        return primaryStable() && BundleRestoreSettled(dir) && FileIsAbsent(dir, BUNDLE_RESTORE_PENDING) &&
++            GetBundleRestoreProof(opened, &primaryEntry) == digest && primaryStable();
++    };
++    const bool removedNative = !hasNativeMarker || unlinkat(dir, BUNDLE_RESTORING, 0) == 0;
++    const bool nativeClearDurable = removedNative && fsync(dir) == 0;
++    if (!nativeClearDurable || !primaryStable() || !pendingStable() ||
++        !FileIsAbsent(dir, BUNDLE_RESTORING) || (hasPending && unlinkat(dir, BUNDLE_RESTORE_PENDING, 0) != 0) ||
++        fsync(dir) != 0 || !finalProof() ||
++        !PublishRestoreRecord(dir, BUNDLE_RESTORE_BOUND_TEMP, BUNDLE_RESTORE_BOUND, bound, true) ||
++        !finalProof() ||
++        !PublishRestoreRecord(dir, BUNDLE_RESTORE_BOUND_TEMP, BUNDLE_RESTORE_BOUND,
++            bound + RESTORE_COMPLETION, true)) {
++        (void)PublishRestoreRecord(dir, BUNDLE_RESTORE_BOUND_TEMP, BUNDLE_RESTORE_BOUND, journal, true);
++        if (hasPending && FileIsAbsent(dir, BUNDLE_RESTORE_PENDING)) {
++            (void)PublishRestoreRecord(dir, BUNDLE_RESTORE_TEMP, BUNDLE_RESTORE_PENDING, digest, false);
++        }
++        // Keep the native freeze signal if the pinned primary was replaced.
++        // For the original inode the durable journal authorizes retry without
++        // inventing a repair timestamp that is newer than the repaired database.
++        if (hasNativeMarker && !SameRestoreObject(dir, BUNDLE_PRIMARY, primaryEntry) &&
++            FileIsAbsent(dir, BUNDLE_RESTORING)) {
++            (void)WriteRestoreMarker(dir, BUNDLE_RESTORE_TEMP, BUNDLE_RESTORING, {}, false, false);
++        }
++        return NativeRdb::E_SQLITE_IOERR;
++    }
++    consumer = std::move(opened);
++    return NativeRdb::E_OK;
++}
++#endif
++
+ const std::unordered_map<int32_t, int32_t> RDB_ERR_MAP = {
+     {NativeRdb::E_OK, ERR_OK},
+     {NativeRdb::E_NOT_SELECT, ERR_APPEXECFWK_DB_SQL_MUST_BE_QUERY_STATEMENT},
+@@ -73,6 +880,55 @@
+ };
+ }
+ 
++#ifdef OH_ADAPTER_ANDROID
++namespace {
++thread_local const BundleInstallRestoreGuard *installRestoreGuard = nullptr;
++}
++
++BundleInstallRestoreGuard::BundleInstallRestoreGuard(const std::string &path)
++{
++    if (installRestoreGuard != nullptr) {
++        admitted_ = installRestoreGuard->Allows(path);
++        return;
++    }
++    dir_ = open(path.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++    // Avoid creating a coordination file on a startup or proof error. The
++    // check after acquiring shared custody is the only admission decision.
++    if (dir_ < 0 || !BundleRestoreClear(dir_) || !BundlePrimaryAvailableForInstall(dir_)) {
++        return;
++    }
++    gate_ = std::make_unique<BundleRestoreGate>();
++    admitted_ = gate_->Acquire(dir_, LOCK_SH) && Allows(path) &&
++        VerifyBundlePrimaryForInstall(dir_, path) && Allows(path);
++    if (admitted_) {
++        installRestoreGuard = this;
++    }
++}
++
++BundleInstallRestoreGuard::~BundleInstallRestoreGuard()
++{
++    if (installRestoreGuard == this) {
++        installRestoreGuard = nullptr;
++    }
++    if (dir_ >= 0) {
++        close(dir_);
++    }
++}
++
++const BundleInstallRestoreGuard *BundleInstallRestoreGuard::Current()
++{
++    return installRestoreGuard;
++}
++
++bool BundleInstallRestoreGuard::Allows(const std::string &path) const
++{
++    struct stat held {}, named {};
++    return gate_ != nullptr && fstat(dir_, &held) == 0 && lstat(path.c_str(), &named) == 0 &&
++        held.st_dev == named.st_dev && held.st_ino == named.st_ino && gate_->Matches(dir_) &&
++        BundleRestoreClear(dir_) && BundlePrimaryAvailableForInstall(dir_);
++}
++#endif
++
+ std::mutex RdbDataManager::restoreRdbMapMutex_;
+ std::unordered_map<std::string, std::mutex> RdbDataManager::restoreRdbMap_;
+ 
+@@ -113,11 +969,151 @@
+ ErrCode RdbDataManager::GetRdbStoreFromNative()
+ {
++#ifdef OH_ADAPTER_ANDROID
++    bool resetBmsSecurity = false;
++    ScopeGuard resetAfterOpen([&] {
++        if (resetBmsSecurity) {
++            InstalldClient::GetInstance()->ResetBmsDBSecurity();
++        }
++    });
++#endif
+     auto &mutex = GetRdbRestoreMutex(bmsRdbConfig_.dbName);
+     std::lock_guard<std::mutex> restoreLock(mutex);
++#ifdef OH_ADAPTER_ANDROID
++    std::optional<BundleInstallRestoreGuard> coldOpenGuard;
++    const bool bundleDb = bmsRdbConfig_.dbName == ServiceConstants::BUNDLE_RDB_NAME;
++    const auto *sharedGuard = bundleDb ? BundleInstallRestoreGuard::Current() : nullptr;
++    if (sharedGuard != nullptr && !sharedGuard->Allows(bmsRdbConfig_.dbPath)) {
++        return NativeRdb::E_DATABASE_BUSY;
++    }
++    const int bundleDir = bundleDb
++        ? open(bmsRdbConfig_.dbPath.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
++    const int directoryError = bundleDir < 0 ? errno : 0;
++    ScopeGuard closeBundleDir([&] {
++        if (bundleDir >= 0) {
++            close(bundleDir);
++        }
++    });
++    bool restorePending = false;
++    bool emptyReplica = false;
++    BundleRestoreGate openGate;
++    struct stat originalPrimary {};
++    int primaryFd = -1;
++    ScopeGuard closePrimary([&] {
++        if (primaryFd >= 0) {
++            close(primaryFd);
++        }
++    });
++    std::string restoreProof;
++    std::string primaryProof;
++    if (bundleDb) {
++        bundleRestoreBlocked_ = true;
++    }
++    const bool hasReplica = sharedGuard == nullptr && bundleDir >= 0 && !FileIsAbsent(bundleDir, BUNDLE_REPLICA);
++    const int openMode = hasReplica ? LOCK_EX : LOCK_SH;
++    if (bundleDb && sharedGuard == nullptr) {
++        if (bundleDir < 0 && directoryError != ENOENT) {
++            return NativeRdb::E_SQLITE_IOERR;
++        }
++        rdbStore_.reset();
++        if (bundleDir >= 0 && !openGate.Acquire(bundleDir, openMode)) {
++            if (!hasReplica) {
++                return NativeRdb::E_DATABASE_BUSY;
++            }
++            openGate.Release();
++            // Main permits a healthy cache miss under an installer's shared lease.
++            coldOpenGuard.emplace(bmsRdbConfig_.dbPath);
++            if (!*coldOpenGuard) {
++                return NativeRdb::E_DATABASE_BUSY;
++            }
++            sharedGuard = BundleInstallRestoreGuard::Current();
++        }
++    }
++    if (bundleDb && sharedGuard == nullptr) {
++        // A replica may have appeared while opening the gate. Its proof must
++        // be read with exclusive ownership on the next attempt.
++        if (bundleDir >= 0 && !hasReplica && !FileIsAbsent(bundleDir, BUNDLE_REPLICA)) {
++            return NativeRdb::E_DATABASE_BUSY;
++        }
++        if (bundleDir >= 0 && (!FileIsAbsent(bundleDir, BUNDLE_RESTORE_PENDING) ||
++            ReadRestoreBinding(bundleDir).IsPending())) {
++            // FinishBundleRestore takes the gate and rechecks the pending evidence.
++            openGate.Release();
++            const auto status = FinishBundleRestore(bundleDir, bmsRdbConfig_, rdbStore_);
++            bundleRestoreBlocked_ = status != NativeRdb::E_OK;
++            return status;
++        }
++        if (bundleDir >= 0 && (!BundleRestoreSettled(bundleDir) || !BundleRestoreBound(bundleDir, true))) {
++            return NativeRdb::E_SQLITE_CORRUPT;
++        }
++        // A completed binding alone cannot distinguish ordinary state from
++        // an empty marker unlinked just before a directory sync failed.
++        if (bundleDir >= 0 && !FileIsAbsent(bundleDir, BUNDLE_RESTORE_BOUND) && fsync(bundleDir) != 0) {
++            return NativeRdb::E_SQLITE_IOERR;
++        }
++        if (bundleDir >= 0 && !FileIsAbsent(bundleDir, BUNDLE_REPLICA)) {
++            if (openMode != LOCK_EX) {
++                return NativeRdb::E_DATABASE_BUSY;
++            }
++            // Keep the original inode pinned across native open. A replacement
++            // cannot silently inherit its identity through inode reuse.
++            primaryFd = openat(bundleDir, "bmsdb.db", O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
++            if (primaryFd < 0 ? errno != ENOENT :
++                (fstat(primaryFd, &originalPrimary) != 0 || !S_ISREG(originalPrimary.st_mode))) {
++                return NativeRdb::E_SQLITE_IOERR;
++            }
++            BmsRdbOpenCallback callback(bmsRdbConfig_);
++            std::shared_ptr<NativeRdb::RdbStore> primaryEvidence;
++            if (primaryFd >= 0) {
++                primaryEvidence = OpenBundleRestoreEvidence(bmsRdbConfig_.dbPath + bmsRdbConfig_.dbName, callback);
++                primaryProof = GetBundleRestoreProof(primaryEvidence, &originalPrimary);
++            }
++            restoreProof = GetBundleRestoreProof(
++                OpenBundleRestoreEvidence(bmsRdbConfig_.dbPath + "/" + BUNDLE_REPLICA, callback),
++                nullptr, false, &emptyReplica);
++            if (emptyReplica) {
++                // An empty replica cannot authorize repair. An independently
++                // verified primary, including a new empty database, can open normally.
++                if (!IsRestoreDigest(primaryProof) ||
++                    !CheckRecoveredBundleIntegrity(primaryEvidence, originalPrimary) ||
++                    !SameRestoreObject(bundleDir, BUNDLE_PRIMARY, originalPrimary)) {
++                    return NativeRdb::E_SQLITE_IOERR;
++                }
++            } else {
++                if (!IsRestoreDigest(restoreProof) ||
++                    !PublishRestoreRecord(bundleDir, BUNDLE_RESTORE_TEMP, BUNDLE_RESTORE_PENDING,
++                    restoreProof, false)) {
++                    return NativeRdb::E_SQLITE_IOERR;
++                }
++                restorePending = true;
++                // Native repair takes this gate itself and requires the durable record.
++                openGate.Release();
++            }
++        }
++    }
++#endif
+     NativeRdb::RdbStoreConfig rdbStoreConfig(bmsRdbConfig_.dbPath + bmsRdbConfig_.dbName);
+     rdbStoreConfig.SetSecurityLevel(NativeRdb::SecurityLevel::S1);
+     rdbStoreConfig.SetWriteTime(WRITE_TIMEOUT);
++#ifdef OH_ADAPTER_ANDROID
++    rdbStoreConfig.SetAllowRebuild(!bundleDb);
++    // This authorization lives only for this invocation. A cached store
++    // must not start another native repair of a pending recovery.
++    const auto recoveryOpen = std::make_shared<bool>(true);
++    if (emptyReplica) {
++        rdbStoreConfig.SetCreateNecessary(false);
++        rdbStoreConfig.SetScalarFunction("bms_restore_expected_primary", 2, [originalPrimary](const auto &) {
++            return BundlePrimaryIdentity(originalPrimary);
++        });
++    }
++    if (bundleDb && sharedGuard == nullptr && restorePending) {
++        rdbStoreConfig.SetScalarFunction("bms_restore_begin", 0,
++            [lease = std::weak_ptr<bool>(recoveryOpen)](const auto &) {
++                return lease.expired() ? std::string() : std::string("1");
++            });
++    }
++#else
+     rdbStoreConfig.SetAllowRebuild(true);
++#endif
+     rdbStoreConfig.SetHaMode(NativeRdb::HAMode::MAIN_REPLICA);
+     // for check db exist or not
+     bool isNewDb = false;
+@@ -132,10 +1128,21 @@
+     }
+     int32_t errCode = NativeRdb::E_OK;
+     BmsRdbOpenCallback bmsRdbOpenCallback(bmsRdbConfig_);
+-    rdbStore_ = NativeRdb::RdbHelper::GetRdbStore(
+-        rdbStoreConfig,
+-        bmsRdbConfig_.version,
+-        bmsRdbOpenCallback, errCode);
++    auto openStore = [&] {
++        return NativeRdb::RdbHelper::GetRdbStore(rdbStoreConfig, bmsRdbConfig_.version, bmsRdbOpenCallback, errCode);
++    };
++    rdbStore_ = openStore();
++#ifdef OH_ADAPTER_ANDROID
++    if (bundleDb && sharedGuard == nullptr && rdbStore_ == nullptr && errCode == NativeRdb::E_SQLITE_CORRUPT) {
++        if (bundleDir < 0 || (!restorePending &&
++            (!IsRestoreDigest(restoreProof) || !MarkBundleRestorePending(bundleDir, restoreProof)))) {
++            return NativeRdb::E_SQLITE_IOERR;
++        }
++        restorePending = true;
++        rdbStoreConfig.SetAllowRebuild(true);
++        rdbStore_ = openStore();
++    }
++#endif
+     if (rdbStore_ == nullptr) {
+         APP_LOGE("GetRdbStore failed, errCode:%{public}d", errCode);
+         SendDbErrorEvent(bmsRdbConfig_.dbName, static_cast<int32_t>(DB_OPERATION_TYPE::OPEN), errCode);
+@@ -146,20 +1153,92 @@
+     }
+     CheckSystemSizeAndHisysEvent(bmsRdbConfig_.dbPath, bmsRdbConfig_.dbName);
+     bool isNeedRebuildDb = false;
+-    if (!isInitial_) {
++    if (!isInitial_
++#ifdef OH_ADAPTER_ANDROID
++        && !bundleDb
++#endif
++    ) {
+         isNeedRebuildDb = RdbIntegrityCheckNeedRestore();
+         isInitial_ = true;
+     }
+     NativeRdb::RebuiltType rebuildType = NativeRdb::RebuiltType::NONE;
+     int32_t rebuildCode = rdbStore_->GetRebuilt(rebuildType);
++#ifdef OH_ADAPTER_ANDROID
++    if (bundleDb && rebuildCode != NativeRdb::E_OK) {
++        if (sharedGuard != nullptr) {
++            rdbStore_.reset();
++        }
++        return rebuildCode;
++    }
++    if (sharedGuard != nullptr) {
++        // A shared cold open cannot start or finish recovery while holding
++        // its shared lease. Only a normal, usable open is eligible.
++        if (rebuildType != NativeRdb::RebuiltType::NONE ||
++            !sharedGuard->Allows(bmsRdbConfig_.dbPath)) {
++            rdbStore_.reset();
++            return NativeRdb::E_DATABASE_BUSY;
++        }
++        resetBmsSecurity = isNewDb;
++        bundleRestoreBlocked_ = false;
++        return ERR_OK;
++    }
++#endif
+     if (isNewDb || rebuildType == NativeRdb::RebuiltType::REPAIRED) {
+         APP_LOGI("rdb repaired, reset rdb file");
++#ifdef OH_ADAPTER_ANDROID
++        resetBmsSecurity = true;
++#else
+         InstalldClient::GetInstance()->ResetBmsDBSecurity();
++#endif
+     }
++#ifdef OH_ADAPTER_ANDROID
++    struct stat openedPrimary {};
++    const bool primaryReplaced = primaryFd >= 0 &&
++        (fstatat(bundleDir, "bmsdb.db", &openedPrimary, AT_SYMLINK_NOFOLLOW) != 0 ||
++         originalPrimary.st_dev != openedPrimary.st_dev || originalPrimary.st_ino != openedPrimary.st_ino);
++    const bool restoreMissingPrimary = bundleDb && restorePending && isNewDb && primaryFd < 0 &&
++        rebuildType == NativeRdb::RebuiltType::NONE;
++    if (bundleDb && (rebuildType == NativeRdb::RebuiltType::REPAIRED ||
++        (bundleDir >= 0 && !BundleRestoreSettled(bundleDir)) ||
++        (rebuildType == NativeRdb::RebuiltType::NONE && restorePending && primaryReplaced))) {
++        // REPAIRED can mean "queued". It can also survive on a cached
++        // handle after a successful copy, so settle only by reading it back.
++        if (!restorePending && (bundleDir < 0 || !IsRestoreDigest(restoreProof) ||
++            !MarkBundleRestorePending(bundleDir, restoreProof))) {
++            return NativeRdb::E_SQLITE_IOERR;
++        }
++        openGate.Release();
++        const auto status = FinishBundleRestore(bundleDir, bmsRdbConfig_, rdbStore_);
++        bundleRestoreBlocked_ = status != NativeRdb::E_OK;
++        return status;
++    }
++    if (bundleDb && !isInitial_) {
++        isNeedRebuildDb = RdbIntegrityCheckNeedRestore();
++        isInitial_ = true;
++    }
++    // Exchange is deliberately suppressed with the pending marker in place.
++    // A primary created by this open must take the authorized restore path.
++    isNeedRebuildDb = isNeedRebuildDb || restoreMissingPrimary;
++#endif
+     if (rebuildType == NativeRdb::RebuiltType::REBUILT || isNeedRebuildDb) {
++#ifdef OH_ADAPTER_ANDROID
++        if (bundleDb && !restorePending) {
++            if (bundleDir < 0 || !IsRestoreDigest(restoreProof) || !MarkBundleRestorePending(bundleDir, restoreProof)) {
++                return NativeRdb::E_SQLITE_IOERR;
++            }
++            restorePending = true;
++        }
++        openGate.Release();
++#endif
+         APP_LOGI("start %{public}s restore ret %{public}d, type:%{public}d", bmsRdbConfig_.dbName.c_str(),
+             rebuildCode, static_cast<int32_t>(rebuildType));
+         int32_t restoreRet = rdbStore_->Restore("");
++#ifdef OH_ADAPTER_ANDROID
++        if (bundleDb && restoreRet == NativeRdb::E_OK) {
++            restoreRet = FinishBundleRestore(bundleDir, bmsRdbConfig_, rdbStore_);
++            bundleRestoreBlocked_ = restoreRet != NativeRdb::E_OK;
++        }
++#endif
+         if (restoreRet != NativeRdb::E_OK) {
+             APP_LOGE("rdb restore failed ret:%{public}d", restoreRet);
+         } else {
+@@ -169,13 +1248,40 @@
+         SendDbErrorEvent(bmsRdbConfig_.dbName, static_cast<int32_t>(DB_OPERATION_TYPE::REBUILD), rebuildCode);
+         return restoreRet;
+     }
++#ifdef OH_ADAPTER_ANDROID
++    if (bundleDb) {
++        if (emptyReplica && (!VerifyOpenedBundleIdentity(rdbStore_, originalPrimary) ||
++            GetBundleRestoreProof(rdbStore_, &originalPrimary) != primaryProof ||
++            !SameRestoreObject(bundleDir, BUNDLE_PRIMARY, originalPrimary) ||
++            !FileIsAbsent(bundleDir, BUNDLE_RESTORE_PENDING) || !BundleRestoreSettled(bundleDir))) {
++            return NativeRdb::E_SQLITE_IOERR;
++        }
++        if (restorePending) {
++            const auto status = FinishBundleRestore(bundleDir, bmsRdbConfig_, rdbStore_, &originalPrimary, &primaryProof);
++            bundleRestoreBlocked_ = status != NativeRdb::E_OK;
++            return status;
++        }
++        bundleRestoreBlocked_ = false;
++    }
++#endif
+     return ERR_OK;
+ }
+ 
+ std::shared_ptr<NativeRdb::RdbStore> RdbDataManager::GetRdbStore(ErrCode &result)
+ {
+     std::lock_guard<std::mutex> lock(rdbMutex_);
++#ifdef OH_ADAPTER_ANDROID
++    const auto *installGuard = bmsRdbConfig_.dbName == ServiceConstants::BUNDLE_RDB_NAME
++        ? BundleInstallRestoreGuard::Current() : nullptr;
++    if (installGuard != nullptr && !installGuard->Allows(bmsRdbConfig_.dbPath)) {
++        result = ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++        return nullptr;
++    }
++    if (rdbStore_ == nullptr || bundleRestoreBlocked_ ||
++        (bmsRdbConfig_.dbName == ServiceConstants::BUNDLE_RDB_NAME && !BundleRestoreClear(bmsRdbConfig_.dbPath))) {
++#else
+     if (rdbStore_ == nullptr) {
++#endif
+         result = GetRdbStoreFromNative();
+     }
+     auto it = RDB_ERR_MAP.find(result);
+@@ -185,12 +1291,64 @@
+         result = ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
+     }
+ 
++#ifdef OH_ADAPTER_ANDROID
++    // OH can leave a queryable empty handle even when Restore failed.
++    if (bundleRestoreBlocked_) {
++        return nullptr;
++    }
++#endif
+     if (rdbStore_ != nullptr) {
+         DelayCloseRdbStore();
+     }
+     return rdbStore_;
+ }
+ 
++#ifdef OH_ADAPTER_ANDROID
++std::shared_ptr<NativeRdb::RdbStore> RdbDataManager::GetRdbStoreForWrite(ErrCode &result,
++    BundleRestoreGate &gate)
++{
++    if (bmsRdbConfig_.dbName != ServiceConstants::BUNDLE_RDB_NAME) {
++        return GetRdbStore(result);
++    }
++    const auto *installGuard = BundleInstallRestoreGuard::Current();
++    // A writer may not complete pending recovery on its way to a write.
++    if (!(installGuard != nullptr ? installGuard->Allows(bmsRdbConfig_.dbPath) :
++        BundleRestoreClear(bmsRdbConfig_.dbPath))) {
++        result = ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++        return nullptr;
++    }
++    auto store = GetRdbStore(result);
++    if (store == nullptr) {
++        return nullptr;
++    }
++    const int dir = installGuard != nullptr ? installGuard->Directory() :
++        open(bmsRdbConfig_.dbPath.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++    ScopeGuard closeDir([dir, installGuard] {
++        if (installGuard == nullptr && dir >= 0) {
++            close(dir);
++        }
++    });
++    // Reuse the exact lease that admitted a synchronous installer. Other
++    // writers take their own gate across the write and all insert retries.
++    const bool permitted = installGuard != nullptr ? installGuard->Allows(bmsRdbConfig_.dbPath) :
++        dir >= 0 && gate.Acquire(dir, LOCK_SH) && BundleRestoreClear(dir);
++    if (!permitted) {
++        result = ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++        return nullptr;
++    }
++    if (!FileIsAbsent(dir, BUNDLE_RESTORE_BOUND)) {
++        struct stat entry {};
++        if (fstatat(dir, BUNDLE_PRIMARY, &entry, AT_SYMLINK_NOFOLLOW) != 0 ||
++            !ReadRestoreBinding(dir).Matches(entry) ||
++            !VerifyOpenedBundleIdentity(store, entry)) {
++            result = ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
++            return nullptr;
++        }
++    }
++    return store;
++}
++#endif
++
+ void RdbDataManager::CheckSystemSizeAndHisysEvent(const std::string &path, const std::string &fileName)
+ {
+     if (!CheckIsSatisfyTime()) {
+@@ -224,7 +1382,12 @@
+ {
+     APP_LOGD("InsertData start");
+     ErrCode ret = ERR_OK;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    auto rdbStore = GetRdbStoreForWrite(ret, gate);
++#else
+     auto rdbStore = GetRdbStore(ret);
++#endif
+     if (rdbStore == nullptr) {
+         APP_LOGE("RdbStore is null");
+         return false;
+@@ -242,7 +1405,12 @@
+ {
+     APP_LOGD("InsertData start");
+     ErrCode ret = ERR_OK;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    auto rdbStore = GetRdbStoreForWrite(ret, gate);
++#else
+     auto rdbStore = GetRdbStore(ret);
++#endif
+     if (rdbStore == nullptr) {
+         APP_LOGE("RdbStore is null");
+         return ret;
+@@ -259,7 +1427,12 @@
+ {
+     APP_LOGD("InsertData start");
+     ErrCode ret = ERR_OK;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    auto rdbStore = GetRdbStoreForWrite(ret, gate);
++#else
+     auto rdbStore = GetRdbStore(ret);
++#endif
+     if (rdbStore == nullptr) {
+         APP_LOGE("RdbStore is null");
+         return false;
+@@ -274,7 +1447,12 @@
+ {
+     APP_LOGD("BatchInsert start");
+     ErrCode ret = ERR_OK;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    auto rdbStore = GetRdbStoreForWrite(ret, gate);
++#else
+     auto rdbStore = GetRdbStore(ret);
++#endif
+     if (rdbStore == nullptr) {
+         APP_LOGE("RdbStore is null");
+         return false;
+@@ -287,7 +1465,12 @@
+ {
+     APP_LOGD("UpdateData start");
+     ErrCode ret = ERR_OK;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    auto rdbStore = GetRdbStoreForWrite(ret, gate);
++#else
+     auto rdbStore = GetRdbStore(ret);
++#endif
+     if (rdbStore == nullptr) {
+         APP_LOGE("RdbStore is null");
+         return false;
+@@ -308,7 +1491,12 @@
+ {
+     APP_LOGD("UpdateData start");
+     ErrCode ret = ERR_OK;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    auto rdbStore = GetRdbStoreForWrite(ret, gate);
++#else
+     auto rdbStore = GetRdbStore(ret);
++#endif
+     if (rdbStore == nullptr) {
+         APP_LOGE("RdbStore is null");
+         return false;
+@@ -327,7 +1515,12 @@
+ {
+     APP_LOGD("UpdateOrInsertData start");
+     ErrCode ret = ERR_OK;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    auto rdbStore = GetRdbStoreForWrite(ret, gate);
++#else
+     auto rdbStore = GetRdbStore(ret);
++#endif
+     if (rdbStore == nullptr) {
+         APP_LOGE("RdbStore is null");
+         return false;
+@@ -351,7 +1544,12 @@
+ {
+     APP_LOGD("DeleteData start");
+     ErrCode ret = ERR_OK;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    auto rdbStore = GetRdbStoreForWrite(ret, gate);
++#else
+     auto rdbStore = GetRdbStore(ret);
++#endif
+     if (rdbStore == nullptr) {
+         APP_LOGE("RdbStore is null");
+         return false;
+@@ -367,7 +1565,12 @@
+ bool RdbDataManager::DeleteData(const NativeRdb::AbsRdbPredicates &absRdbPredicates)
+ {
+     ErrCode ret = ERR_OK;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    auto rdbStore = GetRdbStoreForWrite(ret, gate);
++#else
+     auto rdbStore = GetRdbStore(ret);
++#endif
+     if (rdbStore == nullptr) {
+         APP_LOGE("RdbStore is null");
+         return false;
+@@ -438,6 +1641,11 @@
+ 
+ bool RdbDataManager::QueryAllData(std::map<std::string, std::string> &datas)
+ {
++    return QueryAllData(datas, false);
++}
++
++bool RdbDataManager::QueryAllData(std::map<std::string, std::string> &datas, bool acceptEmpty)
++{
+     APP_LOGD("QueryAllData start");
+     ErrCode ret = ERR_OK;
+     auto rdbStore = GetRdbStore(ret);
+@@ -447,14 +1655,65 @@
+     }
+ 
+     NativeRdb::AbsRdbPredicates absRdbPredicates(bmsRdbConfig_.tableName);
+-    auto absSharedResultSet = rdbStore->QueryByStep(absRdbPredicates, std::vector<std::string>());
++    std::shared_ptr<NativeRdb::ResultSet> absSharedResultSet;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    if (bmsRdbConfig_.dbName == ServiceConstants::BUNDLE_RDB_NAME &&
++        bmsRdbConfig_.tableName == "installed_bundle") {
++        const auto *installGuard = BundleInstallRestoreGuard::Current();
++        const int dir = installGuard != nullptr ? installGuard->Directory() :
++            open(bmsRdbConfig_.dbPath.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
++        if (dir < 0) {
++            return false;
++        }
++        ScopeGuard closeDir([dir, installGuard] {
++            if (installGuard == nullptr) {
++                close(dir);
++            }
++        });
++        if (!(installGuard != nullptr ? installGuard->Allows(bmsRdbConfig_.dbPath) :
++            gate.Acquire(dir, LOCK_SH) && BundleRestoreClear(dir))) {
++            return false;
++        }
++        if (!FileIsAbsent(dir, BUNDLE_RESTORE_BOUND)) {
++            struct stat entry {};
++            if (fstatat(dir, BUNDLE_PRIMARY, &entry, AT_SYMLINK_NOFOLLOW) != 0 ||
++                !ReadRestoreBinding(dir).Matches(entry) ||
++                !VerifyOpenedBundleIdentity(rdbStore, entry)) {
++                return false;
++            }
++            // Bind the row query as well as the store: the native pool may
++            // pick a different SQLite reader for a subsequent statement.
++            absSharedResultSet = rdbStore->QueryByStep("SELECT KEY, VALUE FROM installed_bundle WHERE " +
++                BundleIdentityPredicate(entry), NativeRdb::RdbStore::Values{}, false);
++            if (absSharedResultSet == nullptr) {
++                return false;
++            }
++        }
++    }
++#endif
+     if (absSharedResultSet == nullptr) {
++        absSharedResultSet = rdbStore->QueryByStep(absRdbPredicates, std::vector<std::string>());
++    }
++    if (absSharedResultSet == nullptr) {
+         APP_LOGE("absSharedResultSet failed");
+         return false;
+     }
+     ScopeGuard stateGuard([&] { absSharedResultSet->Close(); });
+ 
+-    if (absSharedResultSet->GoToFirstRow() != NativeRdb::E_OK) {
++    auto recoveryClear = [&] {
++#ifdef OH_ADAPTER_ANDROID
++        if (bmsRdbConfig_.dbName == ServiceConstants::BUNDLE_RDB_NAME) {
++            return BundleRestoreClear(bmsRdbConfig_.dbPath);
++        }
++#endif
++        return true;
++    };
++    auto rowStatus = absSharedResultSet->GoToFirstRow();
++    if (rowStatus != NativeRdb::E_OK) {
++        if (acceptEmpty && rowStatus == NativeRdb::E_ROW_OUT_RANGE) {
++            return recoveryClear();
++        }
+         APP_LOGE("GoToFirstRow failed");
+         return false;
+     }
+@@ -473,8 +1732,9 @@
+         }
+ 
+         datas.emplace(key, value);
+-    } while (absSharedResultSet->GoToNextRow() == NativeRdb::E_OK);
+-    return !datas.empty();
++        rowStatus = absSharedResultSet->GoToNextRow();
++    } while (rowStatus == NativeRdb::E_OK);
++    return recoveryClear() && (acceptEmpty ? rowStatus == NativeRdb::E_ROW_OUT_RANGE : !datas.empty());
+ }
+ 
+ bool RdbDataManager::CreateTable()
+@@ -489,7 +1749,12 @@
+         createTableSql = bmsRdbConfig_.createTableSql;
+     }
+     ErrCode ret = ERR_OK;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    auto rdbStore = GetRdbStoreForWrite(ret, gate);
++#else
+     auto rdbStore = GetRdbStore(ret);
++#endif
+     if (rdbStore == nullptr) {
+         APP_LOGE("RdbStore is null");
+         return false;
+@@ -511,7 +1776,12 @@
+ bool RdbDataManager::ExecuteSql()
+ {
+     ErrCode ret = ERR_OK;
++#ifdef OH_ADAPTER_ANDROID
++    BundleRestoreGate gate;
++    auto rdbStore = GetRdbStoreForWrite(ret, gate);
++#else
+     auto rdbStore = GetRdbStore(ret);
++#endif
+     if (rdbStore == nullptr) {
+         APP_LOGE("RdbStore is null");
+         return false;

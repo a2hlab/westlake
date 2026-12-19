@@ -1,0 +1,86 @@
+# oh-shim patch 0016 - B1 trims in
+# render_service_client/core/ui/rs_ui_context_manager.cpp
+#
+# The manager TU (light includes) joins the set because rs_transaction.cpp
+# references Instance/MutableInstance/GetRSUIContext/
+# StartCloseSyncTransactionFallbackTask. Two members would drag the client
+# library back in and are cut:
+#   1. CreateRSUIContext: body replaced with loud ROSEN_LOGE + nullptr. The
+#      'new RSUIContext(token, remote)' would need rs_ui_context.cpp - the
+#      ArkUI multi-instance client tree. GetRSUIContext then always misses
+#      (empty map), which is the honest state: this process has no
+#      RSUIContext instances.
+#   2. GetRandomUITaskRunnerCtx: deleted outright - sole reference to the
+#      non-inline RSUIContext::HasTaskRunner, zero callers in this set,
+#      non-virtual so no vtable obligation.
+# Restored 2026-11-05 on OH 7.0.0.39 (CreateRSUIContext gained the
+# connectToRenderRemote parameter; the .39-new PostUITask / RemoveUITask use
+# handler_ only and stay).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_client/core/ui/rs_ui_context_manager.cpp
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_client/core/ui/rs_ui_context_manager.cpp
+@@ -58,33 +58,15 @@
+ 
+ std::shared_ptr<RSUIContext> RSUIContextManager::CreateRSUIContext(sptr<IRemoteObject>& connectToRenderRemote)
+ {
+-    if (!isMultiInstanceOpen_ || !g_instanceValid.load()) {
+-        return nullptr;
+-    }
+-    std::unique_lock<std::mutex> lock(mutex_);
+-    // 针对分离渲染，每个进程只会生成一个rsUIContext
+-    if (hasCreateRSUIContext_ && (isDividedRender_ || !RSSystemProperties::IsSceneBoardEnabled())) {
+-        for (const auto &[_, ctx] : rsUIContextMap_) {
+-            return ctx;
+-        }
+-    }
+-    int32_t tid = gettid();
+-    uint64_t token = GenerateToken(tid);
+-    auto iter = rsUIContextMap_.find(token);
+-    if (iter != rsUIContextMap_.end()) {
+-        ROSEN_LOGW("RSUIContextManager::CreateRSUIContext: context token %{public}" PRIu64 " already exists", token);
+-        return iter->second;
+-    }
+-    auto newContext = std::shared_ptr<RSUIContext>(new RSUIContext(token, connectToRenderRemote));
+-    rsUIContextMap_[token] = newContext;
+-    if (isDividedRender_ || !RSSystemProperties::IsSceneBoardEnabled()) {
+-        hasCreateRSUIContext_ = true;
+-        auto transactionProxy = RSTransactionProxy::GetInstance();
+-        if (auto rsRenderInterface = newContext->GetRSRenderInterface()) {
+-            transactionProxy->SetRSRenderPipelineClient(rsRenderInterface->GetRSRenderPipelineClient());
+-        }
+-    }
+-    return newContext;
++    // oh-shim (adapter) B1 trim: multi-instance RSUIContext is the ArkUI client
++    // library face (the RSUIContext ctor drags rs_ui_context.cpp and with it the
++    // modifier/command node tree). Not ported; loud failure keeps the gap
++    // visible. rs_transaction.cpp only reaches contexts through GetRSUIContext,
++    // which now always misses.
++    (void)connectToRenderRemote;
++    ROSEN_LOGE("RSUIContextManager::CreateRSUIContext not supported in oh-shim "
++        "(multi-instance RSUIContext not ported)");
++    return nullptr;
+ }
+ 
+ const std::shared_ptr<RSUIContext> RSUIContextManager::GetRSUIContext(uint64_t token) const
+@@ -122,22 +104,6 @@
+     return (static_cast<uint64_t>(tid) << 32) | instanceIdCounter_; // 32 for 64-bit unsignd number shift
+ }
+ 
+-std::shared_ptr<RSUIContext> RSUIContextManager::GetRandomUITaskRunnerCtx() const
+-{
+-    if (!isMultiInstanceOpen_ || !g_instanceValid.load()) {
+-        return nullptr;
+-    }
+-    std::unique_lock<std::mutex> lock(mutex_);
+-    for (const auto& [_, ctx] : rsUIContextMap_) {
+-        if (ctx->HasTaskRunner()) {
+-            return ctx;
+-        }
+-    }
+-    RS_LOGE("RSUIContextManager::GetRandomUITaskRunnerCtx: get task runner failed, size of ContextMap:%{public}zu",
+-        rsUIContextMap_.size());
+-    return nullptr;
+-}
+-
+ void RSUIContextManager::CloseAllSyncTransaction(const uint64_t syncId) const
+ {
+     std::unique_lock<std::mutex> lock(mutex_);

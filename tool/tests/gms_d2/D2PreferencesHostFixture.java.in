@@ -1,0 +1,180 @@
+import java.io.File;
+import java.io.IOException;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.function.BooleanSupplier;
+
+final class D2PreferencesHostFixture {
+    public static void main(String[] args) throws Exception {
+        String mode = args.length > 0 ? args[0] : "ravenwood-strict";
+        String libPath = System.getProperty("test.ravenwood.jni");
+        if (libPath == null || libPath.isEmpty()) {
+            throw new AssertionError("missing -Dtest.ravenwood.jni native library path");
+        }
+        System.load(libPath);
+        android.platform.test.ravenwood.RavenwoodStrictBridge.initialize();
+
+        if ("ravenwood-strict".equals(mode)) {
+            // Positive control: strict Ravenwood MUST deny reading non-allowlisted persist.oh.adapter.gms_d2.
+            boolean denied = false;
+            try {
+                android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", false);
+            } catch (IllegalArgumentException expected) {
+                if (!expected.getMessage().contains("persist.oh.adapter.gms_d2")) {
+                    throw new AssertionError("unexpected IllegalArgumentException: " + expected);
+                }
+                denied = true;
+            }
+            if (!denied) {
+                throw new AssertionError("strict Ravenwood harness did not deny persist.oh.adapter.gms_d2 read");
+            }
+            // Real patched ContextImpl.getSharedPreferences(File, int) -> checkD2StoragePath() -> d2StorageEnabled()
+            // and ContextImpl.getApplicationInfo() must run ordinary default-OFF paths without throwing.
+            File file = new File("host-d2-cache-miss.xml");
+            ContextImpl first = new ContextImpl(20010, "/data/user/0/other.app");
+            SharedPreferencesImpl prefs = (SharedPreferencesImpl) first.getSharedPreferences(file, 0);
+            if (prefs.mFile != file || prefs.mStorageCheck != null || !prefs.loadStarted) {
+                throw new AssertionError("ordinary preferences did not use stock cache-miss inputs");
+            }
+            if (prefs.mRecoveryRootCheck != null) {
+                for (var field : prefs.mRecoveryRootCheck.getClass().getDeclaredFields()) {
+                    if (ContextImpl.class.isAssignableFrom(field.getType())) {
+                        throw new AssertionError("disabled preferences retained originating ContextImpl");
+                    }
+                }
+                throw new AssertionError("disabled preferences stored a recovery callback");
+            }
+            if (prefs != new ContextImpl(20010, "/data/user/0/other.app").getSharedPreferences(file, 0)) {
+                throw new AssertionError("second context did not reuse process cache entry");
+            }
+            ApplicationInfo appInfo = first.getApplicationInfo();
+            if (!"/data/user/0/other.app".equals(appInfo.dataDir)) {
+                throw new AssertionError("default-OFF foreign getApplicationInfo unexpectedly redacted dataDir");
+            }
+            System.out.println("RAVENWOOD STRICT DEFAULT OFF PASS");
+            return;
+        }
+
+        if ("boot-state".equals(mode)) {
+            if (args.length < 2) {
+                throw new AssertionError("boot-state requires expected value (on|off)");
+            }
+            boolean expectOn = "on".equals(args[1]);
+            ContextImpl foreign = new ContextImpl(20010, "/data/user/0/other.app");
+            ApplicationInfo appInfo = foreign.getApplicationInfo();
+            if (expectOn) {
+                if (!ContextImpl.d2StorageEnabled()) {
+                    throw new AssertionError("expected d2StorageEnabled() == true for ON boot");
+                }
+                if (appInfo.dataDir != null || appInfo.credentialProtectedDataDir != null
+                        || appInfo.deviceProtectedDataDir != null) {
+                    throw new AssertionError("expected D2 ON foreign getApplicationInfo() to redact dataDirs");
+                }
+                System.out.println("BOOT STATE ON PASS");
+            } else {
+                if (ContextImpl.d2StorageEnabled()) {
+                    throw new AssertionError("expected d2StorageEnabled() == false for OFF boot");
+                }
+                if (!"/data/user/0/other.app".equals(appInfo.dataDir)) {
+                    throw new AssertionError("expected D2 OFF foreign getApplicationInfo() to preserve dataDir");
+                }
+                File file = new File("host-d2-boot-off.xml");
+                SharedPreferencesImpl prefs = (SharedPreferencesImpl) foreign.getSharedPreferences(file, 0);
+                if (prefs.mStorageCheck != null || prefs.mRecoveryRootCheck != null || !prefs.loadStarted) {
+                    throw new AssertionError("OFF boot preferences did not stay on stock path");
+                }
+                System.out.println("BOOT STATE OFF PASS");
+            }
+            return;
+        }
+
+        throw new AssertionError("unknown mode: " + mode);
+    }
+
+    interface SharedPreferences {}
+    static final class ArrayMap<K, V> extends HashMap<K, V> {}
+
+    static final class Process {
+        static int myUid() { return 10000; }
+    }
+
+    static final class ApplicationInfo {
+        int uid;
+        String dataDir;
+        String credentialProtectedDataDir;
+        String deviceProtectedDataDir;
+
+        ApplicationInfo(int uid, String dataDir) {
+            this.uid = uid;
+            this.dataDir = dataDir;
+            this.credentialProtectedDataDir = dataDir;
+            this.deviceProtectedDataDir = dataDir + "/.device_protected";
+        }
+
+        ApplicationInfo(ApplicationInfo orig) {
+            this.uid = orig.uid;
+            this.dataDir = orig.dataDir;
+            this.credentialProtectedDataDir = orig.credentialProtectedDataDir;
+            this.deviceProtectedDataDir = orig.deviceProtectedDataDir;
+        }
+    }
+
+    static final class LoadedApk {
+        private final ApplicationInfo info;
+        LoadedApk(ApplicationInfo info) { this.info = info; }
+        ApplicationInfo getApplicationInfo() { return info; }
+    }
+
+    static final class SharedPreferencesImpl implements SharedPreferences {
+        File mFile, mBackupFile;
+        int mMode;
+        boolean mLoaded, loadStarted;
+        Object mMap, mThrowable;
+        Runnable mStorageCheck;
+        BooleanSupplier mRecoveryRootCheck;
+
+        static File makeBackupFile(File file) { return new File(file.getPath() + ".bak"); }
+        void startLoadFromDisk() { loadStarted = true; }
+        boolean hasStorageCheck() { return mStorageCheck != null; }
+        void installStorageCheck(Runnable check) { mStorageCheck = check; }
+
+        @CONSTRUCTORS@
+    }
+
+    static final class ContextImpl {
+        private static final ArrayMap<File, SharedPreferencesImpl> CACHE = new ArrayMap<>();
+        private static final Map<File, Runnable> sD2PreferenceChecks = new HashMap<>();
+        private static final Map<File, File> sD2PreferenceAliases = new HashMap<>();
+        private final LoadedApk mPackageInfo;
+
+        ContextImpl(int targetUid, String dataDir) {
+            this.mPackageInfo = new LoadedApk(new ApplicationInfo(targetUid, dataDir));
+        }
+
+        private ArrayMap<File, SharedPreferencesImpl> getSharedPreferencesCacheLocked() { return CACHE; }
+        private boolean isDeviceProtectedStorage() { return false; }
+        private void checkMode(int mode) {}
+        private void credentialProtectedStorageCheck() {}
+        private SharedPreferences finishSharedPreferencesLookup(SharedPreferencesImpl prefs, int mode) {
+            return prefs;
+        }
+
+        private static AssertionError d2Only() { return new AssertionError("D2-only path called while off"); }
+        private void checkD2StorageOwner() { throw d2Only(); }
+        private File getDataDir() { throw d2Only(); }
+        private File d2PreferenceKey(File file) { throw d2Only(); }
+        private File d2PreferenceSpelling(File file) { throw d2Only(); }
+        private File d2PreferencesDataDir() { throw d2Only(); }
+        private File canonicalStoragePath(File file) { throw d2Only(); }
+        private void checkD2PreferenceAliasLocked(File spelling, File key) { throw d2Only(); }
+        private Runnable findD2PreferenceCheckLocked(File key) { throw d2Only(); }
+        private Runnable d2SharedPreferencesCheck(File file) { throw d2Only(); }
+        private void registerD2PreferenceFiles(File key) { throw d2Only(); }
+        private boolean hasD2PreferencesRecoveryRoot(File key) { throw d2Only(); }
+
+        @GET_APP_INFO@
+        @CONTEXT_GATE@
+        @CHECK_STORAGE_PATH@
+        @LOOKUP@
+    }
+}

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Wi-Fi probe, no-permission variant (R-ADP-074 A-1 gate step 7, #146 gate step 8a): no permission at all, so the
+     WifiManager calls that need ACCESS_WIFI_STATE and the ConnectivityManager calls that need ACCESS_NETWORK_STATE
+     must throw SecurityException. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.wifiprobe.noperm">
+
+    <application
+        android:label="WifiProbeNoPerm"
+        android:allowBackup="false">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

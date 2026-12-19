@@ -1,0 +1,130 @@
+# oh-shim patch - B1 trim: drop the HdfSBuf half of
+# drivers/hdf_core/adapter/uhdf2/hdi/src/buffer_util.c
+#
+# The TU has two halves: Allocate/Clone/FreeNativeBufferHandle (:24-117,
+# plain OsalMem code - what HDI::Base::NativeBuffer links against) and the
+# HdfSBuf serializers (:119-230, HdfSbufWrite/ReadNativeBufferHandle) used
+# only by C-API HDF services. Our chain serializes BufferHandle through the
+# C++ Parcel path (native_buffer.cpp MessageParcel), so the HdfSBuf half is
+# dead here and would otherwise drag the whole HdfSBuf implementation in.
+# A future caller resurfaces as a loud link error.
+--- a/drivers/hdf_core/adapter/uhdf2/hdi/src/buffer_util.c
++++ b/drivers/hdf_core/adapter/uhdf2/hdi/src/buffer_util.c
+@@ -115,116 +115,4 @@
+     }
+     OsalMemFree(handle);
+ }
+-
+-bool HdfSbufWriteNativeBufferHandle(struct HdfSBuf *data, const BufferHandle *handle)
+-{
+-    if (data == NULL) {
+-        HDF_LOGE("%{public}s: invalid sbuf", __func__);
+-        return false;
+-    }
+-
+-    if (handle == NULL) {
+-        HDF_LOGE("%{public}s: write invalid handle", __func__);
+-        return false;
+-    }
+-
+-    if (!HdfSbufWriteUint32(data, handle->reserveFds) || !HdfSbufWriteUint32(data, handle->reserveInts) ||
+-        !HdfSbufWriteInt32(data, handle->width) || !HdfSbufWriteInt32(data, handle->stride) ||
+-        !HdfSbufWriteInt32(data, handle->height) || !HdfSbufWriteInt32(data, handle->size) ||
+-        !HdfSbufWriteInt32(data, handle->format) || !HdfSbufWriteUint64(data, handle->usage)) {
+-        HDF_LOGE("%{public}s a lot failed", __func__);
+-        return false;
+-    }
+-
+-    bool validFd = (handle->fd >= 0);
+-    if (!HdfSbufWriteInt8(data, validFd ? 1 : 0)) {
+-        HDF_LOGE("%{public}s: failed to write valid flag of fd", __func__);
+-        return false;
+-    }
+-    if (validFd && !HdfSbufWriteFileDescriptor(data, handle->fd)) {
+-        HDF_LOGE("%{public}s: failed to write fd", __func__);
+-        return false;
+-    }
+-
+-    for (uint32_t i = 0; i < handle->reserveFds; i++) {
+-        if (!HdfSbufWriteFileDescriptor(data, handle->reserve[i])) {
+-            HDF_LOGE("%{public}s: failed to write reserved fd value", __func__);
+-            return false;
+-        }
+-    }
+-    for (uint32_t j = 0; j < handle->reserveInts; j++) {
+-        if (!HdfSbufWriteInt32(data, handle->reserve[handle->reserveFds + j])) {
+-            HDF_LOGE("%{public}s: failed to write reserved integer value", __func__);
+-            return false;
+-        }
+-    }
+-    return true;
+-}
+-
+-static bool ReadReserveData(struct HdfSBuf *data, BufferHandle *handle)
+-{
+-    for (uint32_t i = 0; i < handle->reserveFds; i++) {
+-        handle->reserve[i] = HdfSbufReadFileDescriptor(data);
+-        if (handle->reserve[i] == -1) {
+-            HDF_LOGE("%{public}s: failed to read reserved fd value", __func__);
+-            return false;
+-        }
+-    }
+-    for (uint32_t j = 0; j < handle->reserveInts; j++) {
+-        if (!HdfSbufReadInt32(data, &(handle->reserve[handle->reserveFds + j]))) {
+-            HDF_LOGE("%{public}s: failed to read reserved integer value", __func__);
+-            return false;
+-        }
+-    }
+-    return true;
+-}
+-
+-BufferHandle *HdfSbufReadNativeBufferHandle(struct HdfSBuf *data)
+-{
+-    if (data == NULL) {
+-        HDF_LOGE("%{public}s: invalid sbuf", __func__);
+-        return NULL;
+-    }
+-
+-    uint32_t reserveFds = 0;
+-    uint32_t reserveInts = 0;
+-    if (!HdfSbufReadUint32(data, &reserveFds) || !HdfSbufReadUint32(data, &reserveInts)) {
+-        HDF_LOGE("%{public}s: failed to read reserveFds or reserveInts", __func__);
+-        return NULL;
+-    }
+-
+-    BufferHandle *handle = AllocateNativeBufferHandle(reserveFds, reserveInts);
+-    if (handle == NULL) {
+-        HDF_LOGE("%{public}s: failed to malloc BufferHandle", __func__);
+-        return NULL;
+-    }
+-
+-    if (!HdfSbufReadInt32(data, &handle->width) || !HdfSbufReadInt32(data, &handle->stride) ||
+-        !HdfSbufReadInt32(data, &handle->height) || !HdfSbufReadInt32(data, &handle->size) ||
+-        !HdfSbufReadInt32(data, &handle->format) || !HdfSbufReadUint64(data, &handle->usage)) {
+-        HDF_LOGE("%{public}s: failed to read a lot", __func__);
+-        FreeNativeBufferHandle(handle);
+-        return NULL;
+-    }
+-
+-    bool validFd = false;
+-    if (!HdfSbufReadInt8(data, (int8_t *)&validFd)) {
+-        HDF_LOGE("%{public}s: failed to read valid flag of fd", __func__);
+-        FreeNativeBufferHandle(handle);
+-        return NULL;
+-    }
+-    if (validFd) {
+-        handle->fd = HdfSbufReadFileDescriptor(data);
+-        if (handle->fd == -1) {
+-            HDF_LOGE("%{public}s: failed to read fd", __func__);
+-            FreeNativeBufferHandle(handle);
+-            return NULL;
+-        }
+-    }
+-
+-    if (!ReadReserveData(data, handle)) {
+-        FreeNativeBufferHandle(handle);
+-        return NULL;
+-    }
+-    return handle;
+-}
++

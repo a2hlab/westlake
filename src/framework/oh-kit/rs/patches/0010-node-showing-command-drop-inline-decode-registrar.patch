@@ -1,0 +1,27 @@
+# oh-shim patch - drop the server-side decode registrar in
+# render_service_base/include/command/rs_node_showing_command.h
+#
+# RSNodeGetAnimationsValueFraction carries
+#     static inline RSCommandRegister<commandType, commandSubType, Unmarshalling> registry;
+# (:149) - the third static-inline-in-header link trap in this module (after
+# BrokerDelegator in patches 0005/0006): every TU that includes this header
+# (it arrives via rs_iclient_to_render_connection.h:33, i.e. everywhere)
+# defines the registry, whose initializer takes the address of
+# RSNodeGetAnimationsValueFraction::Unmarshalling - the SERVER-side wire
+# decoder (it builds the command and runs Process(RSContext&)). The App
+# process only encodes; the registration is the same server decode LUT that
+# patch 0003 removed from rs_command_factory usage. The other two sync task
+# classes in this header use a non-inline 'static Registrar instance_'
+# defined in the (uncompiled) rs_node_showing_command.cpp, so they are inert.
+# 7.0.0.39 spells the member "static inline RS_HIDDEN RSCommandRegister<...> registry;".
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1, design SceneBoard_Window_Bridge_P1 4.3).
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/include/command/rs_node_showing_command.h
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/include/command/rs_node_showing_command.h
+@@ -152,7 +152,6 @@
+     NodeId nodeId_;
+     AnimationId animationId_;
+     float fraction_ { 0.0f };
+-    static inline RS_HIDDEN RSCommandRegister<commandType, commandSubType, Unmarshalling> registry;
+ };
+ } // namespace Rosen
+ } // namespace OHOS

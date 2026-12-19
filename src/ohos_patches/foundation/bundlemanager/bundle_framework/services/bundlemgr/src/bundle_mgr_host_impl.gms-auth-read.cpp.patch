@@ -1,0 +1,131 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
+@@ -541,6 +541,128 @@
+ ErrCode BundleMgrHostImpl::GetBundleInfoV9(
+     const std::string &bundleName, int32_t flags, BundleInfo &bundleInfo, int32_t userId)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    // A private selector, not a widening of public GetBundleInfoV9 flags.
++    constexpr int32_t ADAPTER_MINIMAL_PACKAGE_RECORD = 0x20000081;
++    if (flags == ADAPTER_MINIMAL_PACKAGE_RECORD) {
++        if (!IsGmsD2Enabled()) {
++            return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++        }
++        const int32_t uid = IPCSkeleton::GetCallingUid();
++        if (uid < 0 || userId != uid / Constants::BASE_USER_RANGE) {
++            return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++        }
++        const auto token = IPCSkeleton::GetCallingTokenID();
++        auto mgr = GetDataMgrFromService();
++        if (mgr == nullptr) return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++        auto snapshot = mgr->ReadAdapterAndroidCatalogue();
++        const auto &infos = snapshot.infos;
++        // Read only in-memory committed fields. GetBundleInfoV9(WITH_APPLICATION) can
++        // call a bundle extension (removable policy), which is unsafe under this lock.
++        const auto materialize = [userId](const InnerBundleInfo &inner, BundleInfo &row) {
++            InnerBundleUserInfo user;
++            if (!inner.GetInnerBundleUserInfo(userId, user) || user.bundleUserInfo.userId != userId)
++                return false;
++            row = inner.GetBaseBundleInfo();
++            row.applicationInfo = inner.GetBaseApplicationInfo();
++            row.uid = user.uid;
++            row.installTime = user.installTime;
++            row.updateTime = user.updateTime;
++            row.signatureInfo.fingerprint = row.applicationInfo.fingerprint;
++            row.applicationInfo.uid = user.uid;
++            row.applicationInfo.accessTokenId = user.accessTokenId;
++            row.applicationInfo.enabled = user.bundleUserInfo.enabled;
++            return true;
++        };
++        const auto valid = [userId](const BundleInfo &row, const std::string &name) {
++            const auto &app = row.applicationInfo;
++            return row.name == name && app.bundleName == name && row.uid >= 0 &&
++                row.uid / Constants::BASE_USER_RANGE == userId && app.uid == row.uid &&
++                row.appIndex == 0 && app.appIndex == 0 && app.bundleType == BundleType::APP_ANDROID &&
++                row.installTime > 0 && row.updateTime >= row.installTime &&
++                !app.codePath.empty() && !row.signatureInfo.fingerprint.empty();
++        };
++        // Same pins as the authenticated catalogue, frozen PINNED-APK-SET222f54ea.
++        const auto pin = [](const std::string &name) -> std::string {
++            if (name == "com.google.android.gms")
++                return "5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402";
++            if (name == "com.google.android.gsf" || name == "com.android.vending")
++                return "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053";
++            return "";
++        };
++        size_t members = 0;
++        bool vending = false;
++        bool tokenMatches = false;
++        // No target lookup until every Android member of the kernel UID is proved.
++        for (const auto &item : infos) {
++            const auto &inner = item.second;
++            if (inner.GetApplicationBundleType() != BundleType::APP_ANDROID || inner.GetUid(userId) != uid)
++                continue;
++            BundleInfo member;
++            if (inner.IsDisabled() || !materialize(inner, member) ||
++                !valid(member, item.first) || member.uid != uid || !member.applicationInfo.enabled ||
++                pin(item.first).empty() || member.signatureInfo.fingerprint != pin(item.first)) {
++                return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++            }
++            tokenMatches = tokenMatches || AdapterTokenMatches(uid, token, member.applicationInfo.accessTokenId);
++            ++members;
++            vending = vending || item.first == "com.android.vending";
++        }
++        if (members == 0 || !tokenMatches || (vending && members != 1))
++            return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++        const auto target = infos.find(bundleName);
++        if (target == infos.end()) return ERR_BUNDLE_MANAGER_BUNDLE_NOT_EXIST;
++        InnerBundleUserInfo installed;
++        if (!target->second.GetInnerBundleUserInfo(userId, installed))
++            return ERR_BUNDLE_MANAGER_BUNDLE_NOT_EXIST;
++        BundleInfo row;
++        if (target->second.IsDisabled() || !materialize(target->second, row) ||
++            !valid(row, bundleName)) return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++        // An install can enter the memory catalogue before its database write commits.
++        // Storage IO must not hold the catalogue lock.
++        snapshot.guard.unlock();
++        auto storage = mgr->GetDataStorage();
++        InnerBundleInfo committed;
++        BundleInfo persisted;
++        const auto sameGeneration = [&row](const BundleInfo &other) {
++            return other.uid == row.uid && other.versionCode == row.versionCode &&
++                other.installTime == row.installTime && other.updateTime == row.updateTime &&
++                other.signatureInfo.fingerprint == row.signatureInfo.fingerprint &&
++                other.applicationInfo.codePath == row.applicationInfo.codePath;
++        };
++        if (storage == nullptr || !storage->ReadStoredBundle(bundleName, committed) ||
++            !materialize(committed, persisted) || !valid(persisted, bundleName) || !sameGeneration(persisted)) {
++            return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++        }
++        auto current = mgr->ReadAdapterAndroidCatalogue();
++        const auto latest = current.infos.find(bundleName);
++        BundleInfo live;
++        if (latest == current.infos.end() || latest->second.IsDisabled() ||
++            !materialize(latest->second, live) || !valid(live, bundleName) || !sameGeneration(live) ||
++            live.applicationInfo.enabled != row.applicationInfo.enabled ||
++            live.applicationInfo.accessTokenId != row.applicationInfo.accessTokenId) {
++            return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++        }
++        // Build a fresh reply: no token, module inventory, permissions or private data paths.
++        BundleInfo minimal;
++        minimal.name = row.name;
++        minimal.uid = row.uid;
++        minimal.appIndex = row.appIndex;
++        minimal.versionCode = row.versionCode;
++        minimal.installTime = row.installTime;
++        minimal.updateTime = row.updateTime;
++        minimal.signatureInfo.fingerprint = row.signatureInfo.fingerprint;
++        minimal.applicationInfo.bundleName = row.name;
++        minimal.applicationInfo.uid = row.uid;
++        minimal.applicationInfo.appIndex = row.applicationInfo.appIndex;
++        minimal.applicationInfo.bundleType = row.applicationInfo.bundleType;
++        minimal.applicationInfo.enabled = row.applicationInfo.enabled;
++        minimal.applicationInfo.codePath = row.applicationInfo.codePath;
++        minimal.applicationInfo.accessTokenId = 0;
++        bundleInfo = std::move(minimal);
++        return ERR_OK;
++    }
++#endif
+     HITRACE_METER_NAME_EX(HITRACE_LEVEL_INFO, HITRACE_TAG_APP, __PRETTY_FUNCTION__, nullptr);
+     LOG_D(BMS_TAG_QUERY, "GetBundleInfoV9, bundleName:%{public}s, flags:%{public}d, userId:%{public}d",
+         bundleName.c_str(), flags, userId);

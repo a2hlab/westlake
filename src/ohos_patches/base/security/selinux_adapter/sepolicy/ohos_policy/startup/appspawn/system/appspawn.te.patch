@@ -1,0 +1,279 @@
+--- a/base/security/selinux_adapter/sepolicy/ohos_policy/startup/appspawn/system/appspawn.te
++++ b/base/security/selinux_adapter/sepolicy/ohos_policy/startup/appspawn/system/appspawn.te
+@@ -292,3 +292,276 @@
+ # avc: denied { read write } for pid=614, comm="/system/bin/appspawn"  path="/data/service/el1/startup/appspawn/prefork_96" dev="/dev/block/platform/ee500000.ufs/by-name/userdata" ino=47144 scontext=u:r:appspawn:s0 tcontext=u:object_r:data_spawn_shm:s0 tclass=file permissive=1
+ # avc: denied { unlink } for pid=12752, comm="/system/bin/appspawn"  name="/service/el1/startup/appspawn/prefork_96" dev="/dev/block/platform/ee500000.ufs/by-name/userdata" ino=47144 scontext=u:r:appspawn:s0 tcontext=u:object_r:data_spawn_shm:s0 tclass=file permissive=1
+ allow { appspawn nwebspawn nativespawn cjappspawn } data_spawn_shm:file { create map open read write unlink };
++
++# ============================================================================
++# adapter project (direction 2 / Bionic): zygote-x Android property area
++# ============================================================================
++# zygote-x is started by init as /system/bin/zygote (labelled appspawn_exec)
++# and therefore runs in THIS domain.  It must build the Android system-property
++# area that AOSP's init would normally own, because OH has no Android property
++# service.  Bionic hard-codes /dev/__properties__ in at least three places
++# (PROP_FILENAME in libc/include/sys/_system_properties.h, the probe in
++# libc/system_properties/system_properties.cpp, and LoadDefaultPath() reached
++# from libc/system_properties/contexts_serialized.cpp), so the area must live
++# there; relocating it was tried on 2026-08-05 and each hidden hard-coding
++# surfaced as a separate silent failure.
++#
++# SCHEME (B).  AOSP does not hand its property daemon blanket access to /dev;
++# it gives the area its own device types and authorises exactly those:
++#   system/sepolicy/public/device.te:64-66
++#       type properties_device, dev_type;
++#       type properties_serial, dev_type;
++#       type property_info, dev_type;
++#   system/sepolicy/private/file_contexts:200-201
++#       /dev/__properties__                 u:object_r:properties_device:s0
++#       /dev/__properties__/property_info   u:object_r:property_info:s0
++#   system/sepolicy/public/domain.te:463-468
++#       "# Only the init property service should write to /data/property and
++#        /dev/__properties__"
++#       neverallow { domain -init } property_type:file      { no_w_file_perms .. };
++#       neverallow { domain -init } properties_device:file  { no_w_file_perms .. };
++#       neverallow { domain -init } properties_serial:file  { no_w_file_perms .. };
++# The rejected alternative (A) was `typeattribute appspawn dev_file_violator;`
++# -- one line, but it opens this domain to EVERY unlabelled node under /dev.
++# AOSP has no equivalent of A; it has exactly this.
++#
++# MECHANISM DIFFERENCE vs AOSP.  AOSP labels the path statically, through
++# file_contexts plus init's restorecon.  Our area is mkdir'd at RUNTIME by
++# zygote-x and nothing on OH restorecons /dev, so a file_contexts entry would
++# never fire.  A name-based type_transition makes the KERNEL assign the type at
++# creation time, which is the only mechanism that works for a runtime-created
++# path.  Files created inside then inherit the directory's type by default --
++# security_compute_sid() uses the TARGET (parent directory) type for every
++# class except process -- so no further transition rule is needed.
++#
++# TYPE NAMES.  androidprop_file is ours; it covers AOSP's properties_device and
++# property_info roles at once.  The other two must be spelled EXACTLY like this
++# because they are string literals that get fsetxattr'd onto the files:
++#   properties_serial  bionic/libc/system_properties/contexts_serialized.cpp:78
++#                      map_prop_area_rw(.., "u:object_r:properties_serial:s0", ..)
++#   default_prop       the trie default context handed to BuildTrie() in
++#                      aosp_patches/frameworks/base/cmds/app_process/
++#                      oh_zygote_bootstrap.cpp:258; the per-context area file is
++#                      literally NAMED after that string
++#                      (bionic .../context_node.cpp:53,60).
++# Until these types existed, fsetxattr failed with EINVAL -- the kernel cannot
++# translate a context naming an unknown type -- even from the unconfined su
++# domain.  Measured on device 2026-08-05: all three area files sat at
++# u:object_r:dev_file:s0 and __system_property_area_init() returned -1.  With
++# the types declared, rc=0 becomes reachable, and that is the completion signal.
++#
++# dev_attr already carries `allow dev_attr tmpfs:filesystem associate`
++# (base/public/filesystem.te:16), which these types need in order to live on
++# the /dev tmpfs; it is restated per type below to match the convention OH uses
++# for its own runtime-created labels (ohos_policy/bootanimation/system/
++# parameter.te:14-16).  dev_attr + file_attr also keep the new types inside the
++# neverallow whitelists at base/public/domain.te:157 and :160.
++type androidprop_file, dev_attr, file_attr;
++type default_prop, dev_attr, file_attr;
++type properties_serial, dev_attr, file_attr;
++allow androidprop_file tmpfs:filesystem associate;
++allow default_prop tmpfs:filesystem associate;
++allow properties_serial tmpfs:filesystem associate;
++
++# The kernel labels /dev/__properties__ at mkdir time.  Without this line the
++# directory would inherit /dev's dev_file and every rule below would have to be
++# written against dev_file -- i.e. against the whole of /dev, which is scheme A.
++type_transition appspawn dev_file:dir androidprop_file "__properties__";
++
++# --- /dev itself -------------------------------------------------------------
++# mkdir("/dev/__properties__", 0755) -- oh_zygote_bootstrap.cpp:325.
++# Measured avc (dmesg, ratelimit disabled, 2026-08-05):
++#   avc: denied { write } comm="zygote" name="/" dev="tmpfs"
++#        scontext=u:r:appspawn:s0 tcontext=u:object_r:dev_file:s0 tclass=dir
++# write + add_name are the directory-entry creation; search is the name lookup
++# performed by the stat() at :325 and by every open below.  getattr is already
++# granted at line 42 / 77 of this file.
++# `search` is kept here because it is a real requirement of the call sites, but
++# it will NOT show up on this rule in the compiled artifact: OH already grants
++# `allow domain dev_file:dir search` to every domain, and secilc is invoked
++# with -O (scripts/build_policy_api.py:286), which drops the redundant copy.
++# compile_selinux_policy.sh checks the inherited rule instead.
++# NOTE the class: no dev_file:file / :chr_file / :blk_file permission is granted
++# here.  base/public/domain.te:219 neverallows exactly those three classes for
++# every non-exempt domain; dir is deliberately outside that class set, which is
++# what makes this rule legal without joining dev_file_violator.
++allow appspawn dev_file:dir { search write add_name };
++
++# --- the area directory ------------------------------------------------------
++#   create       the mkdir at oh_zygote_bootstrap.cpp:325 (type from the
++#                type_transition above), and the redundant second mkdir inside
++#                libc at contexts_serialized.cpp:121
++#   getattr      stat(kPropDir) on any later start -- oh_zygote_bootstrap.cpp:325
++#   search       name lookup for every file operation below
++#   write/add_name    creating property_info (:263), the per-context file and
++#                     properties_serial (prop_area.cpp:56)
++#   remove_name  unlink of the three stale files -- discardStaleArea(), :312
++# open/read on the dir are deliberately NOT granted: nothing walks it.
++# discardStaleArea() removes a fixed name list precisely so that no readdir is
++# needed (its own comment, oh_zygote_bootstrap.cpp:304-306).
++allow appspawn androidprop_file:dir { create getattr search write add_name remove_name };
++
++# --- the area files, at their birth type -------------------------------------
++# property_info  created O_CREAT|O_WRONLY|O_TRUNC at oh_zygote_bootstrap.cpp:263
++#                and written at :271 -> create open write
++#                read back by PropertyInfoAreaFile::LoadPath() --
++#                open(O_RDONLY)+fstat()+mmap(PROT_READ) at
++#                property_info_parser.cpp:200,203,217, reached from
++#                contexts_serialized.cpp:102 -> open read getattr map.
++#                getattr is the measured avc:
++#                  avc: denied { getattr } path=".../property_info"
++#                       scontext=u:r:appspawn:s0
++#                It never gets relabelled, so androidprop_file is its final type
++#                (this is AOSP's separate `property_info` type, merged here).
++# context file / properties_serial
++#                created O_RDWR|O_CREAT|O_EXCL|O_NOFOLLOW at prop_area.cpp:56
++#                -> create open read write (O_RDWR is both), then relabelled.
++# relabelfrom    the SOURCE half of the fsetxattr at prop_area.cpp:69.
++#                Measured avc:
++#                  avc: denied { relabelfrom } name="u:object_r:default_prop:s0"
++#                       scontext=u:r:appspawn:s0
++# unlink         discardStaleArea() on property_info -- :305-312
++allow appspawn androidprop_file:file { create open read write getattr map relabelfrom unlink };
++
++# --- the area files, after the relabel ---------------------------------------
++# relabelto is the DESTINATION half of the fsetxattr at prop_area.cpp:69.
++# Everything prop_area does AFTERWARDS is checked against the NEW type, because
++# SELinux re-derives the inode SID on each access rather than caching the one
++# seen at open():
++#   ftruncate(fd, 128 KiB)               prop_area.cpp:87   -> write
++#   mmap(PROT_READ|PROT_WRITE,MAP_SHARED) prop_area.cpp:95  -> read write map
++#   access(filename, R_OK)               context_node.cpp:93 -> read
++#   unlink on a restart within one boot  oh_zygote_bootstrap.cpp:312 -> unlink
++# open + getattr cover the READ-ONLY path over an area that survives from a
++# previous zygote-x in the same boot: libc_init_common.cpp:171 calls
++# __system_properties_init() BEFORE main(), i.e. before discardStaleArea() runs,
++# and that path is map_prop_area() -> open(O_RDONLY) at prop_area.cpp:137
++# followed by map_fd_ro()'s fstat() + mmap(PROT_READ) at prop_area.cpp:109,122.
++allow appspawn default_prop:file      { relabelto open read write getattr map unlink };
++allow appspawn properties_serial:file { relabelto open read write getattr map unlink };
++
++# --- /proc/cpuinfo -----------------------------------------------------------
++# Measured avc:
++#   avc: denied { read open } path="/proc/cpuinfo" scontext=u:r:appspawn:s0
++# ART / libbase read CPU features while the VM starts.  Identical grant to the
++# one OH already gives bootanimation (base/te/bootanimation.te:54) and the hap
++# domains (base/te/system_basic_hap.te:69, system_core_hap.te:70).
++allow appspawn proc_cpuinfo_file:file { read open getattr };
++
++# --- /data/dalvik-cache ownership normalisation ------------------------------
++# app_main.cpp maybeCreateDalvikCache() chown()s + chmod()s
++# $ANDROID_DATA/dalvik-cache/arm on every zygote start (AOSP runs the pair
++# unconditionally even when the init job pre-created the dir with the right
++# owner).  Measured avc (dmesg, printk ratelimit off, 2026-08-06):
++#   avc: denied { setattr } for comm="zygote" name="arm"
++#        scontext=u:r:appspawn:s0 tcontext=u:object_r:data_file:s0 tclass=dir
++# setattr covers both chown and chmod at the SELinux layer; capability chown
++# is already granted (this file :50).  appspawn already holds
++# create/write/add_name on data_file:dir (:69), so this is an increment on an
++# already-writable class, not a new surface.
++allow appspawn data_file:dir { setattr };
++
++# --- ICU data directory scan + boot-image file locks -------------------------
++# Both surfaced on the first begetctl start that got past the chown above
++# (pid 3453, 2026-08-06).
++# ICU4J/icu4c scan $ICU_DATA (/system/android/etc/icu, labelled system_file)
++# with readdir; without dir read the lookup dies as
++# java.util.MissingResourceException: .../icudt72b/ and zygote exits.
++# Measured avc:
++#   avc: denied { read } for comm="main" name="icu"
++#        scontext=u:r:appspawn:s0 tcontext=u:object_r:system_file:s0 tclass=dir
++# open+read only lists directories; system_file:file access is untouched
++# (file map is already granted at :137, and no file-class avc was measured).
++allow appspawn system_file:dir { open read };
++
++# ART flock()s every boot image component while opening it; denied lock was
++# measured on all 13 .art files (non-fatal this round, but it is the main
++# line -- OatFileBase/ImageSpace locked reads).  Measured avc:
++#   avc: denied { lock } for comm="zygote"
++#        path="/system/android/framework/arm/boot.art"
++#        scontext=u:r:appspawn:s0 tcontext=u:object_r:system_lib_file:s0
++#        tclass=file
++allow appspawn system_lib_file:file { lock };
++
++# --- zygote command socket: per-connection options ---------------------------
++# AOSP's ZygoteConnection sets a read timeout on every accepted connection
++# (ZygoteConnection.java:87 -> LocalSocketImpl.setOption ->
++# Os.setsockoptTimeval SO_RCVTIMEO).  Measured on device 2026-08-06, the first
++# time an AMS spawn request actually reached the Zygote socket:
++#   android.system.ErrnoException: setsockopt failed: EACCES (Permission denied)
++#       at com.android.internal.os.ZygoteConnection.<init>(ZygoteConnection.java:87)
++#       at com.android.internal.os.ZygoteServer.createNewConnection(:210)
++# The socket is created and labelled by init (zygote.cfg socket entry), so the
++# accepted connection carries init's type -- OH already grants accept/listen/
++# getopt/getattr on it above, but not setopt, and not the data-path verbs the
++# connection needs right after.  read/write/shutdown are granted together with
++# setopt because ZygoteServer.runSelectLoop reads the request and closes the
++# peer on the very next steps; splitting them would only cost another
++# build-deploy round trip.  Nothing here widens the socket set: it is the same
++# init:unix_stream_socket object already reachable via the rules above.
++allow appspawn init:unix_stream_socket { setopt read write shutdown };
++
++# --- zygote fork fd-table audit: fstat on the hitrace marker fd --------------
++# AOSP's fork prologue snapshots every open fd and fstat()s each entry
++# (fd_utils.cpp FileDescriptorInfo::CreateFromFd).  fd 4 in zygote is OH's own
++# hitrace write end: hitrace/public/domain.te:14 already grants every domain
++# { open write read append } on it, and AOSP's fork path-allowlist natively
++# contains /sys/kernel/tracing/trace_marker (fd_utils.cpp:44) -- but nothing in
++# OH ever stat()s the node, so getattr was never exercised nor granted.
++# Measured avc (dmesg, printk ratelimit off, 2026-08-06, zygote pid 4925):
++#   avc: denied { getattr } for comm="main"
++#        path="/sys/kernel/tracing/trace_marker" dev="tracefs"
++#        scontext=u:r:appspawn:s0
++#        tcontext=u:object_r:tracefs_trace_marker_file:s0 tclass=file
++# Single-verb increment with an in-tree OH precedent (hnp's lsof:
++# startup/appspawn/public/hnp.te:272).  The node is OH's current tracefs
++# marker reused as-is: no new path, no /sys/kernel/debug legacy path.
++allow appspawn tracefs_trace_marker_file:file { getattr };
++
++# --- fork child: tighten the capability bounding set --------------------------
++# AOSP specialization drops every capability from the child bounding set
++# (DropCapabilitiesBoundingSet, com_android_internal_os_Zygote.cpp:1767,
++# prctl(PR_CAPBSET_DROP)) BEFORE setresuid, i.e. while uid==0.  Measured fatal
++# in the fork child (com.example.helloworld, 2026-08-06):
++#   prctl(PR_CAPBSET_DROP, 0) failed: Operation not permitted
++# Kernel-side preconditions were all verified present: CapEff full
++# (000001ffffffffff, includes CAP_SETPCAP), Seccomp: 0, uid still 0 -- the
++# remaining gate is this domain lacking capability setpcap (line 50 set), with
++# the denial silenced by a dontaudit.  domain.te:316 neverallows setpcap for
++# everything except init / chipset_init / rgm_violator_ohos_capability_setpcap;
++# that attribute (rgm_engine/public/attributes:15, no in-tree users yet) is the
++# escape hatch OH itself provides, so join it rather than weakening the AOSP
++# child hardening.  Dropping the bounding set is strictly de-privileging.
++typeattribute appspawn rgm_violator_ohos_capability_setpcap;
++allow appspawn appspawn:capability { setpcap };
++
++# --- system font map: open /dev/ashmem to build the SharedMemory -------------
++# zygote-x builds the Android system font map before its first fork, exactly as
++# AOSP's FontManagerService does inside system_server
++# (FontManagerService.java:377-384): getSystemPreinstalledFontConfig ->
++# buildSystemFallback -> buildSystemTypefaces -> Typeface.serializeFontMap.
++# That last call creates a SharedMemory (Typeface.java:1274), and
++# ASharedMemory_create opens /dev/ashmem because sys.use_memfd is unset on this
++# device.  Producing the map here rather than per-app is what makes the native
++# consumption path reachable: only Typeface.setSystemFontMap(SharedMemory)
++# calls nativeAddFontCollections (Typeface.java:1387-1389 ->
++# hwui/jni/Typeface.cpp:379 -> minikin::SystemFonts::addFontMap), and without it
++# minikin's global font set stays empty -- measured on device, every app got
++# SystemFonts.getAvailableFonts() == 0 and the NDK font APIs were unusable.
++#
++# Measured on device 2026-08-24 (zygote pid 438, u:r:appspawn:s0):
++#   android.system.ErrnoException: SharedMemory_create failed: EACCES
++#       at android.os.SharedMemory.nCreate(Native Method)
++#       at android.os.SharedMemory.create(SharedMemory.java:87)
++#       at android.graphics.Typeface.serializeFontMap(Typeface.java:1274)
++# The same call succeeds in an app process, which is the whole diagnosis: OH
++# grants every domain { getattr read ioctl lock map append write } on this node
++# (base/public/domain.te:47) but NOT open, and hands open out per domain to the
++# five that need to create shared memory --
++#   base/te/normal_hap.te:36, system_core_hap.te:32, system_basic_hap.te:35,
++#   media_service.te:34, ohos_policy/window/window_manager/system/wms.te:19.
++# appspawn was simply not among them.  This line is the same single-verb grant,
++# on a node every domain already reads and writes; it introduces no new object
++# type.  No neverallow covers it: domain.te:224 constrains dev_attr:blk_file,
++# not chr_file, and the hap_domain.te set constrains hap domains only.
++allow appspawn dev_ashmem_file:chr_file { open };

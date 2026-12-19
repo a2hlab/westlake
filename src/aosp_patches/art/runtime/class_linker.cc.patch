@@ -1,0 +1,27 @@
+--- a/runtime/class_linker.cc
++++ b/runtime/class_linker.cc
+@@ -168,6 +168,9 @@
+ #include "verifier/verifier_deps.h"
+ #include "well_known_classes.h"
+ 
++// [adapter diag] OH_PROBE / Adapter_Probe switch (liblog-hilog log/oh_probe.h).
++#include <log/oh_probe.h>
++
+ namespace art HIDDEN {
+ 
+ using android::base::StringPrintf;
+@@ -3311,6 +3314,14 @@
+       // The boot class loader is searched ahead of the application class loader, failures are
+       // expected and will be wrapped in a ClassNotFoundException. Use the pre-allocated error to
+       // trigger the chaining with a proper stack trace.
++      // [adapter diag] The pre-allocated error carries no class name, so a
++      // static initializer that dies on a missing boot class reports only
++      // "Class not found using the boot class loader" (2026-11-10,
++      // SystemServiceRegistry <clinit>).  Name the descriptor here, behind the
++      // Adapter_Probe switch (off by default, off in the zygote): open with
++      // "hilog -b D -T Adapter_Probe", close with "-b X".  Diagnostic: keep it.
++      OH_PROBE("[ART_NCDFE] boot class loader miss: %.*s (tid %d)",
++               static_cast<int>(descriptor_length), descriptor, self->GetTid());
+       ObjPtr<mirror::Throwable> pre_allocated =
+           Runtime::Current()->GetPreAllocatedNoClassDefFoundError();
+       self->SetException(pre_allocated);

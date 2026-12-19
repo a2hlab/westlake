@@ -1,0 +1,22 @@
+--- a/frameworks/native/opengl/libs/Android.bp
++++ b/frameworks/native/opengl/libs/Android.bp
+@@ -118,6 +118,19 @@
+ cc_defaults {
+     name: "egl_libs_defaults",
+     defaults: ["gl_libs_defaults"],
++    // [OH adapter] Loader.cpp hardcodes the EGL wrapper directory
++    // (SYSTEM_LIB_PATH) to /system/lib or /system/lib64, which on an
++    // OpenHarmony rootfs is OH's own library directory -- the AOSP wrappers are
++    // not there and must not be put there.  Ours live in the Bionic world root.
++    // Loader.cpp guards the constant with #ifndef so a builder can override it.
++    multilib: {
++        lib32: {
++            cflags: ["-DSYSTEM_LIB_PATH=\"/system/android/lib\""],
++        },
++        lib64: {
++            cflags: ["-DSYSTEM_LIB_PATH=\"/system/android/lib64\""],
++        },
++    },
+     cflags: [
+         "-DLOG_TAG=\"libEGL\"",
+         "-Wall",

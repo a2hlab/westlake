@@ -1,0 +1,12 @@
+diff --git a/frameworks/base/libs/hwui/Gainmap.h b/frameworks/base/libs/hwui/Gainmap.h
+--- a/frameworks/base/libs/hwui/Gainmap.h
++++ b/frameworks/base/libs/hwui/Gainmap.h
+@@ -28,6 +28,8 @@
+     SkGainmapInfo info;
+     sk_sp<Bitmap> bitmap;
+     static sp<Gainmap> allocateHardwareGainmap(const sp<Gainmap>& srcGainmap);
++    static sp<Gainmap> allocateHardwareGainmapOrKeep(const sp<Gainmap>& srcGainmap,
++                                                     bool hardwareDestination);
+ };
+ 
+ }  // namespace android::uirenderer

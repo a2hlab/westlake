@@ -1,0 +1,90 @@
+--- a/frameworks/base/media/jni/android_media_MediaCodec.cpp
++++ b/frameworks/base/media/jni/android_media_MediaCodec.cpp
+@@ -56,6 +56,7 @@
+ #include <cutils/compiler.h>
+ 
+ #include <gui/Surface.h>
++#include <dlfcn.h>
+ 
+ #include <hidlmemory/FrameworkUtils.h>
+ 
+@@ -419,6 +420,33 @@
+     return err;
+ }
+ 
++// oh-adapter (video_decode_adapter_design.html ch6): an adapter-owned Surface
++// is an ANativeWindow-layout shim, not an android::Surface -- no
++// IGraphicBufferProducer exists for it and mSurfaceTextureClient stays empty.
++status_t JMediaCodec::setOhWindow(ANativeWindow *window) {
++    return mCodec->setOhWindow(window);
++}
++
++namespace {
++// The adapter window behind a Java Surface, or null when the Surface is a
++// stock android::Surface (or released).  android_view_Surface_getNativeWindow
++// answers for adapter-owned Surfaces (android_view_Surface.cpp patch);
++// oh_anw_is_ours (adapter bridge, already loaded by the zygote, RTLD_NOLOAD)
++// tells the two apart.  The Java Surface keeps the window alive; OhCodec takes
++// its own reference when it binds.
++ANativeWindow *ohAdapterWindow(JNIEnv *env, jobject jsurface) {
++    typedef int (*IsOursFn)(const void*);
++    static IsOursFn isOurs = [] {
++        void* h = dlopen("liboh_adapter_bridge.so", RTLD_NOW | RTLD_NOLOAD);
++        return h ? reinterpret_cast<IsOursFn>(dlsym(h, "oh_anw_is_ours")) : nullptr;
++    }();
++    if (isOurs == nullptr || jsurface == NULL) return nullptr;
++    sp<ANativeWindow> w = android_view_Surface_getNativeWindow(env, jsurface);
++    if (w == nullptr || isOurs(w.get()) == 0) return nullptr;
++    return w.get();
++}
++}  // namespace
++
+ status_t JMediaCodec::createInputSurface(sp<MediaSurfaceType>* surface) {
+     return mCodec->createInputSurface(surface);
+ }
+@@ -1090,11 +1118,14 @@
+     if (mSurfaceTextureClient != NULL) {
+         // this works for components that queue to surface
+         native_window_set_scaling_mode(mSurfaceTextureClient.get(), mode);
+-        // also signal via param for components that queue to IGBP
+-        sp<AMessage> msg = new AMessage;
+-        msg->setInt32("android._video-scaling", mode);
+-        (void)mCodec->setParameters(msg);
+     }
++    // also signal via param for components that queue to IGBP.
++    // oh-adapter: sent unconditionally -- an adapter-owned output window leaves
++    // mSurfaceTextureClient empty and OhCodec maps this parameter to
++    // OH_MD_KEY_SCALING_MODE; codecs without a surface ignore it.
++    sp<AMessage> msg = new AMessage;
++    msg->setInt32("android._video-scaling", mode);
++    (void)mCodec->setParameters(msg);
+ }
+ 
+ void JMediaCodec::selectAudioPresentation(const int32_t presentationId, const int32_t programId) {
+@@ -1852,7 +1883,11 @@
+     }
+ 
+     sp<MediaSurfaceType> surface;
+-    if (jsurface != NULL) {
++    ANativeWindow *ohWindow = ohAdapterWindow(env, jsurface);
++    if (ohWindow != nullptr) {
++        // oh-adapter: raw pointer entry, consumed by OhCodec (MediaCodec.cpp patch).
++        format->setPointer("oh-native-window", ohWindow);
++    } else if (jsurface != NULL) {
+         sp<Surface> tempSurface(android_view_Surface_getSurface(env, jsurface));
+         if (tempSurface != NULL) {
+             surface = mediaflagtools::surfaceToSurfaceType(tempSurface);
+@@ -1891,6 +1926,13 @@
+         return;
+     }
+ 
++    ANativeWindow *ohWindow = ohAdapterWindow(env, jsurface);
++    if (ohWindow != nullptr) {
++        // oh-adapter: see native_configure.
++        status_t err = codec->setOhWindow(ohWindow);
++        throwExceptionAsNecessary(env, err, codec);
++        return;
++    }
+     sp<MediaSurfaceType> surface;
+     if (jsurface != NULL) {
+         sp<Surface> tempSurface(android_view_Surface_getSurface(env, jsurface));

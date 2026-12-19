@@ -1,0 +1,175 @@
+# oh-shim patch - B1 trims in window_manager/utils/src/rs_adapter.cpp
+#
+# The C-3 transaction wrappers (RSTransactionAdapter / RSSyncTransactionAdapter
+# flush/commit paths) stay fully real - they ride liboh_shim_rs.so. What is
+# cut is the SCB/multi-instance utility face, all of it with ZERO compiled
+# callers (grep across the compiled TU set) and runtime-dead on this device
+# (persist.rosen.rsclientmultiinstance.enabled=0, legacy WM):
+#   - InitRSUIDirector: RSUIDirector::Create/Init -> rs_ui_director.cpp,
+#     render-thread + node tree of the unported client library
+#   - SetRSUIContext / SetSkipCheckInMultiInstance (+ the two
+#     AllowInMultiThreadGuard bodies): RSNode::SetRSUIContext /
+#     SetSkipCheckInMultiInstance live in unported rs_node.cpp
+#   - GetRSNode: RSNodeMap/RSNodeMapV2 - no RSNode instances exist here
+#   - the three 'rsUIDirector ? rsUIDirector->GetRSUIContext() : nullptr'
+#     ternaries: RSUIDirector::GetRSUIContext is non-inline; folded to the
+#     nullptr branch (identical to the multi-instance-disabled behavior)
+# All trimmed bodies fail loud (TLOGW/TLOGE), No-Stub discipline.
+# Regenerated 2026-11-04 against OH 7.0.0.39 (P1.1 wm): same trims re-anchored on the .39 code.
+--- a/foundation/window/window_manager/utils/src/rs_adapter.cpp
++++ b/foundation/window/window_manager/utils/src/rs_adapter.cpp
+@@ -52,7 +52,7 @@
+     RSTransactionAdapter(rsNode ? rsNode->GetRSUIContext() : nullptr) {}
+ 
+ RSTransactionAdapter::RSTransactionAdapter(const std::shared_ptr<RSUIDirector>& rsUIDirector) :
+-    RSTransactionAdapter(rsUIDirector ? rsUIDirector->GetRSUIContext() : nullptr) {}
++    RSTransactionAdapter(std::shared_ptr<RSUIContext>(nullptr) /* oh-shim B1: RSUIDirector not ported */) {}
+ 
+ std::shared_ptr<RSUIContext> RSTransactionAdapter::GetRSUIContext() const
+ {
+@@ -158,7 +158,7 @@
+ void RSTransactionAdapter::FlushImplicitTransaction(
+     const std::shared_ptr<RSUIDirector>& rsUIDirector, uint64_t timestamp, const std::string& abilityName)
+ {
+-    FlushImplicitTransaction(rsUIDirector ? rsUIDirector->GetRSUIContext() : nullptr, timestamp, abilityName);
++    FlushImplicitTransaction(std::shared_ptr<RSUIContext>(nullptr) /* oh-shim B1: RSUIDirector not ported */, timestamp, abilityName);
+ }
+ 
+ void RSTransactionAdapter::FlushImplicitTransaction(
+@@ -171,7 +171,7 @@
+     }
+     std::unordered_set<std::shared_ptr<RSUIContext>> rsUIContexts;
+     for (const auto& rsUIDirector : rsUIDirectors) {
+-        rsUIContexts.insert(rsUIDirector ? rsUIDirector->GetRSUIContext() : nullptr);
++        rsUIContexts.insert(std::shared_ptr<RSUIContext>(nullptr) /* oh-shim B1: RSUIDirector not ported */);
+     }
+     FlushImplicitTransaction(rsUIContexts, timestamp, abilityName);
+ }
+@@ -456,20 +456,13 @@
+ 
+ AllowInMultiThreadGuard::AllowInMultiThreadGuard(const std::shared_ptr<RSNode>& rsNode) : rsNode_(rsNode)
+ {
+-    if (rsNode_) {
+-        TLOGD(WmsLogTag::WMS_SCB,
+-              "Skip check in RS multi-instance: %{public}s", RSAdapterUtil::RSNodeToStr(rsNode_).c_str());
+-        rsNode_->SetSkipCheckInMultiInstance(true);
+-    }
++    // oh-shim B1 trim: RSNode::SetSkipCheckInMultiInstance not ported.
++    (void)rsNode_;
+ }
+ 
+ AllowInMultiThreadGuard::~AllowInMultiThreadGuard()
+ {
+-    if (rsNode_) {
+-        TLOGD(WmsLogTag::WMS_SCB,
+-              "Reopen check in RS multi-instance: %{public}s", RSAdapterUtil::RSNodeToStr(rsNode_).c_str());
+-        rsNode_->SetSkipCheckInMultiInstance(false);
+-    }
++    // oh-shim B1 trim: RSNode::SetSkipCheckInMultiInstance not ported.
+ }
+ // LCOV_EXCL_STOP
+ 
+@@ -486,20 +479,11 @@
+ void RSAdapterUtil::InitRSUIDirector(std::shared_ptr<RSUIDirector>& rsUIDirector,
+     sptr<IRemoteObject> connectToRenderToken, const std::shared_ptr<RSUIContext>& rsUiContext)
+ {
+-    RETURN_IF_RS_CLIENT_MULTI_INSTANCE_DISABLED();
+-    if (rsUIDirector) {
+-        TLOGW(WmsLogTag::WMS_SCB,
+-              "RSUIDirector already exists: %{public}s", RSAdapterUtil::RSUIDirectorToStr(rsUIDirector).c_str());
+-        return;
+-    }
+-    rsUIDirector = RSUIDirector::Create(connectToRenderToken, rsUiContext);
+-    if (rsUIDirector) {
+-        TLOGI(WmsLogTag::WMS_SCB, "Create RSUIDirector: %{public}s, rsUIContext: %{public}s",
+-              RSAdapterUtil::RSUIDirectorToStr(rsUIDirector).c_str(),
+-              RSAdapterUtil::RSUIContextToStr(rsUiContext).c_str());
+-    } else {
+-        TLOGE(WmsLogTag::WMS_SCB, "Failed to create RSUIDirector");
+-    }
++    // oh-shim B1 trim: RSUIDirector is the ArkUI multi-instance client face
++    // (Create/Init drag rs_ui_director.cpp -> render thread / node tree). Zero
++    // compiled callers; loud failure keeps the gap visible.
++    (void)rsUIDirector; (void)connectToRenderToken; (void)rsUiContext;
++    TLOGW(WmsLogTag::WMS_SCB, "InitRSUIDirector not supported in oh-shim (RSUIDirector not ported)");
+ }
+ 
+ // LCOV_EXCL_START
+@@ -507,30 +491,11 @@
+                                    const std::shared_ptr<RSUIContext>& rsUIContext,
+                                    bool skipCheckInMultiInstance)
+ {
+-    RETURN_IF_RS_CLIENT_MULTI_INSTANCE_DISABLED();
+-    if (!rsNode) {
+-        TLOGE(WmsLogTag::WMS_SCB, "RSNode is null");
+-        return;
+-    }
+-    // The creation of RSUIContext and the use of RSNode may occur in different
+-    // threads, so skip checks can be set.
+-    rsNode->SetSkipCheckInMultiInstance(skipCheckInMultiInstance);
+-    if (!rsUIContext) {
+-        TLOGE(WmsLogTag::WMS_SCB, "RSUIContext is null, %{public}s",
+-              RSAdapterUtil::RSNodeToStr(rsNode).c_str());
+-        return;
+-    }
+-    auto originalRSUIContext = rsNode->GetRSUIContext();
+-    if (rsUIContext == originalRSUIContext) {
+-        TLOGD(WmsLogTag::WMS_SCB, "RSNode already has the same RSUIContext, %{public}s",
+-              RSAdapterUtil::RSNodeToStr(rsNode).c_str());
+-        return;
+-    }
+-    rsNode->SetRSUIContext(rsUIContext);
+-    TLOGD(WmsLogTag::WMS_SCB,
+-          "%{public}s, skipCheckInMultiInstance = %{public}d, original %{public}s",
+-          RSAdapterUtil::RSNodeToStr(rsNode).c_str(), skipCheckInMultiInstance,
+-          RSAdapterUtil::RSUIContextToStr(originalRSUIContext).c_str());
++    // oh-shim B1 trim: RSNode::SetRSUIContext / SetSkipCheckInMultiInstance live
++    // in rs_node.cpp (unported client library). Multi-instance is disabled on
++    // this device and this util has zero compiled callers.
++    (void)rsNode; (void)rsUIContext; (void)skipCheckInMultiInstance;
++    TLOGW(WmsLogTag::WMS_SCB, "SetRSUIContext not supported in oh-shim (RSNode not ported)");
+ }
+ // LCOV_EXCL_STOP
+ 
+@@ -550,22 +515,20 @@
+ void RSAdapterUtil::SetSkipCheckInMultiInstance(const std::shared_ptr<RSNode>& rsNode,
+                                                 bool skipCheckInMultiInstance)
+ {
+-    RETURN_IF_RS_CLIENT_MULTI_INSTANCE_DISABLED();
+-    RETURN_IF_PARAM_IS_NULL(rsNode);
+-    rsNode->SetSkipCheckInMultiInstance(skipCheckInMultiInstance);
+-    TLOGD(WmsLogTag::WMS_SCB, "%{public}s, skipCheckInMultiInstance = %{public}d",
+-          RSAdapterUtil::RSNodeToStr(rsNode).c_str(), skipCheckInMultiInstance);
++    // oh-shim B1 trim: same rationale as SetRSUIContext above.
++    (void)rsNode; (void)skipCheckInMultiInstance;
++    TLOGW(WmsLogTag::WMS_SCB, "SetSkipCheckInMultiInstance not supported in oh-shim (RSNode not ported)");
+ }
+ 
+ // LCOV_EXCL_START
+ const std::shared_ptr<RSBaseNode> RSAdapterUtil::GetRSNode(
+     const std::shared_ptr<RSUIContext>& rsUIContext, NodeId id)
+ {
+-    if (!RSAdapterUtil::IsClientMultiInstanceEnabled()) {
+-        return RSNodeMap::Instance().GetNode(id);
+-    }
+-    RETURN_IF_PARAM_IS_NULL(rsUIContext, nullptr);
+-    return rsUIContext->GetNodeMap().GetNode(id);
++    // oh-shim B1 trim: RSNodeMap/RSNodeMapV2 live in the unported client
++    // library; no RSNode instances exist in this process.
++    (void)rsUIContext; (void)id;
++    TLOGW(WmsLogTag::WMS_SCB, "GetRSNode not supported in oh-shim (RSNodeMap not ported)");
++    return nullptr;
+ }
+ // LCOV_EXCL_STOP
+ 
+@@ -599,7 +562,9 @@
+         return "RSUIDirector is null";
+     }
+     std::ostringstream oss;
+-    oss << "RSUIDirector's " << RSUIContextToStr(rsUIDirector->GetRSUIContext());
++    // oh-shim B1 trim: RSUIDirector::GetRSUIContext lives in unported
++    // rs_ui_director.cpp; this is a debug formatter only.
++    oss << "RSUIDirector(oh-shim: context inspection unavailable)";
+     return oss.str();
+ }
+ 

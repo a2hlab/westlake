@@ -1,0 +1,428 @@
+--- a/base/account/os_account/services/accountmgr/src/osaccount/inner_os_account_manager.cpp
++++ b/base/account/os_account/services/accountmgr/src/osaccount/inner_os_account_manager.cpp
+@@ -14,6 +14,7 @@
+  */
+ #include "iinner_os_account_manager.h"
+ #include "account_event_provider.h"
++#include <algorithm>
+ #include <chrono>
+ #include <dlfcn.h>
+ #include <poll.h>
+@@ -755,6 +756,12 @@
+ 
+ void IInnerOsAccountManager::RollbackOsAccount(OsAccountInfo &osAccountInfo, bool needDelStorage, bool needDelBms)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    if (osAccountInfo.GetLocalId() > Constants::START_USER_ID) {
++        ACCOUNT_LOGW("Awaiting coordinated creation compensation for %{public}d", osAccountInfo.GetLocalId());
++        return;
++    }
++#endif
+ #ifdef SUPPORT_AUTHORIZATION
+     OsAccountTeeAdapter teeAdapter;
+     ErrCode res = teeAdapter.DelOsAccountType(osAccountInfo.GetLocalId());
+@@ -1170,6 +1177,25 @@
+ 
+ ErrCode IInnerOsAccountManager::CheckDomainAccountBound(const DomainAccountInfo &info, bool &isBound)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    isBound = false;
++    auto port = AccountRemovalPort();
++    int32_t user = -1;
++    auto error = port.FindDomain(info, user);
++    if (error != ERR_OK || user < 0) {
++        return error;
++    }
++    AccountDelete::AccountData data;
++    if (port.Read(user, data) != AccountDelete::Presence::Present) {
++        return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++    }
++    if ((data.info.GetIsCreateCompleted() && !data.info.GetToBeRemoved()) ||
++        (!data.info.GetIsCreateCompleted() && !data.info.GetIsDataRemovable())) {
++        isBound = true;
++        return ERR_OK;
++    }
++    return RemoveCoordinatedAccount(user, &info);
++#else
+     std::vector<OsAccountInfo> osAccountInfos;
+     ErrCode result = GetOsAccountsByDomainInfo(info, osAccountInfos);
+     if (result != ERR_OK) {
+@@ -1199,6 +1225,7 @@
+         }), osAccountInfos.end());
+     isBound = osAccountInfos.size() != 0;
+     return ERR_OK;
++#endif
+ }
+ 
+ ErrCode IInnerOsAccountManager::BindDomainAccount(const OsAccountType &type,
+@@ -1264,17 +1291,30 @@
+     const sptr<IDomainAccountCallback> &callback, const CreateOsAccountForDomainOptions &options)
+ {
+ #ifdef SUPPORT_DOMAIN_ACCOUNTS
++#ifndef OH_ADAPTER_ANDROID
+     std::lock_guard<std::mutex> lock(createOrBindDomainAccountMutex_);
++#endif
+     if (!activateLockPluginManager_.IsCreationAllowed()) {
+         ACCOUNT_LOGI("Not allow creation account.");
+         return ERR_OSACCOUNT_SERVICE_INNER_ACCOUNT_PLUGIN_NOT_ALLOWED_CREATION_ERROR;
+     }
++#ifdef OH_ADAPTER_ANDROID
++    bool isBound = false;
++    ErrCode errCode = CheckDomainAccountBound(domainInfo, isBound);
++    if (errCode != ERR_OK || isBound) {
++        return errCode != ERR_OK ? errCode : ERR_OSACCOUNT_SERVICE_INNER_DOMAIN_ALREADY_BIND_ERROR;
++    }
++    std::lock_guard<std::mutex> lock(createOrBindDomainAccountMutex_);
+     std::lock_guard<std::mutex> createLock(createOsAccountMutex_);
++    errCode = CheckDomainAccountBoundReadOnly(domainInfo, isBound);
++#else
++    std::lock_guard<std::mutex> createLock(createOsAccountMutex_);
++    bool isBound = false;
++    ErrCode errCode = CheckDomainAccountBound(domainInfo, isBound);
++#endif
+ #ifdef HICOLLIE_ENABLE
+     AccountTimer timer;
+ #endif // HICOLLIE_ENABLE
+-    bool isBound = false;
+-    ErrCode errCode = CheckDomainAccountBound(domainInfo, isBound);
+     if (errCode != ERR_OK) {
+         ACCOUNT_LOGE("The domain account is already bound");
+         return errCode;
+@@ -1401,6 +1441,13 @@
+ 
+ ErrCode IInnerOsAccountManager::RemoveOsAccountOperate(const int id, OsAccountInfo &osAccountInfo, bool isCleanGarbage)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    // Legacy direct callers have no durable creation/deletion transaction.
++    (void)id;
++    (void)osAccountInfo;
++    (void)isCleanGarbage;
++    return ERR_ACCOUNT_COMMON_INTERFACE_NOT_SUPPORT_ERROR;
++#else
+     if (isCleanGarbage && (!osAccountInfo.GetIsCreateCompleted()) && (!osAccountInfo.GetIsDataRemovable())) {
+         ACCOUNT_LOGI("Account cannot be removed id=%{public}d.", id);
+         return ERR_OK;
+@@ -1443,10 +1490,138 @@
+     CheckAndRefreshLocalIdRecord(id);
+     subscribeManager_.Publish(id, OS_ACCOUNT_SUBSCRIBE_TYPE::REMOVED);
+     return errCode;
+-}
++#endif
++}
++
++#ifdef OH_ADAPTER_ANDROID
++AccountDelete::OsAccountDeletePort IInnerOsAccountManager::AccountRemovalPort()
++{
++    return AccountDelete::OsAccountDeletePort(GetFileController(), AccountDelete::GetServiceProofs(),
++        [this](const AccountDelete::Transaction &tx, AccountDelete::Step step, OsAccountInfo &info) {
++            ApplyAccountRemovalStep(tx, step, info);
++        });
++}
++
++ErrCode IInnerOsAccountManager::ReadDomainBindTarget(int32_t user, OsAccountInfo &info)
++{
++    auto port = AccountRemovalPort();
++    AccountDelete::AccountData data;
++    if (port.Read(user, data) != AccountDelete::Presence::Present || data.repair ||
++        !data.info.GetIsCreateCompleted() || data.info.GetToBeRemoved()) {
++        return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++    }
++    std::vector<int32_t> users;
++    int64_t nextSerial = 0;
++    if (!port.ReadInventory(users, nextSerial) || !std::binary_search(users.begin(), users.end(), user)) {
++        // A surviving record does not establish membership in the account inventory.
++        return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++    }
++    DomainAccountInfo bound;
++    data.info.GetDomainInfo(bound);
++    if (!bound.IsEmpty()) {
++        return ERR_OSACCOUNT_SERVICE_INNER_OS_ACCOUNT_ALREADY_BOUND;
++    }
++    info = std::move(data.info);
++    return ERR_OK;
++}
++
++ErrCode IInnerOsAccountManager::CheckDomainAccountBoundReadOnly(const DomainAccountInfo &info, bool &isBound)
++{
++    auto port = AccountRemovalPort();
++    int32_t user = -1;
++    auto result = port.FindDomain(info, user);
++    isBound = user >= 0;
++    return result;
++}
++
++ErrCode IInnerOsAccountManager::RemoveCoordinatedAccount(int32_t user, const DomainAccountInfo *domain)
++{
++    if (user <= Constants::START_USER_ID || user > Constants::MAX_USER_ID) {
++        return ERR_OSACCOUNT_SERVICE_MANAGER_ID_ERROR;
++    }
++    if (!CheckAndAddLocalIdOperatingInternal(user, true)) {
++        return ERR_OSACCOUNT_SERVICE_INNER_ACCOUNT_OPERATING_ERROR;
++    }
++    // The ID reservation stays in the set, with no mutex held across IPC.
++    auto release = [this, user](void *) { RemoveLocalIdToOperating(user); };
++    std::unique_ptr<IInnerOsAccountManager, decltype(release)> reservation(this, release);
++    auto port = AccountRemovalPort();
++    if (domain != nullptr) {
++        int32_t unique = -1;
++        AccountDelete::AccountData data;
++        if (port.FindDomain(*domain, unique) != ERR_OK || unique != user ||
++            port.Read(user, data) != AccountDelete::Presence::Present ||
++            (data.info.GetIsCreateCompleted() && !data.info.GetToBeRemoved()) ||
++            (!data.info.GetIsCreateCompleted() && !data.info.GetIsDataRemovable())) {
++            return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++        }
++    }
++    auto observed = port.Observe(user);
++    AccountDelete::Coordinator coordinator(Constants::USER_INFO_BASE, AccountDelete::GetBmsPort(), port);
++    if (observed.presence == AccountDelete::Presence::Unknown) {
++        return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++    }
++    auto result = observed.presence == AccountDelete::Presence::Absent ?
++        coordinator.Reconcile(user) : coordinator.Remove(observed.target);
++    if (result == AccountDelete::Result::Complete || result == AccountDelete::Result::AlreadyComplete) {
++        return ERR_OK;
++    }
++    if (result == AccountDelete::Result::NoTransaction) {
++        AccountDelete::AccountData data;
++        return port.Read(user, data) == AccountDelete::Presence::Absent ?
++            ERR_ACCOUNT_COMMON_ACCOUNT_NOT_EXIST_ERROR : ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++    }
++    return result == AccountDelete::Result::Refused ? ERR_ACCOUNT_COMMON_PERMISSION_DENIED :
++        ERR_OSACCOUNT_SERVICE_INNER_ACCOUNT_OPERATING_ERROR;
++}
++
++void IInnerOsAccountManager::ApplyAccountRemovalStep(
++    const AccountDelete::Transaction &tx, AccountDelete::Step step, OsAccountInfo &info)
++{
++    using AccountDelete::Step;
++    const auto user = tx.target.identity.user;
++    switch (step) {
++        case Step::StorageCreateComplete:
++            (void)OsAccountInterface::SendToStorageAccountCreateComplete(user);
++            break;
++#ifdef SUPPORT_AUTHORIZATION
++        case Step::Tee: {
++            OsAccountTeeAdapter tee;
++            if (tee.DelOsAccountType(user) == ERR_OK) {
++                osAccountCacheManager_.ClearAccountCache(user);
++            }
++            break;
++        }
++#endif
++#ifdef HAS_USER_IDM_PART
++        case Step::Idm:
++            (void)OsAccountInterface::SendToIDMAccountDelete(info);
++            break;
++#endif
++        case Step::Stop:
++            if (ResetForegroundBeforeRemove(info, user) == ERR_OK) {
++                loggedInAccounts_.Erase(user);
++                verifiedAccounts_.Erase(user);
++                (void)SendMsgForAccountStop(info);
++            }
++            break;
++        case Step::StorageRemove:
++            (void)OsAccountInterface::SendToStorageAccountRemove(info);
++            break;
++        case Step::ReleaseLocalId:
++            CheckAndRefreshLocalIdRecord(user);
++            break;
++        default:
++            break;
++    }
++}
++#endif // OH_ADAPTER_ANDROID
+ 
+ ErrCode IInnerOsAccountManager::RemoveOsAccount(const int id)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    return RemoveCoordinatedAccount(id);
++#else
+     ACCOUNT_LOGI("Remove id is %{public}d", id);
+     if (!CheckAndAddLocalIdOperating(id)) {
+         ACCOUNT_LOGE("The %{public}d already in operating", id);
+@@ -1479,6 +1654,7 @@
+     errCode = RemoveOsAccountOperate(id, osAccountInfo);
+     RemoveLocalIdToOperating(id);
+     return errCode;
++#endif
+ }
+ 
+ ErrCode IInnerOsAccountManager::SendMsgForAccountStop(OsAccountInfo &osAccountInfo)
+@@ -1722,6 +1898,15 @@
+ ErrCode IInnerOsAccountManager::IsOsAccountExists(const int id, bool &isOsAccountExits)
+ {
+     isOsAccountExits = false;
++#ifdef OH_ADAPTER_ANDROID
++    if (id > Constants::START_USER_ID) {
++        auto port = AccountRemovalPort();
++        AccountDelete::AccountData data;
++        auto presence = port.Read(id, data);
++        isOsAccountExits = presence == AccountDelete::Presence::Present;
++        return presence == AccountDelete::Presence::Unknown ? ERR_ACCOUNT_COMMON_FILE_READ_FAILED : ERR_OK;
++    }
++#endif
+     osAccountControl_->IsOsAccountExists(id, isOsAccountExits);
+     return ERR_OK;
+ }
+@@ -2110,6 +2295,25 @@
+ 
+ ErrCode IInnerOsAccountManager::GetOsAccountLocalIds(std::vector<int32_t> &ids)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    auto port = AccountRemovalPort();
++    std::vector<int32_t> inventory;
++    int64_t nextSerial = 0;
++    if (!port.ReadInventory(inventory, nextSerial)) {
++        return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++    }
++    for (auto id : inventory) {
++        if (id < Constants::START_USER_ID) {
++            continue;
++        }
++        AccountDelete::AccountData data;
++        if (port.Read(id, data) == AccountDelete::Presence::Present &&
++            data.info.GetIsCreateCompleted() && !data.info.GetToBeRemoved()) {
++            ids.push_back(id);
++        }
++    }
++    return ERR_OK;
++#else
+     std::vector<OsAccountInfo> osAccountInfos;
+     ErrCode errCode = QueryAllCreatedOsAccounts(osAccountInfos);
+     if (errCode != ERR_OK) {
+@@ -2123,6 +2327,7 @@
+         }
+     }
+     return ERR_OK;
++#endif
+ }
+ 
+ ErrCode IInnerOsAccountManager::DealWithDeviceOwnerId(const bool isDeviceOwner, const int32_t localId)
+@@ -2151,8 +2356,52 @@
+     return ERR_OK;
+ }
+ 
++#ifdef OH_ADAPTER_ANDROID
++void IInnerOsAccountManager::ReconcileAccountDeletions(int32_t excludeId)
++{
++    auto port = AccountRemovalPort();
++    AccountDelete::Coordinator coordinator(Constants::USER_INFO_BASE, AccountDelete::GetBmsPort(), port);
++    auto registered = coordinator.RecordedUsers();
++    std::vector<int32_t> users;
++    int64_t nextSerial = 0;
++    if (!port.ReadInventory(users, nextSerial)) {
++        ACCOUNT_LOGW("Account startup inventory is unverified");
++    }
++    users.insert(users.end(), registered.begin(), registered.end());
++    std::sort(users.begin(), users.end());
++    users.erase(std::unique(users.begin(), users.end()), users.end());
++    for (auto user : users) {
++        if (user <= Constants::START_USER_ID || user > Constants::MAX_USER_ID || user == excludeId ||
++            !CheckAndAddLocalIdOperatingInternal(user, true)) {
++            continue;
++        }
++        AccountDelete::AccountData data;
++        auto observed = port.Read(user, data);
++        if (observed == AccountDelete::Presence::Unknown) {
++            ACCOUNT_LOGW("Account startup read is unverified for %{public}d", user);
++        } else if (observed == AccountDelete::Presence::Absent) {
++            ACCOUNT_LOGI("Account startup found no record for %{public}d", user);
++        }
++        if (std::find(registered.begin(), registered.end(), user) == registered.end()) {
++            RemoveLocalIdToOperating(user);
++            continue;
++        }
++        auto result = coordinator.Reconcile(user);
++        RemoveLocalIdToOperating(user);
++        if (result == AccountDelete::Result::Pending) {
++            ACCOUNT_LOGW("Account removal remains unverified for %{public}d", user);
++        }
++    }
++}
++#endif
++
+ int32_t IInnerOsAccountManager::CleanGarbageOsAccounts(int32_t excludeId)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    // Some normal callers hold the creation mutex. Reconcile separately.
++    std::thread([excludeId] { GetInstance().ReconcileAccountDeletions(excludeId); }).detach();
++    return 0;
++#else
+     ACCOUNT_LOGI("Enter");
+     std::vector<int32_t> idList;
+     if (osAccountControl_->GetOsAccountIdList(idList) != ERR_OK) {
+@@ -2199,6 +2448,7 @@
+     }
+     ACCOUNT_LOGI("Finished.");
+     return removeNum;
++#endif
+ }
+ 
+ #ifdef SUPPORT_DOMAIN_ACCOUNTS
+@@ -3363,6 +3613,19 @@
+ 
+ ErrCode IInnerOsAccountManager::IsOsAccountCompleted(const int id, bool &isOsAccountCompleted)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    if (id >= Constants::ADMIN_LOCAL_ID) {
++        auto port = AccountRemovalPort();
++        AccountDelete::AccountData data;
++        auto presence = port.Read(id, data);
++        isOsAccountCompleted = presence == AccountDelete::Presence::Present &&
++            data.info.GetIsCreateCompleted() && !data.info.GetToBeRemoved();
++        if (presence == AccountDelete::Presence::Unknown) {
++            return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++        }
++        return presence == AccountDelete::Presence::Present ? ERR_OK : ERR_ACCOUNT_COMMON_ACCOUNT_NOT_EXIST_ERROR;
++    }
++#endif
+     OsAccountInfo osAccountInfo;
+     ErrCode errCode = osAccountControl_->GetOsAccountInfoById(id, osAccountInfo);
+     if (errCode != ERR_OK) {
+@@ -3375,10 +3638,14 @@
+ void IInnerOsAccountManager::CleanGarbageOsAccountsAsync()
+ {
+     auto task = [] {
++#ifdef OH_ADAPTER_ANDROID
++        IInnerOsAccountManager::GetInstance().ReconcileAccountDeletions();
++#else
+         IInnerOsAccountManager::GetInstance().CleanGarbageOsAccounts();
+-    #ifdef SUPPORT_DOMAIN_ACCOUNTS
++#ifdef SUPPORT_DOMAIN_ACCOUNTS
+         InnerDomainAccountManager::GetInstance().CleanUnbindDomainAccount();
+-    #endif // SUPPORT_DOMAIN_ACCOUNTS
++#endif
++#endif
+     };
+ #ifdef FUZZ_TEST
+     task();
+@@ -3707,6 +3974,27 @@
+ 
+ bool IInnerOsAccountManager::CheckAndAddLocalIdOperating(int32_t localId)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    return CheckAndAddLocalIdOperatingInternal(localId, false);
++}
++
++bool IInnerOsAccountManager::CheckAndAddLocalIdOperatingInternal(int32_t localId, bool forRemoval)
++{
++    if (!forRemoval && localId > Constants::START_USER_ID) {
++        auto port = AccountRemovalPort();
++        AccountDelete::Coordinator coordinator(Constants::USER_INFO_BASE, AccountDelete::GetBmsPort(), port);
++        // First reserve the in-process ID so a concurrent removal cannot
++        // establish a journal fence between the read and reservation.
++        if (!CheckAndAddLocalIdOperatingInternal(localId, true)) {
++            return false;
++        }
++        if (!coordinator.AllowsMutation(localId)) {
++            RemoveLocalIdToOperating(localId);
++            return false;
++        }
++        return true;
++    }
++#endif
+     std::lock_guard<std::mutex> lock(operatingMutex_);
+     if (std::find(operatingId_.begin(), operatingId_.end(), localId) != operatingId_.end()) {
+         return false;

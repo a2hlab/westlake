@@ -1,0 +1,228 @@
+--- a/frameworks/base/core/java/android/content/pm/PackageManager.java
++++ b/frameworks/base/core/java/android/content/pm/PackageManager.java
+@@ -12075,8 +12075,85 @@
+     private static String packageInfoApi() {
+         return PropertyInvalidatedCache.apiFromProperty(
+             PermissionManager.CACHE_KEY_PACKAGE_INFO_CACHE);
++    }
++
++    // Dynamic D2 package metadata cache bypass: when adapter.core.GmsD2Feature.enabled()
++    // is true, bypass() bumps sD2BypassEpoch and clears BOTH package/application caches
++    // under sD2CacheRwLock.writeLock() without latching PropertyInvalidatedCache.mDisabled.
++    // recompute() acquires sD2CacheRwLock.readLock() after Binder IPC and holds it across
++    // PropertyInvalidatedCache.query()'s mCache.put() (unlocked in query()'s finally),
++    // linearizing cache writes against bumpD2CacheBypassEpoch(). query() also rechecks
++    // d2PackageCacheBypassEnabled() after super.query() (and when D2 flipped ON during
++    // an OFF recompute) without double-querying steady-state D2 calls.
++    private static final java.util.concurrent.locks.ReentrantReadWriteLock sD2CacheRwLock =
++            new java.util.concurrent.locks.ReentrantReadWriteLock();
++    private static final ThreadLocal<Integer> sD2ReadLockDepth =
++            ThreadLocal.withInitial(() -> 0);
++    private static final ThreadLocal<Boolean> sD2LocalEnforced =
++            ThreadLocal.withInitial(() -> Boolean.FALSE);
++    private static final java.util.concurrent.atomic.AtomicLong sD2BypassEpoch =
++            new java.util.concurrent.atomic.AtomicLong();
++    private static volatile java.lang.reflect.Method sD2EnabledMethod;
++    private static volatile boolean sD2EnabledLookupDone;
++
++    private static final class D2UncachedResult extends RuntimeException {
++        final Object result;
++        final boolean recheckD2;
++
++        D2UncachedResult(Object result, boolean recheckD2) {
++            super(null, null, false, false);
++            this.result = result;
++            this.recheckD2 = recheckD2;
++        }
++    }
++
++    private static boolean d2PackageCacheBypassEnabled() {
++        java.lang.reflect.Method method = sD2EnabledMethod;
++        if (method == null && !sD2EnabledLookupDone) {
++            try {
++                Class<?> cls = Class.forName("adapter.core.GmsD2Feature");
++                method = cls.getMethod("enabled");
++                sD2EnabledMethod = method;
++            } catch (ReflectiveOperationException ignored) {
++                // Non-OH host or adapter not on classpath: stay default-OFF.
++            } finally {
++                sD2EnabledLookupDone = true;
++            }
++        }
++        if (method == null) return false;
++        try {
++            return Boolean.TRUE.equals(method.invoke(null));
++        } catch (ReflectiveOperationException ignored) {
++            return false;
++        }
+     }
+ 
++    /** @hide */
++    public static void bumpD2CacheBypassEpoch() {
++        sD2LocalEnforced.set(Boolean.TRUE);
++        if (sD2ReadLockDepth.get() > 0) {
++            sD2BypassEpoch.incrementAndGet();
++            sPackageInfoCache.clear();
++            sApplicationInfoCache.clear();
++            sD2BypassEpoch.incrementAndGet();
++            return;
++        }
++        sD2CacheRwLock.writeLock().lock();
++        try {
++            sD2BypassEpoch.incrementAndGet();
++            sPackageInfoCache.clear();
++            sApplicationInfoCache.clear();
++            sD2BypassEpoch.incrementAndGet();
++        } finally {
++            sD2CacheRwLock.writeLock().unlock();
++        }
++    }
++
++    /** @hide */
++    public static void clearD2LocalEnforcement() {
++        sD2LocalEnforced.set(Boolean.FALSE);
++    }
++
+     // The maximum number of entries to keep in the packageInfo and applicationInfo caches.
+     private final static int MAX_INFO_CACHE_ENTRIES = 2048;
+ 
+@@ -12089,9 +12166,67 @@
+                 "getApplicationInfo", null) {
+ 
+                 @Override
+-                public ApplicationInfo recompute(ApplicationInfoQuery query) {
+-                    return getApplicationInfoAsUserUncached(
++                public boolean bypass(ApplicationInfoQuery query) {
++                    if (d2PackageCacheBypassEnabled()) {
++                        bumpD2CacheBypassEpoch();
++                        return true;
++                    }
++                    return super.bypass(query);
++                }
++
++                @Override
++                public ApplicationInfo query(ApplicationInfoQuery query) {
++                    int depthBefore = sD2ReadLockDepth.get();
++                    long epochBefore = sD2BypassEpoch.get();
++                    ApplicationInfo result;
++                    try {
++                        result = super.query(query);
++                    } catch (D2UncachedResult e) {
++                        if (!e.recheckD2) {
++                            return (ApplicationInfo) e.result;
++                        }
++                        result = (ApplicationInfo) e.result;
++                    } finally {
++                        int depthNow = sD2ReadLockDepth.get();
++                        while (depthNow > depthBefore) {
++                            depthNow--;
++                            sD2ReadLockDepth.set(depthNow);
++                            sD2CacheRwLock.readLock().unlock();
++                        }
++                    }
++                    if (d2PackageCacheBypassEnabled()) {
++                        bumpD2CacheBypassEpoch();
++                        return getApplicationInfoAsUserUncached(
++                                query.packageName, query.flags, query.userId);
++                    }
++                    if (sD2BypassEpoch.get() != epochBefore) {
++                        return getApplicationInfoAsUserUncached(
++                                query.packageName, query.flags, query.userId);
++                    }
++                    return result;
++                }
++
++                @Override
++                public ApplicationInfo recompute(ApplicationInfoQuery query) {
++                    boolean d2Before = d2PackageCacheBypassEnabled();
++                    long epochBefore = sD2BypassEpoch.get();
++                    sD2LocalEnforced.set(Boolean.FALSE);
++                    ApplicationInfo result = getApplicationInfoAsUserUncached(
+                             query.packageName, query.flags, query.userId);
++                    boolean adapterEnforced = Boolean.TRUE.equals(sD2LocalEnforced.get());
++                    sD2LocalEnforced.set(Boolean.FALSE);
++                    sD2CacheRwLock.readLock().lock();
++                    boolean d2After = d2PackageCacheBypassEnabled();
++                    boolean epochChanged = sD2BypassEpoch.get() != epochBefore;
++                    if (d2After || epochChanged) {
++                        sD2CacheRwLock.readLock().unlock();
++                        if (d2After) {
++                            bumpD2CacheBypassEpoch();
++                        }
++                        throw new D2UncachedResult(result, !d2Before || !adapterEnforced);
++                    }
++                    sD2ReadLockDepth.set(sD2ReadLockDepth.get() + 1);
++                    return result;
+                 }
+             };
+ 
+@@ -12173,9 +12308,67 @@
+                 "getPackageInfo", null) {
+ 
+                 @Override
+-                public PackageInfo recompute(PackageInfoQuery query) {
+-                    return getPackageInfoAsUserUncached(
++                public boolean bypass(PackageInfoQuery query) {
++                    if (d2PackageCacheBypassEnabled()) {
++                        bumpD2CacheBypassEpoch();
++                        return true;
++                    }
++                    return super.bypass(query);
++                }
++
++                @Override
++                public PackageInfo query(PackageInfoQuery query) {
++                    int depthBefore = sD2ReadLockDepth.get();
++                    long epochBefore = sD2BypassEpoch.get();
++                    PackageInfo result;
++                    try {
++                        result = super.query(query);
++                    } catch (D2UncachedResult e) {
++                        if (!e.recheckD2) {
++                            return (PackageInfo) e.result;
++                        }
++                        result = (PackageInfo) e.result;
++                    } finally {
++                        int depthNow = sD2ReadLockDepth.get();
++                        while (depthNow > depthBefore) {
++                            depthNow--;
++                            sD2ReadLockDepth.set(depthNow);
++                            sD2CacheRwLock.readLock().unlock();
++                        }
++                    }
++                    if (d2PackageCacheBypassEnabled()) {
++                        bumpD2CacheBypassEpoch();
++                        return getPackageInfoAsUserUncached(
++                                query.packageName, query.flags, query.userId);
++                    }
++                    if (sD2BypassEpoch.get() != epochBefore) {
++                        return getPackageInfoAsUserUncached(
++                                query.packageName, query.flags, query.userId);
++                    }
++                    return result;
++                }
++
++                @Override
++                public PackageInfo recompute(PackageInfoQuery query) {
++                    boolean d2Before = d2PackageCacheBypassEnabled();
++                    long epochBefore = sD2BypassEpoch.get();
++                    sD2LocalEnforced.set(Boolean.FALSE);
++                    PackageInfo result = getPackageInfoAsUserUncached(
+                             query.packageName, query.flags, query.userId);
++                    boolean adapterEnforced = Boolean.TRUE.equals(sD2LocalEnforced.get());
++                    sD2LocalEnforced.set(Boolean.FALSE);
++                    sD2CacheRwLock.readLock().lock();
++                    boolean d2After = d2PackageCacheBypassEnabled();
++                    boolean epochChanged = sD2BypassEpoch.get() != epochBefore;
++                    if (d2After || epochChanged) {
++                        sD2CacheRwLock.readLock().unlock();
++                        if (d2After) {
++                            bumpD2CacheBypassEpoch();
++                        }
++                        throw new D2UncachedResult(result, !d2Before || !adapterEnforced);
++                    }
++                    sD2ReadLockDepth.set(sD2ReadLockDepth.get() + 1);
++                    return result;
+                 }
+             };
+ 

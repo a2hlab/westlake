@@ -1,0 +1,377 @@
+# ============================================================================
+# oh-shim module manifest — window_manager (stage 6.2)
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: oh_interface_bionic_impl_design_v2.html §2.1 (framework) / §2.6 (this
+# module's interface inventory)
+# ============================================================================
+
+SHIM_NAME=wm
+SHIM_SA_ID=4606
+# 2026-11-05 (P1.1, SceneBoard_Window_Bridge_design 11.1): the device runs
+# SceneBoard. SA 4606 is MockSessionManagerService -> SceneSessionManager; the
+# main window is driven through ISession (token below) handed out by AMS.
+SHIM_TOKEN=OHOS.ISession
+
+# ---- audit: the interface face this shim claims to cover (sec 2.1.1) ----------
+# Outbound: the P1 ISession subset (design ch7) - Connect / Foreground /
+# Background / Disconnect / DrawingCompleted / RemoveStartingWindow /
+# UpdateSessionPropertyByAction / GetAllAvoidAreas / GetAvoidAreaByType /
+# RequestFocus; the other ISession methods are compiled (whole proxy TU) but
+# not called. Plus IScreenSessionManager for the dm SceneBoard branch.
+SHIM_OUTBOUND=(
+    Connect Foreground Background Disconnect DrawingCompleted RemoveStartingWindow
+    UpdateSessionPropertyByAction GetAllAvoidAreas GetAvoidAreaByType RequestFocus
+    # P2 (2026-11-12, sceneboard_window_bridge_design 7.4): non-main windows
+    # (Dialog / PopupWindow / Compose Popup / Toast) are SceneBoard sub-sessions:
+    # IMockSessionManagerInterface.GetSceneSessionManager -> ISceneSessionManager
+    # CreateAndConnectSpecificSession / DestroyAndDisconnectSpecificSession, then
+    # the ISession Show / Hide / UpdateSessionRect of each sub-session.
+    GetSceneSessionManager CreateAndConnectSpecificSession DestroyAndDisconnectSpecificSession
+    Show Hide UpdateSessionRect
+)
+# Reverse: full real stub base classes (rule 3); the adapter subclasses them
+# (OhSessionStage, 115 methods explicit; OhWindowEventChannel, 12).
+SHIM_REVERSE=("SessionStageStub/ISessionStage(115)" "WindowEventChannelStub/IWindowEventChannel(12)")
+# Value types carried over the wire
+SHIM_VALUES=(
+    WindowSessionProperty SystemSessionConfig WSRect WSRectF AvoidArea
+    OccupiedAreaChangeInfo FocusNotifyInfo SessionInfo DisplayInfo CutoutInfo
+)
+# ---- audit: trims, each citing a boundary id from sec 2.1.4 + evidence --------
+SHIM_TRIMS=(
+    "B1 wm/src/window_impl.cpp + window_adapter.cpp: OH's own legacy window
+     state machine and WMS connection manager; the adapter keeps its own
+     window state (design sec 6.4). Legacy window_manager_proxy.cpp /
+     window_stub.cpp are out (SceneBoard device, 2026-11-05)."
+    "B1 SCB session tree: only the zidl interface layer of window_scene is
+     ported (ISession proxy, ISessionStage / IWindowEventChannel stubs,
+     WindowSessionProperty); SceneSession / SessionStage implementations are
+     server- or OH-client-side and are not compiled."
+    "B1 session_proxy Connect (patch 0011): the RSSurfaceNode in the reply is
+     read field by field and discarded instead of RSSurfaceNode::Unmarshalling
+     (RSUIDirector / RSNodeMap not ported); the adapter attaches its own
+     SELF_DRAWING child (SceneBoard_Window_Bridge_design 8.1 / 11.3)."
+    "B1 header trap (patch 0005): rs_render_curve_animation.h inline static
+     shared_ptr member constructed with make_shared<LinearInterpolator>();
+     initializer becomes nullptr (owning TU is server-side)."
+    "B1 rs_adapter.cpp multi-instance utils (patch 0006): InitRSUIDirector /
+     SetRSUIContext / SetSkipCheckInMultiInstance / GetRSNode /
+     AllowInMultiThreadGuard bodies - the SCB multi-instance RSUIDirector face,
+     zero compiled callers. The transaction wrappers stay real."
+    "B1/B2 dm readback + telemetry (patches 0007/0008): screenshot bodies
+     (Media::PixelMap = unported image_framework), Set/GetScreenBrightness
+     (RSInterfaces), CreateVirtualScreen (DmVirtualScreenOption in an excluded
+     TU), the ScreenManager half of the DMS death notification, and 2 TLOGI
+     SysCapUtil::GetBundleName decorations."
+    "B1 scene_session_manager_proxy (patch 0015, P2 2026-11-12): the RSSurfaceNode
+     in the CreateAndConnectSpecificSession reply is read field by field and
+     discarded (as patch 0011; the adapter passes its own nodeId). The two
+     Recover* paths are B1-trimmed: no client RSSurfaceNode exists in the app
+     process (RSNode not in liboh_kit_rs), SCB-restart session recovery is not
+     implemented (registered gap) - explicit failure, no IPC."
+    "B1 scene_session_manager_proxy snapshot + permission (patch 0015):
+     GetSessionSnapshotById / GetSnapshotByWindowId / GetSessionSnapshot /
+     Snapshot reply with a
+     Media::PixelMap (AAFwk::MissionSnapshot, unported image_framework), no
+     adapter caller - explicit DEVICE_NOT_SUPPORT, no IPC. ToggleShownState-
+     ForAllAppWindows never sends IPC; its Permission gate (accesstoken,
+     permission.cpp excluded) is dropped, the app-process NOT_SYSTEM_APP
+     branch is kept."
+)
+# ---- build inputs ---------------------------------------------------------
+SHIM_DEPS=(utils hilog begetutil ipc samgr eventhandler rs mmi ability)   # ability: AAFwk::WantParams (session_stage_stub HandleNotifyTransferComponentDataSync), 2026-11-05   # rs: transaction group + RSSurfaceNode::Marshalling; mmi: KeyEvent/PointerEvent value types (libmmi-common mirror)
+
+WMROOT=foundation/window/window_manager
+
+SHIM_SRC_FILES=(
+    # ---- SceneBoard client face (2026-11-05, SceneBoard_Window_Bridge_design 11.1) ----
+    # ISession outbound proxy (whole TU; P1 calls the ch7 subset). Patch 0011.
+    "$WMROOT/window_scene/session/host/src/zidl/session_proxy.cpp"
+    # P2 sub-windows (2026-11-12): ISceneSessionManager outbound proxy (whole
+    # TU; P2 calls CreateAndConnectSpecificSession / DestroyAndDisconnect-
+    # SpecificSession) and the IMockSessionManagerInterface proxy body that
+    # hands it out from SA 4606 (idl_tool output; only its header was vendored,
+    # so BrokerDelegator<MockSessionManagerInterfaceProxy> never registered --
+    # same trap as display_manager_proxy.cpp below).
+    "$WMROOT/window_scene/session_manager/src/zidl/scene_session_manager_proxy.cpp"
+    "gen-idl/wmserver/mock_session_manager_interface_proxy.cpp"
+    # ISessionManagerService proxy: the middle hop of the OH client chain
+    # SA 4606 IMockSessionManagerInterface.GetSessionManagerService ->
+    # ISessionManagerService.GetSceneSessionManager -> ISceneSessionManager
+    # (session_manager.cpp InitSceneSessionManagerProxy). 78 lines, hilog only.
+    "$WMROOT/window_scene/session_manager_service/src/session_manager_service_proxy.cpp"
+    # CheckCollaboratorType + WS_JS_TO_ERROR_CODE_MAP (ws_common.h externs);
+    # scene_session_manager_proxy UnregisterIAbilityManagerCollaborator. 43
+    # lines, deps ws_common.h + hilog only - ported whole (P2 2026-11-12).
+    "$WMROOT/window_scene/common/src/ws_common.cpp"
+    # ISessionStage / IWindowEventChannel reverse stubs - full implementation (rule 3)
+    "$WMROOT/window_scene/session/container/src/zidl/session_stage_stub.cpp"
+    "$WMROOT/window_scene/session/container/src/zidl/window_event_channel_stub.cpp"
+    # WindowSessionProperty / SystemSessionConfig marshalling
+    "$WMROOT/window_scene/common/src/window_session_property.cpp"
+    # dm SceneBoard branch: IScreenSessionManager outbound proxy
+    "$WMROOT/window_scene/screen_session_manager/src/zidl/screen_session_manager_proxy.cpp"    # IsSceneBoardEnabled probe (adapter checks the legacy/SCB switch)
+    # (scene_board_judgement.cpp moved down to rs 2026-11-05; wm links it from liboh_kit_rs)
+    # dm reverse stub - full implementation (rule 3). Outside the dm/src/*.cpp
+    # glob (zidl subdir); display_manager.cpp's 14 listener-agent subclasses
+    # need DisplayManagerAgentStub::OnRemoteRequest for their vtables.
+    "$WMROOT/dm/src/zidl/display_manager_agent_stub.cpp"
+    # DMS outbound proxy (idl_tool-generated, vendored under gen-idl/).
+    # 2026-08-07 device evidence: only the HEADERS were vendored, so
+    # BrokerDelegator<DisplayManagerProxy> never registered and
+    # iface_cast<IDisplayManager>(remoteObject) returned null on every call —
+    # BaseAdapter::InitDMSProxy failed with "Failed to get remote object of
+    # IDisplayManager" although samgr HAD handed back the DMS remote object
+    # (DisplayManagerService is registered on the device).  Every
+    # GetDefaultDisplayInfo therefore returned null.
+    "gen-idl/dmserver/display_manager_proxy.cpp"
+    # accessibility value types carried by ISession::TransferAccessibilityEvent (user decision B):
+    # real marshalling, ported as wire value types (rule: value types fully ported)
+    "foundation/barrierfree/accessibility/frameworks/common/src/accessibility_event_info.cpp"
+    "foundation/barrierfree/accessibility/common/interface/src/parcel/accessibility_event_info_parcel.cpp"
+    "foundation/barrierfree/accessibility/frameworks/common/src/accessibility_element_info.cpp"
+    "foundation/barrierfree/accessibility/frameworks/common/src/accessibility_constants.cpp"   # MAX_ALLOW_SIZE (element info parcel)
+    "foundation/barrierfree/accessibility/common/interface/src/parcel/accessibility_element_info_parcel.cpp"
+)
+
+SHIM_SRC_GLOBS=(
+    # value types + wm utils (WindowProperty, enums, Rect, DisplayInfo,
+    # CutoutInfo ...). Engine-side files excluded below by evidence.
+    "$WMROOT/utils/src/*.cpp"
+    # display manager client subset (GetDefaultDisplay + Display/DisplayInfo
+    # getters; no listeners — display_manager_adapter_jni.cpp is cold path)
+    "$WMROOT/dm/src/*.cpp"
+)
+
+SHIM_SRC_EXCLUDE=(
+    # --- utils/: OH service-side or feature subsystems the adapter never uses
+    ui_effect_controller_common.cpp  # B1: ArkTS/JS binding layer
+                                     #     (js_runtime_utils.h); the App
+                                     #     process has no JS runtime
+    task_sequence_process.cpp        # B2: ffrt task queue (ffrt_timer.h);
+                                     #     no compiled TU uses it (grep-verified)
+    ffrt_queue_helper.cpp            # B2: ffrt is gated off in shim builds
+    ffrt_serial_queue_helper.cpp     # B2: idem
+    dms_xcollie.cpp                  # B2: watchdog/xcollie service facility
+    dms_reporter.cpp                 # B2: hisysevent reporting
+    perform_reporter.cpp             # B2: idem
+    pip_report.cpp                   # B2: idem
+    floating_ball_report.cpp         # B2: idem
+    surface_reader.cpp               # B1: surface read-back (screenshot) is a
+                                     #     WMS/DMS server facility
+    surface_reader_handler_impl.cpp  # B1: its handler half
+    surface_draw.cpp                 # B3: starting-window bitmap drawing —
+                                     #     pulls image_source (decoder) and the
+                                     #     Drawing canvas; no compiled TU uses
+                                     #     SurfaceDraw (grep-verified)
+    persistent_storage.cpp           # B1: WMS-side settings persistence via
+                                     #     the preferences library; no other
+                                     #     compiled TU references it
+                                     #     (grep-verified)
+    permission.cpp                   # B1: caller-permission gating is a WMS
+                                     #     server-side concern; it drags the
+                                     #     access_token + BMS clients. Only
+                                     #     sys_cap_util.cpp referenced it, and
+                                     #     that file is excluded with it — the
+                                     #     ported proxy/stub/value types never
+                                     #     call Permission:: (grep-verified).
+    sys_cap_util.cpp                 # B1: sole other Permission:: user
+    collaborator_dll_manager.cpp     # B1: server-side collaborator loader
+    load_mmi_client_adapter.cpp      # B1: server-side MMI adapter loader
+    vsync_station.cpp                # B2: frame-pacing station; ZERO compiled
+                                     #     callers (grep-verified; window_impl,
+                                     #     its only user, is a B1 exclude).
+                                     #     Cuts the whole RSInterfaces /
+                                     #     RSFrameRateLinker /
+                                     #     RSDisplaySoloistManager link face
+                                     #     (10 symbols).
+    # --- dm/: screen management + C/ANI entry points, adapter uses none
+    dm_virtual_screen_option.cpp     # B1: virtual-screen creation is a DMS
+                                     #     screen-management API; adapter dm
+                                     #     use face is GetDefaultDisplay + the
+                                     #     Display/DisplayInfo getters only
+    typec_port_info.cpp              # B1: USB-C port probing (DMS hardware
+                                     #     face, reads sysfs); only
+                                     #     screen_fold_data.cpp uses it and
+                                     #     that is excluded with it
+    screen_fold_data.cpp             # B1: fold-screen telemetry, sole other
+                                     #     typec user
+    screen.cpp                       # B1: screen mgmt is a DMS server face
+    screen_group.cpp                 # B1: idem
+    screen_manager.cpp               # B1: idem
+    oh_display_manager.cpp           # B1: NDK C API layer, not the inner client
+)
+
+SHIM_SKIA_COMPAT=1   # wm value types reach skia headers via image_native/color_space
+
+SHIM_INC_TREES=(
+    "$WMROOT/window_scene/session_manager_service/include"   # P2.1: ISessionManagerService proxy
+    "$WMROOT/wm/include"
+    "$WMROOT/wmserver/include"
+    "$WMROOT/utils/include"
+    "$WMROOT/interfaces/innerkits"
+    "$WMROOT/dm/include"
+    "$WMROOT/dmserver/include"
+    "$WMROOT/window_scene/interfaces/innerkits/include"
+    # SCB headers reached from the LEGACY interface header itself
+    # (window_manager_interface.h:22 -> window_session_property.h ->
+    #  ws_common.h). Headers only: no SCB session source is compiled (B1 trim).
+    "$WMROOT/window_scene"          # path-qualified: "common/include/window_session_property.h"
+    "$WMROOT/window_scene/common/include"
+    "$WMROOT/window_scene/interfaces/include"
+    "$WMROOT/window_scene/session/container/include"
+    # P2 (2026-11-12): scene_session_manager_proxy.cpp includes the UI-effect
+    # controller interfaces by bare name (session/host/include, headers only)
+    "$WMROOT/window_scene/session/host/include"
+    # dm client reaches the screen-session-manager zidl interface (headers only)
+    "$WMROOT/window_scene/screen_session_manager/include"
+    "$WMROOT/window_scene/screen_session_manager_client/include"
+    "$WMROOT/window_scene/session_manager/include"
+)
+
+SHIM_INC_DIRS=(
+    # sibling shim exported headers (pristine, never their staging)
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include/syspara"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    "ipc:foundation/communication/ipc/utils/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace_meter"
+    "ipc:third_party/json/include"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/dynamic_cache/include"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/common/include"
+    "samgr:foundation/systemabilitymgr/samgr/utils/native/include"
+    # cross-module TYPE coupling (design §6.3): the IWindowManager signature
+    # itself carries RSSurfaceNode, and WindowStub decodes MMI events. Headers
+    # only here — the RS/MMI libraries land at 6.5 / 6.6.
+    "ability:foundation/ability/ability_base/interfaces/inner_api/base/include"
+    # AAFwk::Want — ws_common.h:413 carries it in the SCB session config that
+    # the legacy interface header transitively includes
+    "ability:foundation/ability/ability_base/interfaces/kits/native/want/include"
+    "ability:foundation/ability/ability_base/interfaces/kits/native/uri/include"
+    # AppExecFwk value types (AbilityInfo etc.) reached by window_transition_info
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/clone"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/quick_fix"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/overlay"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/shared"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/distributed_manager"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/free_install"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/plugin"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/bundle_resource"
+    # AAFwk window/mission types (window_transition_info -> window_info.h)
+    "ability:foundation/ability/ability_runtime/interfaces/inner_api/ability_manager/include"
+    "ability:foundation/ability/ability_runtime/interfaces/inner_api/app_manager/include"
+    "ability:foundation/ability/ability_runtime/interfaces/inner_api/app_manager/include/appmgr"
+    "ability:third_party/jsoncpp/include"
+    # graphic type headers reached by wm value types (skia via image_native)
+    "foundation/graphic/graphic_2d/rosen/modules/platform/image_native"
+    "foundation/graphic/graphic_surface/interfaces/inner_api/buffer_handle"
+    # Curated graphic_surface inner_api/surface headers exclude window.h, which
+    # would shadow window_manager interfaces/innerkits/wm/window.h (same base
+    # name, different subsystem). The NativeWindow C API is not needed here.
+    "foundation/graphic/graphic_surface/interfaces/inner_api/surface"
+    "foundation/graphic/graphic_surface/interfaces/inner_api/sync_fence"
+    "foundation/graphic/graphic_surface/interfaces/inner_api/utils"
+    # RS type coupling (design §6.3): IWindowManager signatures carry
+    # RSSurfaceNode / RS animation callbacks. HEADERS ONLY — the RS client
+    # library itself is stage 6.5; nothing from RS is compiled here.
+    "foundation/graphic/graphic_2d/rosen/modules"   # path-qualified: render_service_base/include/...
+    "foundation/graphic/graphic_2d/rosen/modules/render_service_client/core"
+    "foundation/graphic/graphic_2d/rosen/modules/render_service_base/include"
+    "foundation/graphic/graphic_2d/rosen/modules/animation/window_animation/include"
+    # Drawing (2d_graphics) headers reached by rs_common_def.h (utils/rect.h);
+    # headers only — the 2d_graphics library itself is not built here
+    "foundation/graphic/graphic_2d/rosen/modules/2d_graphics/include"
+    "foundation/graphic/graphic_2d/rosen/modules/2d_graphics/src"   # path-qualified: drawing/engine_adapter/impl_interface/...
+    "foundation/graphic/graphic_2d/rosen/modules/2d_graphics/src/drawing/engine_adapter"
+    "foundation/graphic/graphic_2d/interfaces/inner_api/common"
+    "foundation/graphic/graphic_2d/interfaces/inner_api/composer"
+    # Curated composer/vsync/include headers exclude vsync_receiver.h: that file
+    # shares its include guard with interfaces/inner_api/composer/
+    # vsync_receiver.h but exposes a smaller API, so whichever came first won
+    # and the other was skipped entirely. The inner_api one is authoritative.
+    "foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include"
+    "foundation/graphic/graphic_2d/frameworks/text/interface/export"
+    "foundation/graphic/graphic_2d/frameworks/text/interface/export/rosen_text"
+    # MMI event value types decoded by WindowStub (ConsumeKeyEvent /
+    # ConsumePointerEvent) — headers only, MMI client lands at 6.6
+    "foundation/multimodalinput/input/interfaces/native/innerkits/event/include"
+    # eventhandler headers (rs_transaction.h includes event_handler.h); the
+    # eventhandler LIBRARY is stage 6.6 — headers only here
+    # gen-idl/: VENDORED idl_tool-generated headers (IDisplayManager + its
+    # proxy/stub). Standing debt (same as the ability module): the shim build
+    # must run idl_tool itself instead of copying OH build outputs.
+    "gen-idl/dmserver"
+    "gen-idl/wmserver"
+    # access_token headers (utils/permission.cpp); the accesstoken client
+    # library is stage 6.8 — headers only here
+    "base/security/access_token/interfaces/innerkits/accesstoken/include"
+    "base/security/access_token/interfaces/innerkits/token_setproc/include"
+    "base/notification/eventhandler/interfaces/inner_api"
+    "base/notification/eventhandler/frameworks/eventhandler/include"
+    "third_party/skia/m133"
+    "third_party/skia/m133/include"
+    "staging:skia_compat/include"
+    "staging:skia_compat"   # OH asks for include/third_party/skcms/skcms.h (prefixed form)
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "ability:foundation/ability/ability_base/interfaces/kits/native/session_info/include"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "rs:foundation/graphic/graphic_2d/rosen/modules/render_service_base/include"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "rs:foundation/graphic/graphic_2d/rosen/modules/2d_graphics/include"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "rs:foundation/graphic/graphic_2d/rosen/modules/2d_graphics/src"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "rs:foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include"
+    # accessibility value types + parcels (user decision B, 2026-11-05): own pristine, appended last
+    "foundation/barrierfree/accessibility/common/interface/include"
+    "foundation/barrierfree/accessibility/common/interface/include/parcel"
+    "foundation/barrierfree/accessibility/interfaces/innerkits/common/include"
+    "foundation/barrierfree/accessibility/common/log/include"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "ability:foundation/ability/ability_runtime/services/common/include"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/bundlemgr"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "ability:base/notification/common_event_service/interfaces/inner_api"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/app_control"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/bundle_resource"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/default_app"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/extend_resource"
+    # 7.0.0.39 closure (approved loop 2026-11-05): headers only, appended last
+    "ability:gen-idl/appexecfwk_core"
+    # remaining appexecfwk_core include subdirs reached by bundle_mgr_interface.h (user: add at once, 2026-11-05)
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/overlay"
+     "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/quick_fix"
+     "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/verify"
+     "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_core/include/bundlemgr_ext"
+)
+
+SHIM_DEFINES=(
+    -DUSE_M133_SKIA   # gate the skia m133 header tree (OH GN sets it too)
+    -D__OHOS__        # device-platform gate: vsync_receiver.h:137 defines the
+                      # real VSyncReceiver only under it (the fallback is an
+                      # empty class); OH device builds always set it
+    # Mirror the rk3568 device build (same pair as the ability module's
+    # MOD_DEFS).  Audited seam: AAFwk MissionSnapshot (mission_snapshot.h:30)
+    # has a SUPPORT_SCREEN-gated PixelMap field and is referenced by the
+    # legacy IWindowManager zidl this module compiles — without the macros
+    # this lib disagrees with both the OH server (SA 4606) on the wire and
+    # the SUPPORT_SCREEN-enabled bridge in-process (G4 P5-3 family).
+    # PixelMap stays a forward declaration; no new link dependency.
+    -DSUPPORT_SCREEN
+    -DSUPPORT_GRAPHICS
+)
+SHIM_EXCEPTIONS=0

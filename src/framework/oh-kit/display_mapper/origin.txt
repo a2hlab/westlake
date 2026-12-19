@@ -1,0 +1,12 @@
+# origin.txt — pristine file provenance + md5 baseline for oh-kit/display_mapper
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-09-16 (tar -h).
+# Format: <md5> *<path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+c2403ae43bb598432656c7328b471f7f *drivers/peripheral/base/hdf_trace.h
+b7a81844e9296b9801257e98870b8904 *drivers/peripheral/display/buffer/hdi_service/include/idisplay_buffer_vdi.h
+491aebe77f9d35b7a6b92712666fa108 *drivers/peripheral/display/buffer/hdi_service/include/mapper_service.h
+e8e50da08324f0bac701bc2e1248ddd4 *drivers/peripheral/display/buffer/hdi_service/include/metadata_service.h
+d52d138560faada79a57cfb225462c55 *drivers/peripheral/display/buffer/hdi_service/src/mapper_service.cpp
+e4a45b5a34d32de6f83c814ef28654f7 *drivers/peripheral/display/buffer/hdi_service/src/metadata_service.cpp
+b4090c66520fe3b427c86ff9d5fd488d *drivers/peripheral/display/utils/include/display_log.h

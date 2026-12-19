@@ -1,0 +1,680 @@
+--- /dev/null
++++ b/base/account/os_account/services/accountmgr/src/osaccount/os_account_delete_port.cpp
+@@ -0,0 +1,677 @@
++/*
++ * Copyright (c) 2026 Huawei Device Co., Ltd.
++ * Licensed under the Apache License, Version 2.0 (the "License");
++ * you may not use this file except in compliance with the License.
++ * You may obtain a copy of the License at
++ *
++ *     http://www.apache.org/licenses/LICENSE-2.0
++ *
++ * Unless required by applicable law or agreed to in writing, software
++ * distributed under the License is distributed on an "AS IS" BASIS,
++ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
++ * See the License for the specific language governing permissions and
++ * limitations under the License.
++ */
++
++#include "os_account_delete_port.h"
++
++#include <algorithm>
++#include <array>
++#include <charconv>
++#include <cmath>
++#include <set>
++#include <utility>
++#include <openssl/sha.h>
++#include "os_account_info_json_parser.h"
++#ifdef SUPPORT_DOMAIN_ACCOUNTS
++#include "domain_account_callback.h"
++#include "inner_domain_account_manager.h"
++#endif
++
++namespace OHOS::AccountSA::AccountDelete {
++namespace {
++constexpr char LIST_FILE[] = "account_list.json";
++constexpr char DIGEST_FILE[] = "account_info_digest.json";
++constexpr char SERIAL_FULL[] = "isSerialNumberFull";
++
++bool UniqueMembers(const cJSON *json, size_t depth)
++{
++    if (depth > 64) {
++        return false;
++    }
++    std::set<std::string> names;
++    for (auto *item = json->child; item != nullptr; item = item->next) {
++        if (cJSON_IsObject(json) && (item->string == nullptr || !names.insert(item->string).second)) {
++            return false;
++        }
++        if (!UniqueMembers(item, depth + 1)) {
++            return false;
++        }
++    }
++    return true;
++}
++
++CJsonUnique ParseObject(const std::string &bytes)
++{
++    const char *end = nullptr;
++    CJsonUnique json(cJSON_ParseWithOpts(bytes.c_str(), &end, true), cJSON_Delete);
++    if (!json || end != bytes.c_str() + bytes.size() || bytes.find("\\u0000") != std::string::npos ||
++        !cJSON_IsObject(json.get()) ||
++        !UniqueMembers(json.get(), 0)) {
++        return nullptr;
++    }
++    return json;
++}
++
++bool ExactInteger(const CJsonUnique &json, const char *key, int64_t &value)
++{
++    auto *item = cJSON_GetObjectItemCaseSensitive(json.get(), key);
++    if (cJSON_IsString(item)) {
++        std::string decimal = item->valuestring;
++        auto parsed = std::from_chars(decimal.data(), decimal.data() + decimal.size(), value);
++        return parsed.ec == std::errc() && parsed.ptr == decimal.data() + decimal.size() &&
++            decimal == std::to_string(value);
++    }
++    if (!cJSON_IsNumber(item)) {
++        return false;
++    }
++    constexpr double MAX_EXACT = 9007199254740991.0;
++    auto number = item->valuedouble;
++    if (!std::isfinite(number) || number < -MAX_EXACT || number > MAX_EXACT || std::trunc(number) != number) {
++        return false;
++    }
++    value = static_cast<int64_t>(number);
++    return true;
++}
++
++bool DecodeInventory(const std::string &bytes, std::vector<int32_t> &users, int64_t &nextSerial)
++{
++    auto json = ParseObject(bytes);
++    if (!json) {
++        return false;
++    }
++    auto *ids = cJSON_GetObjectItemCaseSensitive(json.get(), Constants::ACCOUNT_LIST);
++    if (!cJSON_IsArray(ids)) {
++        return false;
++    }
++    int64_t entries = -1;
++    if (!ExactInteger(json, Constants::COUNT_ACCOUNT_NUM, entries) ||
++        entries != cJSON_GetArraySize(ids)) {
++        return false;
++    }
++    std::set<int32_t> unique;
++    for (auto *entry = ids->child; entry != nullptr; entry = entry->next) {
++        if (!cJSON_IsString(entry) || entry->valuestring == nullptr) {
++            return false;
++        }
++        std::string id(entry->valuestring);
++        int32_t user = -1;
++        auto parsed = std::from_chars(id.data(), id.data() + id.size(), user);
++        if (parsed.ec != std::errc() || parsed.ptr != id.data() + id.size() || id != std::to_string(user) ||
++            user < Constants::ADMIN_LOCAL_ID || user > Constants::MAX_USER_ID || !unique.insert(user).second) {
++            return false;
++        }
++    }
++    int64_t serial = 0;
++    bool wrapped = false;
++    if (!ExactInteger(json, Constants::SERIAL_NUMBER_NUM, serial) ||
++        !GetDataByType<bool>(json, SERIAL_FULL, wrapped) ||
++        serial < Constants::SERIAL_NUMBER_NUM_START || serial > Constants::CARRY_NUM) {
++        return false;
++    }
++    nextSerial = wrapped ? 0 : serial;
++    users.assign(unique.begin(), unique.end());
++    return true;
++}
++
++Presence ReadLocalAccount(const std::string &root, int32_t user, std::string &bytes)
++{
++    return ReadAccountFile(root, user, Constants::USER_INFO_FILE_NAME, bytes);
++}
++
++Presence ReadReplica(OsAccountControlFileManager &files, int32_t user, std::string &bytes)
++{
++#if defined(HAS_KV_STORE_PART) && defined(DISTRIBUTED_FEATURE_ENABLED)
++    auto result = files.ReadAccountDeleteReplica(std::to_string(user), bytes);
++    if (result == ERR_OK) {
++        return Presence::Present;
++    }
++    return result == ERR_ACCOUNT_COMMON_FILE_NOT_EXIST ? Presence::Absent : Presence::Unknown;
++#else
++    (void)files;
++    (void)user;
++    (void)bytes;
++    return Presence::Absent;
++#endif
++}
++
++bool SameDomain(const DomainAccountInfo &a, const DomainAccountInfo &b)
++{
++    return a.domain_ == b.domain_ && a.accountName_ == b.accountName_ &&
++        a.accountId_ == b.accountId_ && a.serverConfigId_ == b.serverConfigId_;
++}
++
++bool HasDomainIdentity(const DomainAccountInfo &info)
++{
++    return !info.domain_.empty() && !info.accountName_.empty();
++}
++
++bool DecodeAccount(const std::string &bytes, int32_t user, OsAccountInfo &info)
++{
++    auto json = ParseObject(bytes);
++    int64_t id = -1;
++    int64_t serial = 0;
++    int64_t created = 0;
++    int64_t type = 0;
++    bool flag = false;
++    if (!json || !ExactInteger(json, LOCAL_ID, id) || id != user ||
++        !ExactInteger(json, SERIAL_NUMBER, serial) || !ExactInteger(json, CREATE_TIME, created) ||
++        !ExactInteger(json, TYPE, type) || type < -1 || type >= OsAccountType::END ||
++        !GetDataByType<bool>(json, TO_BE_REMOVED, flag) || !GetDataByType<bool>(json, IS_DATA_REMOVABLE, flag) ||
++        !GetDataByType<bool>(json, IS_ACTIVATED, flag) || !GetDataByType<bool>(json, IS_FOREGROUND, flag)) {
++        return false;
++    }
++#ifdef SUPPORT_DOMAIN_ACCOUNTS
++    DomainAccountInfo domain;
++    auto *domainJson = cJSON_GetObjectItemCaseSensitive(json.get(), DOMAIN_INFO);
++    if (!cJSON_IsObject(domainJson) || !FromJson(domainJson, domain) ||
++        (!domain.IsEmpty() && !HasDomainIdentity(domain))) {
++        return false;
++    }
++#endif
++    return FromJson(json.get(), info) && info.GetLocalId() == user &&
++        info.GetSerialNumber() == serial && info.GetCreateTime() == created;
++}
++
++Presence ReadDomainMarker(const std::string &root, int32_t user, DomainAccountInfo &domain, bool durable = false)
++{
++    std::string bytes;
++    auto presence = ReadAccountFile(root, user, Constants::IS_DOMAIN_BOUND_COMPLETED_FILE_NAME.c_str(),
++        bytes, durable);
++    if (presence != Presence::Present) {
++        return presence;
++    }
++    auto json = ParseObject(bytes);
++    return json && FromJson(json.get(), domain) && HasDomainIdentity(domain) ? Presence::Present : Presence::Unknown;
++}
++
++std::string DomainScope(const DomainAccountInfo &domain)
++{
++    std::string fields;
++    for (const auto *part : {&domain.domain_, &domain.accountName_, &domain.accountId_, &domain.serverConfigId_}) {
++        fields += std::to_string(part->size()) + ":" + *part;
++    }
++    std::array<unsigned char, SHA256_DIGEST_LENGTH> digest {};
++    if (SHA256(reinterpret_cast<const unsigned char *>(fields.data()), fields.size(), digest.data()) == nullptr) {
++        return {};
++    }
++    constexpr char digits[] = "0123456789abcdef";
++    std::string scope;
++    for (auto byte : digest) {
++        scope += digits[byte >> 4];
++        scope += digits[byte & 0xf];
++    }
++    return scope;
++}
++
++uint64_t Steps(const AccountData &data)
++{
++    uint64_t steps = Bit(Step::StorageCreateComplete) | Bit(Step::MarkRemoving) | Bit(Step::Stop) |
++        Bit(Step::BmsRemove) | Bit(Step::StorageRemove) | Bit(Step::RemoveDirectory) |
++        Bit(Step::RemoveListEntry) | Bit(Step::RemoveConstraints) | Bit(Step::ReleaseLocalId);
++    if (data.repair) {
++        steps |= Bit(Step::RepairReplica);
++    }
++#ifdef SUPPORT_DOMAIN_ACCOUNTS
++    if (HasDomainIdentity(data.domain)) {
++        steps |= Bit(Step::DomainUnbind);
++    }
++    if (data.pendingDomain) {
++        steps |= Bit(Step::RecoverDomain) | Bit(Step::ClearDomainMarker);
++    }
++#endif
++#ifdef SUPPORT_AUTHORIZATION
++    steps |= Bit(Step::Tee);
++#endif
++#ifdef HAS_USER_IDM_PART
++    steps |= Bit(Step::Idm);
++#endif
++#if defined(HAS_KV_STORE_PART) && defined(DISTRIBUTED_FEATURE_ENABLED)
++    steps |= Bit(Step::RemoveReplica);
++#endif
++#ifdef ENABLE_FILE_WATCHER
++    steps |= Bit(Step::RemoveWatcher);
++#endif
++    return steps;
++}
++
++Identity AccountIdentity(const OsAccountInfo &info)
++{
++    return {info.GetLocalId(), info.GetSerialNumber(), info.GetCreateTime()};
++}
++
++std::string UserPath(const std::string &root, int32_t user)
++{
++    return root + "/" + std::to_string(user) + "/";
++}
++
++#ifdef SUPPORT_DOMAIN_ACCOUNTS
++class UnbindCallback final : public DomainAccountCallback {
++public:
++    explicit UnbindCallback(std::function<void(bool)> callback) : callback_(std::move(callback)) {}
++    void OnResult(int32_t result, Parcel &) override
++    {
++        callback_(result == ERR_OK);
++    }
++
++private:
++    std::function<void(bool)> callback_;
++};
++#endif
++
++Proof AbsentProof(Presence presence)
++{
++    if (presence == Presence::Unknown) {
++        return Proof::Unknown;
++    }
++    return presence == Presence::Absent ? Proof::Done : Proof::NotDone;
++}
++} // namespace
++
++BmsPort &GetBmsPort()
++{
++    static BmsPort unavailable;
++    return unavailable;
++}
++
++ServiceProofs &GetServiceProofs()
++{
++    static ServiceProofs unavailable;
++    return unavailable;
++}
++
++OsAccountDeletePort::OsAccountDeletePort(OsAccountControlFileManager &files, ServiceProofs &services,
++    ApplyService applyService, std::string root)
++    : files_(files), services_(services), applyService_(std::move(applyService)), root_(std::move(root))
++{}
++
++bool OsAccountDeletePort::ReadInventory(std::vector<int32_t> &users, int64_t &nextSerial)
++{
++    std::string bytes;
++    if (ReadAccountFile(root_, -1, LIST_FILE, bytes) != Presence::Present ||
++        !DecodeInventory(bytes, users, nextSerial)) {
++        return false;
++    }
++#if defined(HAS_KV_STORE_PART) && defined(DISTRIBUTED_FEATURE_ENABLED)
++    std::string replica;
++    std::vector<int32_t> replicaUsers;
++    int64_t replicaSerial = 0;
++    if (files_.ReadAccountDeleteReplica(Constants::ACCOUNT_LIST, replica) != ERR_OK ||
++        !DecodeInventory(replica, replicaUsers, replicaSerial) ||
++        users != replicaUsers || nextSerial != replicaSerial) {
++        users.clear();
++        return false;
++    }
++#endif
++    return true;
++}
++
++Presence OsAccountDeletePort::Read(int32_t user, AccountData &data)
++{
++    const auto record = ReadRecord(user, data);
++    if (record != Presence::Absent) {
++        return record;
++    }
++    std::vector<int32_t> users;
++    int64_t nextSerial = 0;
++    if (!ReadInventory(users, nextSerial) || std::binary_search(users.begin(), users.end(), user)) {
++        return Presence::Unknown;
++    }
++    return Presence::Absent;
++}
++
++Presence OsAccountDeletePort::ReadRecord(int32_t user, AccountData &data)
++{
++    data = {};
++    std::string local;
++    std::string replica;
++    auto localState = ReadLocalAccount(root_, user, local);
++    auto replicaState = ReadReplica(files_, user, replica);
++    if (localState == Presence::Unknown || replicaState == Presence::Unknown) {
++        return Presence::Unknown;
++    }
++    if (localState == Presence::Absent && replicaState == Presence::Absent) {
++        return Presence::Absent;
++    }
++    data.repair = localState == Presence::Absent;
++    if (!DecodeAccount(data.repair ? replica : local, user, data.info)) {
++        return Presence::Unknown;
++    }
++    if (!data.repair && replicaState == Presence::Present) {
++        OsAccountInfo other;
++        if (!DecodeAccount(replica, user, other) || data.info.ToString() != other.ToString()) {
++            return Presence::Unknown;
++        }
++    }
++#ifdef SUPPORT_DOMAIN_ACCOUNTS
++    data.info.GetDomainInfo(data.domain);
++    DomainAccountInfo marker;
++    auto markerState = ReadDomainMarker(root_, user, marker);
++    if (markerState == Presence::Unknown) {
++        return Presence::Unknown;
++    }
++    if (markerState == Presence::Present) {
++        if (!data.domain.IsEmpty() && !SameDomain(data.domain, marker)) {
++            return Presence::Unknown;
++        }
++        data.domain = marker;
++        data.pendingDomain = true;
++    }
++#endif
++    return Presence::Present;
++}
++
++Observation OsAccountDeletePort::Observe(int32_t user)
++{
++    AccountData data;
++    // The coordinator distinguishes the record from inventory membership when
++    // resuming its already-intended directory step. Public proofs use Read().
++    auto presence = ReadRecord(user, data);
++    if (presence == Presence::Unknown) {
++        return {};
++    }
++    std::vector<int32_t> users;
++    int64_t nextSerial = 0;
++    if (!ReadInventory(users, nextSerial)) {
++        return {};
++    }
++    if (presence == Presence::Absent) {
++        return {Presence::Absent, {}};
++    }
++    if (!std::binary_search(users.begin(), users.end(), user)) {
++        return {};
++    }
++    const auto identity = AccountIdentity(data.info);
++    constexpr auto offset = Constants::SERIAL_NUMBER_NUM_START_FOR_ADMIN * Constants::CARRY_NUM;
++    if (user <= Constants::START_USER_ID || user > Constants::MAX_USER_ID ||
++        identity.serial < offset + Constants::SERIAL_NUMBER_NUM_START ||
++        identity.serial >= offset + nextSerial || identity.created <= 0) {
++        return {};
++    }
++    return {Presence::Present, {identity, Steps(data), DomainScope(data.domain)}};
++}
++
++ErrCode OsAccountDeletePort::FindDomain(const DomainAccountInfo &domain, int32_t &user)
++{
++    user = -1;
++    if (!HasDomainIdentity(domain)) {
++        return ERR_ACCOUNT_COMMON_INVALID_PARAMETER;
++    }
++    std::vector<int32_t> users;
++    int64_t serial = 0;
++    if (!ReadInventory(users, serial)) {
++        return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++    }
++    for (auto candidate : users) {
++        AccountData data;
++        if (Read(candidate, data) != Presence::Present) {
++            return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++        }
++        bool idMatches = !domain.accountId_.empty() && domain.accountId_ == data.domain.accountId_;
++        bool nameMatches = domain.accountName_ == data.domain.accountName_ && domain.domain_ == data.domain.domain_;
++        if (!idMatches && !nameMatches) {
++            continue;
++        }
++        if (user >= 0 || !nameMatches || (!domain.accountId_.empty() && !idMatches)) {
++            return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++        }
++        user = candidate;
++    }
++    return ERR_OK;
++}
++
++bool OsAccountDeletePort::Revalidate(const Transaction &tx, Step step, bool intended)
++{
++    auto user = tx.target.identity.user;
++    auto directory = ReadAccountDirectory(root_, user);
++    if ((step > Step::RemoveDirectory || (step == Step::RemoveDirectory && intended)) &&
++        directory == Presence::Absent) {
++        // The journal binds the original generation after the local directory
++        // goes away. A still-present replica must agree with it.
++        std::string replica;
++        OsAccountInfo info;
++        auto state = ReadReplica(files_, user, replica);
++        if (state == Presence::Unknown || (state == Presence::Present &&
++            (!DecodeAccount(replica, user, info) || !(AccountIdentity(info) == tx.target.identity)))) {
++            return false;
++        }
++        return true;
++    }
++    auto observation = Observe(user);
++    if (observation.presence != Presence::Present || !(observation.target.identity == tx.target.identity)) {
++        return false;
++    }
++    if (observation.target.scope == tx.target.scope) {
++        return (observation.target.steps & ~tx.target.steps) == 0;
++    }
++    // A pending marker can be the only durable description of a partially
++    // bound account. It can disappear only at the marker-clear checkpoint.
++    DomainAccountInfo empty;
++    return (step > Step::ClearDomainMarker || (step == Step::ClearDomainMarker && intended)) &&
++        (tx.target.steps & Bit(Step::ClearDomainMarker)) != 0 &&
++        observation.target.scope == DomainScope(empty) && (observation.target.steps & ~tx.target.steps) == 0;
++}
++
++Proof OsAccountDeletePort::InspectReplica(const Transaction &tx, const AccountData &data)
++{
++    if (data.repair) {
++        return Proof::NotDone;
++    }
++    auto user = tx.target.identity.user;
++    std::string local;
++    if (ReadAccountFile(root_, user, Constants::USER_INFO_FILE_NAME, local, true) != Presence::Present) {
++        return Proof::Unknown;
++    }
++#if defined(HAS_KV_STORE_PART) && defined(DISTRIBUTED_FEATURE_ENABLED)
++    std::string replica;
++    std::string kvList;
++    std::string localList;
++    auto replicaState = ReadReplica(files_, user, replica);
++    if (replicaState != Presence::Present || local != replica ||
++        files_.ReadAccountDeleteReplica(Constants::ACCOUNT_LIST, kvList) != ERR_OK ||
++        ReadAccountFile(root_, -1, LIST_FILE, localList, true) != Presence::Present || localList != kvList) {
++        return Proof::Unknown;
++    }
++#endif
++#ifdef ENABLE_FILE_WATCHER
++    return files_.VerifyAccountDeleteWatcherDigest(UserPath(root_, user) + Constants::USER_INFO_FILE_NAME, local) &&
++        files_.HasAccountDeleteWatcher(user) ? Proof::Done : Proof::Unknown;
++#else
++    return Proof::Done;
++#endif
++}
++
++Proof OsAccountDeletePort::InspectList(const Transaction &tx)
++{
++    auto user = tx.target.identity.user;
++    std::vector<int32_t> users;
++    int64_t serial = 0;
++    std::string localList;
++    if (ReadAccountFile(root_, -1, LIST_FILE, localList, true) != Presence::Present ||
++        !DecodeInventory(localList, users, serial)) {
++        return Proof::Unknown;
++    }
++    if (std::binary_search(users.begin(), users.end(), user)) {
++        return Proof::NotDone;
++    }
++#if defined(HAS_KV_STORE_PART) && defined(DISTRIBUTED_FEATURE_ENABLED)
++    std::string kvList;
++    if (files_.ReadAccountDeleteReplica(Constants::ACCOUNT_LIST, kvList) != ERR_OK || localList != kvList) {
++        return Proof::Unknown;
++    }
++#endif
++#ifdef ENABLE_FILE_WATCHER
++    return files_.VerifyAccountDeleteWatcherDigest(root_ + "/" + LIST_FILE, localList) ?
++        Proof::Done : Proof::Unknown;
++#else
++    return Proof::Done;
++#endif
++}
++
++Proof OsAccountDeletePort::InspectWatcher(const Transaction &tx)
++{
++    std::string bytes;
++    if (ReadAccountFile(root_, -1, DIGEST_FILE, bytes, true) != Presence::Present) {
++        return Proof::Unknown;
++    }
++    auto json = ParseObject(bytes);
++    if (!json) {
++        return Proof::Unknown;
++    }
++    auto path = UserPath(root_, tx.target.identity.user);
++    if (cJSON_HasObjectItem(json.get(), (path + Constants::USER_INFO_FILE_NAME).c_str()) ||
++        cJSON_HasObjectItem(json.get(), (path + "account.json").c_str())) {
++        return Proof::NotDone;
++    }
++    return files_.HasAccountDeleteWatcher(tx.target.identity.user) ? Proof::NotDone : Proof::Done;
++}
++
++Proof OsAccountDeletePort::Inspect(const Transaction &tx, Step step)
++{
++    auto user = tx.target.identity.user;
++    AccountData data;
++    switch (step) {
++        case Step::RepairReplica:
++            return Read(user, data) == Presence::Present ? InspectReplica(tx, data) : Proof::Unknown;
++        case Step::MarkRemoving:
++            if (Read(user, data) != Presence::Present || data.repair) {
++                return Proof::Unknown;
++            }
++            if (data.info.GetToBeRemoved()) {
++                std::string bytes;
++                OsAccountInfo verified;
++                if (ReadAccountFile(root_, user, Constants::USER_INFO_FILE_NAME, bytes, true) != Presence::Present ||
++                    !DecodeAccount(bytes, user, verified) || !(AccountIdentity(verified) == tx.target.identity) ||
++                    !verified.GetToBeRemoved()) {
++                    return Proof::Unknown;
++                }
++#ifdef ENABLE_FILE_WATCHER
++                if (!files_.VerifyAccountDeleteWatcherDigest(
++                    UserPath(root_, user) + Constants::USER_INFO_FILE_NAME, bytes)) {
++                    return Proof::Unknown;
++                }
++#endif
++                return Proof::Done;
++            }
++            return Proof::NotDone;
++        case Step::RecoverDomain: {
++            // An incomplete bind is recovered by unbinding the exact marker
++            // identity, then clearing the marker in its own checkpoint.
++            DomainAccountInfo marker;
++            return Read(user, data) == Presence::Present && data.pendingDomain &&
++                ReadDomainMarker(root_, user, marker, true) == Presence::Present &&
++                SameDomain(data.domain, marker) && DomainScope(marker) == tx.target.scope ?
++                Proof::Done : Proof::Unknown;
++        }
++        case Step::ClearDomainMarker: {
++            DomainAccountInfo marker;
++            return AbsentProof(ReadDomainMarker(root_, user, marker, true));
++        }
++        case Step::RemoveDirectory:
++            return AbsentProof(ReadAccountDirectory(root_, user, true));
++        case Step::RemoveReplica: {
++            std::string replica;
++            return AbsentProof(ReadReplica(files_, user, replica));
++        }
++        case Step::RemoveWatcher:
++            return InspectWatcher(tx);
++        case Step::RemoveListEntry:
++            return InspectList(tx);
++        case Step::StorageCreateComplete:
++        case Step::StorageRemove:
++#ifndef HAS_STORAGE_PART
++            return Proof::Done;
++#endif
++        default:
++            return services_.Inspect(tx, step);
++    }
++}
++
++void OsAccountDeletePort::Apply(const Transaction &tx, Step step)
++{
++    auto user = tx.target.identity.user;
++    AccountData data;
++    switch (step) {
++        case Step::RepairReplica:
++            if (Read(user, data) == Presence::Present && data.repair &&
++                AccountIdentity(data.info) == tx.target.identity) {
++                files_.InsertOsAccount(data.info);
++            }
++            break;
++        case Step::MarkRemoving:
++            if (Read(user, data) == Presence::Present && !data.repair &&
++                AccountIdentity(data.info) == tx.target.identity) {
++                data.info.SetToBeRemoved(true);
++                files_.UpdateOsAccount(data.info);
++            }
++            break;
++        case Step::ClearDomainMarker:
++            files_.SetDomainBoundFlag(user, true, DomainAccountInfo {});
++            break;
++        case Step::RemoveDirectory:
++            files_.DeleteAccountDirectoryForTransaction(user);
++            break;
++        case Step::RemoveReplica:
++            files_.DeleteAccountReplicaForTransaction(user);
++            break;
++        case Step::RemoveWatcher:
++            files_.DeleteAccountWatcherForTransaction(user);
++            break;
++        case Step::RemoveListEntry:
++            files_.DeleteAccountListEntryForTransaction(user);
++            break;
++        case Step::RemoveConstraints:
++            files_.RemoveOAConstraintsInfo(user);
++            break;
++        default:
++            if (applyService_) {
++                if (step <= Step::StorageRemove && Read(user, data) != Presence::Present) {
++                    return;
++                }
++                data.info.SetLocalId(user);
++                applyService_(tx, step, data.info);
++            }
++            break;
++    }
++}
++
++void OsAccountDeletePort::Unbind(const Transaction &tx, std::function<void(bool)> callback)
++{
++#ifdef SUPPORT_DOMAIN_ACCOUNTS
++    AccountData data;
++    auto user = tx.target.identity.user;
++    if (callback && Read(user, data) == Presence::Present && AccountIdentity(data.info) == tx.target.identity &&
++        DomainScope(data.domain) == tx.target.scope && HasDomainIdentity(data.domain)) {
++        auto observer = std::make_shared<UnbindCallback>(callback);
++        if (InnerDomainAccountManager::GetInstance().OnAccountUnBound(data.domain, observer, user) == ERR_OK) {
++            return;
++        }
++    }
++#else
++    (void)tx;
++#endif
++    if (callback) {
++        callback(false);
++    }
++}
++
++bool OsAccountDeletePort::UnbindReceipt(const Transaction &tx)
++{
++    return services_.UnbindReceipt(tx);
++}
++
++void OsAccountDeletePort::Publish(const Transaction &tx)
++{
++    services_.Publish(tx);
++}
++} // namespace OHOS::AccountSA::AccountDelete

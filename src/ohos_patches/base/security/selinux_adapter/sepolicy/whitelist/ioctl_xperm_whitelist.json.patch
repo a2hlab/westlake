@@ -1,0 +1,10 @@
+--- a/base/security/selinux_adapter/sepolicy/whitelist/ioctl_xperm_whitelist.json
++++ b/base/security/selinux_adapter/sepolicy/whitelist/ioctl_xperm_whitelist.json
+@@ -9,6 +9,7 @@
+             "appspawn dev_mali chr_file",
+             "appspawn dev_xpm chr_file",
+             "appspawn sharefs dir",
++            "appspawn zygote_launcher unix_stream_socket",
+             "audio_host dev_dma_heap_file chr_file",
+             "audio_host dev_mgr_file chr_file",
+             "audio_server data_service_el1_file file",

@@ -1,0 +1,11 @@
+--- a/frameworks/base/core/java/android/content/AttributionSource.java
++++ b/frameworks/base/core/java/android/content/AttributionSource.java
+@@ -191,2 +191,6 @@
+-        if (!Binder.isDirectlyHandlingTransaction()
+-                && !android.permission.PermissionManager.isD2ScopedTransaction()) {
++        // A D2 dispatch can run while a native Binder call is still on this
++        // thread. In that case the synthetic identity needs its own proof.
++        final boolean d2 = android.permission.PermissionManager.tracksD2LocalCalls()
++                || Binder.getD2LocalCall() != null;
++        if (d2 ? !android.permission.PermissionManager.isD2ScopedTransaction()
++                : !Binder.isDirectlyHandlingTransaction()) {

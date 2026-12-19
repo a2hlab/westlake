@@ -1,0 +1,38 @@
+zygote-x G1 hook — see doc/design/infra/zygote_x_design.html section G1.
+
+Two minimal hunks by design: all OH-specific logic lives in
+oh_zygote_bootstrap.cpp (copied into the tree by
+build/inner/apply_zygote_x_patches.sh), so the diff against the AOSP original
+stays at one include and one call and survives upstream drift.
+
+Ordering: the call is the first statement of main() because everything after it
+reads what it sets -- AndroidRuntime::start LOG_FATALs on missing
+ANDROID_ART_ROOT / ANDROID_I18N_ROOT / ANDROID_TZDATA_ROOT
+(core/jni/AndroidRuntime.cpp:1216-1231), and app_main itself aborts a few lines
+below without ro.product.cpu.abilist* (app_main.cpp:313-318).
+
+Generated with diff -u against the pristine AOSP 14 source, not hand-written.
+
+--- a/frameworks/base/cmds/app_process/app_main.cpp
++++ b/frameworks/base/cmds/app_process/app_main.cpp
+@@ -23,6 +23,8 @@
+ #include <android_runtime/AndroidRuntime.h>
+ #include <private/android_filesystem_config.h>  // for AID_SYSTEM
+
++#include "oh_zygote_bootstrap.h"
++
+ namespace android {
+
+ static void app_usage()
+@@ -172,6 +174,11 @@
+
+ int main(int argc, char* const argv[])
+ {
++    // OH adaptation (zygote-x): seed the environment, bridge the init-provided
++    // socket and bring up the property area before anything reads them.
++    // Design: doc/design/infra/zygote_x_design.html section G1.
++    android::OhZygoteBootstrap();
++
+     if (!LOG_NDEBUG) {
+       String8 argv_String;
+       for (int i = 0; i < argc; ++i) {

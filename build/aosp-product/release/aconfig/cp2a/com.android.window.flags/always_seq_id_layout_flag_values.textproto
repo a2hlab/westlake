@@ -1,0 +1,9 @@
+# oh_adapter override (cp2a: ENABLED).  Keep the legacy seq-id semantics
+# (seq ids only for BLAST sync), matching the adapter's relayout / resized
+# implementation.  Revisit together with use_client_surface.  See Android.bp.
+flag_value {
+  package: "com.android.window.flags"
+  name: "always_seq_id_layout"
+  state: DISABLED
+  permission: READ_ONLY
+}

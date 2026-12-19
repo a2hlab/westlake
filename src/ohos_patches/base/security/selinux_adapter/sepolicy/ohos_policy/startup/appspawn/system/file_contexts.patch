@@ -1,0 +1,26 @@
+--- a/base/security/selinux_adapter/sepolicy/ohos_policy/startup/appspawn/system/file_contexts
++++ b/base/security/selinux_adapter/sepolicy/ohos_policy/startup/appspawn/system/file_contexts
+@@ -12,6 +12,10 @@
+ # limitations under the License.
+ 
+ /system/bin/appspawn        u:object_r:appspawn_exec:s0
++# adapter project: zygote-x — Bionic-world spawner (direction 2). Same exec
++# type as appspawn: the zygote launcher (/system/bin/zygote, zz_adapter_zygote)
++# execs it and transitions into the appspawn domain through it.
++/system/bin/app_process64   u:object_r:appspawn_exec:s0
+ 
+ /system/bin/cjappspawn        u:object_r:cjappspawn_exec:s0
+ 
+@@ -26,6 +30,12 @@
+ /dev/unix/socket/CJAppSpawn       u:object_r:appspawn_socket:s0
+ 
+ /dev/unix/socket/NativeSpawn       u:object_r:appspawn_socket:s0
++# adapter project: zygote-x command socket (created and labelled by init)
++/dev/unix/socket/Zygote            u:object_r:appspawn_socket:s0
++# adapter project: Android (Bionic-world) native lib dirs -- lib on 32-bit
++# devices, lib64 on DAYU600.  Must be system_lib_file so the appspawn domain
++# may mmap them PROT_EXEC.
++/system/android/lib(64)?(/.*)?    u:object_r:system_lib_file:s0
+ 
+ /data/service/el1/startup/appspawn(/.*)?        u:object_r:data_spawn_shm:s0
+ 

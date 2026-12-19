@@ -1,0 +1,608 @@
+--- a/frameworks/base/core/jni/android_view_Surface.cpp
++++ b/frameworks/base/core/jni/android_view_Surface.cpp
+@@ -53,6 +53,82 @@
+ 
+ // ----------------------------------------------------------------------------
+ 
++
++// ---- oh-adapter: Surface objects in this process are not android::Surface ----
++//
++// The app process has no SurfaceFlinger.  A SurfaceControl handle reaching
++// these natives is an adapter-owned object, and the Surface we hand back is an
++// adapter-owned ANativeWindow-layout object.  The original bodies
++// reinterpret_cast both to android:: types and dereference them, which is a
++// SIGSEGV/SIGBUS inside libgui with no adapter log to explain it.
++//
++// The hooks live in liboh_adapter_bridge.so and are resolved with dlsym at
++// first use.  A weak reference would not work: libandroid_runtime is relocated
++// before that library is dlopen'd, so the symbol would already have bound to 0.
++// When a hook is absent, or reports the handle is not adapter-owned, control
++// falls through to AOSP's own body unchanged.
++#include <dlfcn.h>
++namespace {
++typedef void* (*OhAnwFromScFn)(long long);
++typedef int   (*OhAnwIsOursFn)(const void*);
++typedef void  (*OhAnwReleaseFn)(void*);
++typedef int   (*OhScIsOursFn)(long long);
++typedef int   (*OhBbqIsOursFn)(long long);
++typedef void* (*OhBbqGetWindowFn)(long long);
++typedef uint64_t (*OhAnwLastFrameIdFn)(const void*);
++
++// dlopen the bridge explicitly instead of searching RTLD_DEFAULT: the JNI
++// loader brings liboh_adapter_bridge.so in with RTLD_LOCAL, so its symbols
++// never enter the global search scope and RTLD_DEFAULT returns null for all of
++// them.  RTLD_NOLOAD means we only ever attach to an already-loaded copy --
++// this must not be what causes the bridge to load.  (Direction 1 resolved its
++// one genuine cross-library dependency the same way.)
++void* ohBridgeHandle() {
++    static void* h = dlopen("liboh_adapter_bridge.so", RTLD_NOW | RTLD_NOLOAD);
++    return h;
++}
++template <typename Fn>
++Fn ohHook(const char* name) {
++    void* h = ohBridgeHandle();
++    if (h == nullptr) return nullptr;
++    return reinterpret_cast<Fn>(dlsym(h, name));
++}
++bool ohOwnsSurface(jlong nativeObject) {
++    if (nativeObject == 0) return false;
++    static OhAnwIsOursFn fn = ohHook<OhAnwIsOursFn>("oh_anw_is_ours");
++    return fn != nullptr && fn(reinterpret_cast<const void*>(nativeObject)) != 0;
++}
++// An adapter SurfaceControl (OhSurfaceControl) or BLASTBufferQueue (OhBlastQueue):
++// never an android:: object, never to reach the AOSP bodies below.
++bool ohOwnsSurfaceControl(jlong sc) {
++    if (sc == 0) return false;
++    static OhScIsOursFn fn = ohHook<OhScIsOursFn>("oh_sc_is_ours");
++    return fn != nullptr && fn(static_cast<long long>(sc)) != 0;
++}
++bool ohOwnsBlastBufferQueue(jlong bbq) {
++    if (bbq == 0) return false;
++    static OhBbqIsOursFn fn = ohHook<OhBbqIsOursFn>("oh_bbq_is_ours");
++    return fn != nullptr && fn(static_cast<long long>(bbq)) != 0;
++}
++// Drops the Java reference on an adapter window (the counterpart of AOSP's
++// decStrong(&sRefBaseOwner)).
++void ohReleaseWindow(jlong nativeObject) {
++    static OhAnwReleaseFn rel = ohHook<OhAnwReleaseFn>("oh_anw_release");
++    if (rel != nullptr) rel(reinterpret_cast<void*>(nativeObject));
++}
++// Takes the Java reference nativeRelease -> ohReleaseWindow gives back (the counterpart of AOSP's
++// incStrong(&sRefBaseOwner) on the locked surface).  false when the hook is absent: no reference, no lock.
++bool ohAcquireWindow(jlong nativeObject) {
++    static OhAnwReleaseFn acq = ohHook<OhAnwReleaseFn>("oh_anw_acquire");
++    if (acq == nullptr) return false;
++    acq(reinterpret_cast<void*>(nativeObject));
++    return true;
++}
++ANativeWindow* ohWindow(jlong nativeObject) {
++    return reinterpret_cast<ANativeWindow*>(nativeObject);
++}
++}  // namespace
++
+ namespace android {
+ 
+ static const char* const IllegalArgumentException = "java/lang/IllegalArgumentException";
+@@ -102,6 +178,40 @@ sp<ANativeWindow> android_view_Surface_getNativeWindow
+ }
+ 
+ sp<ANativeWindow> android_view_Surface_getNativeWindow(JNIEnv* env, jobject surfaceObj) {
++    // An adapter-owned Surface carries an ANativeWindow-layout object, not an
++    // android::Surface, so android_view_Surface_getSurface() below deliberately
++    // hands back an empty sp for it.  Falling through to that here would give
++    // ANativeWindow_fromSurface() a null window while nativeIsValid() reports
++    // the very same handle as usable.  hwui then never reaches
++    // requireGlContext(), mMaxTextureSize stays at its -1 initial value, and
++    // the first frame aborts in fitsOnLayer() on LOG_ALWAYS_FATAL_IF.  Whether
++    // a handle is usable and which window it denotes must therefore come from
++    // one predicate: ohOwnsSurface(), called by both nativeIsValid() and here.
++    //
++    // sp<ANativeWindow> over a non-RefBase object is safe: ANativeWindow's
++    // incStrong/decStrong forward to common.incRef/decRef, which the adapter
++    // fills in when it builds the window.  This sp plus the caller's own
++    // ANativeWindow_acquire() leave the net +1 reference AOSP's path leaves,
++    // balanced by the caller's ANativeWindow_release().
++    //
++    // The reference is taken before MonitorExit: until then mLock keeps the
++    // Java Surface's own reference (Surface.release and updateNativeObject drop
++    // it under mLock), and a counted B-4 layer window is destroyed with its
++    // last reference -- after MonitorExit even ohOwnsSurface() could read a
++    // freed window (PR-B review B1).
++    {
++        jobject lock = env->GetObjectField(surfaceObj, gSurfaceClassInfo.mLock);
++        sp<ANativeWindow> ohWin;
++        if (env->MonitorEnter(lock) == JNI_OK) {
++            jlong nativeObject = env->GetLongField(surfaceObj, gSurfaceClassInfo.mNativeObject);
++            if (ohOwnsSurface(nativeObject)) {
++                ohWin = reinterpret_cast<ANativeWindow*>(nativeObject);
++            }
++            env->MonitorExit(lock);
++        }
++        env->DeleteLocalRef(lock);
++        if (ohWin.get() != nullptr) return ohWin;
++    }
+     return android_view_Surface_getSurface(env, surfaceObj);
+ }
+ 
+@@ -110,8 +220,19 @@ sp<Surface> android_view_Surface_getSurface(JNIEnv* en
+     jobject lock = env->GetObjectField(surfaceObj,
+             gSurfaceClassInfo.mLock);
+     if (env->MonitorEnter(lock) == JNI_OK) {
+-        sur = reinterpret_cast<Surface *>(
+-                env->GetLongField(surfaceObj, gSurfaceClassInfo.mNativeObject));
++        jlong nativeObject = env->GetLongField(surfaceObj, gSurfaceClassInfo.mNativeObject);
++        // An adapter-owned Surface is an ANativeWindow-layout object, not an
++        // android::Surface -- it has no RefBase, so the sp<> assignment below
++        // would call RefBase::incStrong on foreign memory.  Report it and hand
++        // back an empty sp rather than a pointer the caller would dereference
++        // as an android::Surface.
++        if (ohOwnsSurface(nativeObject)) {
++            ALOGE("oh-adapter: android_view_Surface_getSurface on an adapter-owned "
++                  "Surface (0x%llx) - no android::Surface exists for it",
++                  (unsigned long long)nativeObject);
++        } else {
++            sur = reinterpret_cast<Surface *>(nativeObject);
++        }
+         env->MonitorExit(lock);
+     }
+     env->DeleteLocalRef(lock);
+@@ -154,6 +275,18 @@ static jlong nativeCreateFromSurfaceTexture(JNIEnv* en
+ #ifdef __ANDROID__
+ static jlong nativeCreateFromSurfaceTexture(JNIEnv* env, jclass clazz,
+         jobject surfaceTextureObj) {
++    // oh-adapter: an OH-backed SurfaceTexture (android_graphics_SurfaceTexture.cpp
++    // patch) has no IGraphicBufferProducer; its producer end is an adapter-owned
++    // ANativeWindow, stored in the Java Surface exactly like the main window
++    // and SurfaceView windows are (ohOwnsSurface() answers for it).  The
++    // reference taken here is returned by nativeRelease -> oh_anw_release.
++    {
++        ANativeWindow* w = android_SurfaceTexture_getOhWindow(env, surfaceTextureObj);
++        if (w != nullptr) {
++            w->common.incRef(&w->common);
++            return reinterpret_cast<jlong>(w);
++        }
++    }
+ #if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_SURFACETEXTURE)
+     sp<Surface> originalSurface = SurfaceTexture_getSurface(env, surfaceTextureObj);
+     sp<Surface> surface = originalSurface ? originalSurface->createEvilTwin() : nullptr;
+@@ -178,16 +311,33 @@ static void nativeRelease(JNIEnv* env, jclass clazz, j
+ #endif
+ 
+ static void nativeRelease(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    if (ohOwnsSurface(nativeObject)) {
++        ohReleaseWindow(nativeObject);
++        return;
++    }
+     sp<Surface> sur(reinterpret_cast<Surface *>(nativeObject));
+     sur->decStrong(&sRefBaseOwner);
+ }
+ 
+ static jboolean nativeIsValid(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    if (ohOwnsSurface(nativeObject)) return JNI_TRUE;
+     sp<Surface> sur(reinterpret_cast<Surface *>(nativeObject));
+     return isSurfaceValid(sur) ? JNI_TRUE : JNI_FALSE;
+ }
+ 
+ static jboolean nativeIsConsumerRunningBehind(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    // oh-adapter, here and in every native below that takes nativeObject: an
++    // adapter window is an ANativeWindow-layout object without RefBase, so
++    // sp<Surface> on it is RefBase::incStrong on foreign memory and any
++    // android::Surface member reads foreign fields (native-crash cluster C1 /
++    // C1b, 2026-11-17).  The adapter window answers through its own
++    // ANativeWindow entry points instead.
++    if (ohOwnsSurface(nativeObject)) {
++        int value = 0;
++        ANativeWindow* anw = ohWindow(nativeObject);
++        anw->query(anw, NATIVE_WINDOW_CONSUMER_RUNNING_BEHIND, &value);
++        return value;
++    }
+     sp<Surface> sur(reinterpret_cast<Surface *>(nativeObject));
+     if (!isSurfaceValid(sur)) {
+         jniThrowException(env, IllegalArgumentException, NULL);
+@@ -201,6 +351,65 @@ static jlong nativeLockCanvas(JNIEnv* env, jclass claz
+ 
+ static jlong nativeLockCanvas(JNIEnv* env, jclass clazz,
+         jlong nativeObject, jobject canvasObj, jobject dirtyRectObj) {
++    // Software drawing into an adapter window (T25): the adapter window's perform(NATIVE_WINDOW_LOCK) hands out a
++    // dequeued OH buffer mapped for the CPU (oh_window_owner.cpp), and the canvas is set up exactly as AOSP's body
++    // below does.  An android::Surface does not exist for it (no RefBase: cluster C1b, com.whatsapp, SIGSEGV in
++    // RefBase::incStrong < nativeLockCanvas), so the window's own entry points are used.  A refused lock stays
++    // AOSP's answer for a surface it cannot lock -- IllegalArgumentException, which both callers catch
++    // (ViewRootImpl.drawSoftware "Could not lock surface", SurfaceView's lockCanvas returns null) -- with the
++    // reason logged.
++    if (ohOwnsSurface(nativeObject)) {
++        ANativeWindow* anw = ohWindow(nativeObject);
++        int format = 0;
++        anw->query(anw, NATIVE_WINDOW_FORMAT, &format);
++        if (!ACanvas_isSupportedPixelFormat(format)) {
++            native_window_set_buffers_format(anw, PIXEL_FORMAT_RGBA_8888);
++        }
++        ARect dirty = {0, 0, 0, 0};
++        ARect* dirtyPtr = nullptr;
++        if (dirtyRectObj) {
++            dirty.left   = env->GetIntField(dirtyRectObj, gRectClassInfo.left);
++            dirty.top    = env->GetIntField(dirtyRectObj, gRectClassInfo.top);
++            dirty.right  = env->GetIntField(dirtyRectObj, gRectClassInfo.right);
++            dirty.bottom = env->GetIntField(dirtyRectObj, gRectClassInfo.bottom);
++            dirtyPtr = &dirty;
++        }
++        ANativeWindow_Buffer buffer = {};
++        int err = anw->perform(anw, NATIVE_WINDOW_LOCK, &buffer, dirtyPtr);
++        if (err == 0 && buffer.bits == nullptr) {
++            anw->perform(anw, NATIVE_WINDOW_UNLOCK_AND_POST);   // a lock without pixels is given back at once
++            err = -EINVAL;
++        }
++        if (err != 0) {
++            ALOGE("oh-adapter: lockCanvas on adapter window 0x%llx refused (err %d)",
++                  (unsigned long long)nativeObject, err);
++            jniThrowException(env, err == -ENOMEM ? OutOfResourcesException : IllegalArgumentException,
++                              "oh-adapter: software lockCanvas refused on an adapter window");
++            return 0;
++        }
++        // The reference Surface.unlockSwCanvasAndPost gives back with nativeRelease(mLockedObject).
++        if (!ohAcquireWindow(nativeObject)) {
++            anw->perform(anw, NATIVE_WINDOW_UNLOCK_AND_POST);
++            ALOGE("oh-adapter: lockCanvas: oh_anw_acquire unresolved -> refused");
++            jniThrowException(env, IllegalArgumentException,
++                              "oh-adapter: software lockCanvas refused on an adapter window");
++            return 0;
++        }
++        int dataSpace = ADATASPACE_UNKNOWN;
++        anw->query(anw, NATIVE_WINDOW_DATASPACE, &dataSpace);
++        graphics::Canvas canvas(env, canvasObj);
++        canvas.setBuffer(&buffer, static_cast<int32_t>(dataSpace));
++        if (dirtyPtr) {
++            canvas.clipRect({dirty.left, dirty.top, dirty.right, dirty.bottom});
++        }
++        if (dirtyRectObj) {
++            env->SetIntField(dirtyRectObj, gRectClassInfo.left,   dirty.left);
++            env->SetIntField(dirtyRectObj, gRectClassInfo.top,    dirty.top);
++            env->SetIntField(dirtyRectObj, gRectClassInfo.right,  dirty.right);
++            env->SetIntField(dirtyRectObj, gRectClassInfo.bottom, dirty.bottom);
++        }
++        return nativeObject;
++    }
+     sp<Surface> surface(reinterpret_cast<Surface *>(nativeObject));
+ 
+     if (!isSurfaceValid(surface)) {
+@@ -256,6 +465,20 @@ static void nativeUnlockCanvasAndPost(JNIEnv* env, jcl
+ 
+ static void nativeUnlockCanvasAndPost(JNIEnv* env, jclass clazz,
+         jlong nativeObject, jobject canvasObj) {
++    // The adapter window locked by nativeLockCanvas (T25): detach the canvas, then post through the window's
++    // perform(NATIVE_WINDOW_UNLOCK_AND_POST), as AOSP's body below does with Surface::unlockAndPost.
++    if (ohOwnsSurface(nativeObject)) {
++        graphics::Canvas canvas(env, canvasObj);
++        canvas.setBuffer(nullptr, ADATASPACE_UNKNOWN);
++        ANativeWindow* anw = ohWindow(nativeObject);
++        int err = anw->perform(anw, NATIVE_WINDOW_UNLOCK_AND_POST);
++        if (err != 0) {
++            ALOGE("oh-adapter: unlockCanvasAndPost on adapter window 0x%llx failed (err %d)",
++                  (unsigned long long)nativeObject, err);
++            jniThrowException(env, IllegalArgumentException, NULL);
++        }
++        return;
++    }
+     sp<Surface> surface(reinterpret_cast<Surface *>(nativeObject));
+     if (!isSurfaceValid(surface)) {
+         return;
+@@ -274,6 +497,9 @@ static void nativeAllocateBuffers(JNIEnv* /* env */ , 
+ 
+ static void nativeAllocateBuffers(JNIEnv* /* env */ , jclass /* clazz */,
+         jlong nativeObject) {
++    // A pre-allocation hint (AOSP returns silently for an unusable surface too);
++    // the OH queue allocates on request.
++    if (ohOwnsSurface(nativeObject)) return;
+     sp<Surface> surface(reinterpret_cast<Surface *>(nativeObject));
+     if (!isSurfaceValid(surface)) {
+         return;
+@@ -286,6 +512,17 @@ static jlong nativeCreateFromSurfaceControl(JNIEnv* en
+ #ifdef __ANDROID__
+ static jlong nativeCreateFromSurfaceControl(JNIEnv* env, jclass clazz,
+         jlong surfaceControlNativeObj) {
++    {
++        static OhAnwFromScFn fromSc = ohHook<OhAnwFromScFn>("oh_anw_from_surface_control");
++        if (fromSc != nullptr) {
++            void* w = fromSc(static_cast<long long>(surfaceControlNativeObj));
++            if (w != nullptr) return reinterpret_cast<jlong>(w);
++        }
++        // An adapter SurfaceControl without a window (no session yet, or a child
++        // layer without an OH surface) has no Surface; it is not an
++        // android::SurfaceControl either, so the AOSP body below must not see it.
++        if (ohOwnsSurfaceControl(surfaceControlNativeObj)) return 0;
++    }
+     sp<SurfaceControl> ctrl(reinterpret_cast<SurfaceControl *>(surfaceControlNativeObj));
+     sp<Surface> surface(ctrl->createSurface());
+     if (surface != NULL) {
+@@ -297,7 +534,31 @@ static jlong nativeGetFromSurfaceControl(JNIEnv* env, 
+ static jlong nativeGetFromSurfaceControl(JNIEnv* env, jclass clazz,
+         jlong nativeObject,
+         jlong surfaceControlNativeObj) {
+-    Surface* self(reinterpret_cast<Surface *>(nativeObject));
++    {
++        static OhAnwFromScFn fromSc = ohHook<OhAnwFromScFn>("oh_anw_from_surface_control");
++        if (fromSc != nullptr) {
++            void* w = fromSc(static_cast<long long>(surfaceControlNativeObj));
++            if (w != nullptr) {
++                // The bridge hands a counted (B-4 layer) window over with one reference
++                // (Phase 1 Part 5), a session window with none.  AOSP's semantics: the
++                // same window keeps the caller's reference, so the handed one goes back;
++                // a different one keeps it, and Java's updateNativeObject releases the
++                // old window exactly once.  Nothing is released here: a SurfaceTexture
++                // window was released twice when this getter released it too.
++                if (reinterpret_cast<jlong>(w) == nativeObject) {
++                    using OhAnwUnrefFn = void (*)(void*);
++                    static OhAnwUnrefFn unref = ohHook<OhAnwUnrefFn>("oh_anw_unref_counted");
++                    if (unref != nullptr) unref(w);
++                }
++                return reinterpret_cast<jlong>(w);
++            }
++        }
++        // As in nativeCreateFromSurfaceControl: no window, and not for the AOSP body.
++        if (ohOwnsSurfaceControl(surfaceControlNativeObj)) return 0;
++    }
++    // The receiver can be an adapter window while the control is AOSP's (copyFrom across owners): it is no
++    // android::Surface, cannot share the control's producer, and Java releases it when the answer differs.
++    Surface* self(ohOwnsSurface(nativeObject) ? nullptr : reinterpret_cast<Surface *>(nativeObject));
+     sp<SurfaceControl> ctrl(reinterpret_cast<SurfaceControl *>(surfaceControlNativeObj));
+ 
+     // If the underlying IGBP's are the same, we don't need to do anything.
+@@ -317,7 +578,31 @@ static jlong nativeGetFromBlastBufferQueue(JNIEnv* env
+ 
+ static jlong nativeGetFromBlastBufferQueue(JNIEnv* env, jclass clazz, jlong nativeObject,
+                                            jlong blastBufferQueueNativeObj) {
+-    Surface* self(reinterpret_cast<Surface*>(nativeObject));
++    // oh-adapter: every BLASTBufferQueue in this process is the adapter's
++    // OhBlastQueue (blast_buffer_queue_bridge.cpp re-registers nativeCreate).
++    // The sp<BLASTBufferQueue> below took a RefBase reference on it: SIGBUS in
++    // RefBase::incStrong, at the queue name string's capacity word + 4
++    // (native-crash cluster C1, 2026-11-17: 25 apps, all via
++    // SurfaceView.copySurface).  The bridge answers instead: the queue's window,
++    // or 0 when it has none -- a SurfaceView's child layer has no OH surface of
++    // its own yet (graphics design X3, B-4), and 0 leaves the Java Surface
++    // invalid, so SurfaceView dispatches no surfaceCreated.  Surface.copyFrom
++    // releases the previous object itself when the answer differs.
++    if (ohOwnsBlastBufferQueue(blastBufferQueueNativeObj)) {
++        static OhBbqGetWindowFn getWindow = ohHook<OhBbqGetWindowFn>("oh_bbq_get_window");
++        void* w = getWindow != nullptr
++                ? getWindow(static_cast<long long>(blastBufferQueueNativeObj)) : nullptr;
++        // A counted (B-4 layer) window comes with one reference (Phase 1 Part 5): the
++        // same window keeps the caller's, so the handed one goes back; a different
++        // one keeps it (Java releases the old one).  None for a session window.
++        if (w != nullptr && reinterpret_cast<jlong>(w) == nativeObject) {
++            using OhAnwUnrefFn = void (*)(void*);
++            static OhAnwUnrefFn unref = ohHook<OhAnwUnrefFn>("oh_anw_unref_counted");
++            if (unref != nullptr) unref(w);
++        }
++        return reinterpret_cast<jlong>(w);
++    }
++    Surface* self(ohOwnsSurface(nativeObject) ? nullptr : reinterpret_cast<Surface*>(nativeObject));
+     sp<BLASTBufferQueue> queue = reinterpret_cast<BLASTBufferQueue*>(blastBufferQueueNativeObj);
+     const sp<IGraphicBufferProducer>& bufferProducer = queue->getIGraphicBufferProducer();
+     // If the underlying IGBP's are the same, we don't need to do anything.
+@@ -349,7 +634,10 @@ static jlong nativeReadFromParcel(JNIEnv* env, jclass 
+     // from the Parcel
+     surfaceShim.readFromParcel(parcel, /*nameAlreadyRead*/true);
+ 
+-    sp<Surface> self(reinterpret_cast<Surface *>(nativeObject));
++    // An adapter window has no IGraphicBufferProducer to compare with, and its
++    // Java reference is dropped through the adapter rather than decStrong.
++    const bool selfIsAdapter = ohOwnsSurface(nativeObject);
++    sp<Surface> self(selfIsAdapter ? nullptr : reinterpret_cast<Surface *>(nativeObject));
+ 
+     // update the Surface only if the underlying IGraphicBufferProducer
+     // has changed.
+@@ -373,6 +661,9 @@ static jlong nativeReadFromParcel(JNIEnv* env, jclass 
+         // and loose the java reference to ourselves
+         self->decStrong(&sRefBaseOwner);
+     }
++    if (selfIsAdapter) {
++        ohReleaseWindow(nativeObject);
++    }
+ 
+     return jlong(sur.get());
+ }
+@@ -382,6 +671,16 @@ static void nativeWriteToParcel(JNIEnv* env, jclass cl
+     Parcel* parcel = parcelForJavaObject(env, parcelObj);
+     if (parcel == NULL) {
+         jniThrowNullPointerException(env, NULL);
++        return;
++    }
++    // No IGraphicBufferProducer exists for an adapter window, so the parcel can
++    // carry only an empty Surface -- what AOSP writes for a null one; the
++    // receiver sees an invalid Surface rather than a wrong producer.
++    if (ohOwnsSurface(nativeObject)) {
++        ALOGE("oh-adapter: writeToParcel of adapter window 0x%llx - it has no "
++              "IGraphicBufferProducer; an empty Surface is written", (unsigned long long)nativeObject);
++        android::view::Surface emptyShim;
++        emptyShim.writeToParcel(parcel, /*nameAlreadyWritten*/true);
+         return;
+     }
+     sp<Surface> self(reinterpret_cast<Surface *>(nativeObject));
+@@ -397,6 +698,16 @@ static jint nativeGetWidth(JNIEnv* env, jclass clazz, 
+ #endif
+ 
+ static jint nativeGetWidth(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    // oh-adapter: an adapter-owned window is an ANativeWindow at offset 0, not an
++    // android::Surface.  The static_cast below would add android::Surface's
++    // ANativeWindow offset (RefBase is its primary base) and every slot read
++    // through it would be two slots off -- perform() lands in dequeueBuffer().
++    if (ohOwnsSurface(nativeObject)) {
++        ANativeWindow* anw = ohWindow(nativeObject);
++        int value = 0;
++        anw->query(anw, NATIVE_WINDOW_WIDTH, &value);
++        return value;
++    }
+     Surface* surface = reinterpret_cast<Surface*>(nativeObject);
+     ANativeWindow* anw = static_cast<ANativeWindow*>(surface);
+     int value = 0;
+@@ -405,6 +716,12 @@ static jint nativeGetHeight(JNIEnv* env, jclass clazz,
+ }
+ 
+ static jint nativeGetHeight(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    if (ohOwnsSurface(nativeObject)) {
++        ANativeWindow* anw = ohWindow(nativeObject);
++        int value = 0;
++        anw->query(anw, NATIVE_WINDOW_HEIGHT, &value);
++        return value;
++    }
+     Surface* surface = reinterpret_cast<Surface*>(nativeObject);
+     ANativeWindow* anw = static_cast<ANativeWindow*>(surface);
+     int value = 0;
+@@ -413,16 +730,33 @@ static jlong nativeGetNextFrameNumber(JNIEnv *env, jcl
+ }
+ 
+ static jlong nativeGetNextFrameNumber(JNIEnv *env, jclass clazz, jlong nativeObject) {
++    // Frame numbers count queued buffers from 1; the adapter keeps the last one
++    // (oh_anw_last_frame_id, 0 before the first queue).  Not perform(
++    // GET_NEXT_FRAME_ID): that one hands out the number, this only reads it.
++    if (ohOwnsSurface(nativeObject)) {
++        static OhAnwLastFrameIdFn last = ohHook<OhAnwLastFrameIdFn>("oh_anw_last_frame_id");
++        return last != nullptr ? static_cast<jlong>(last(ohWindow(nativeObject)) + 1) : 0;
++    }
+     Surface* surface = reinterpret_cast<Surface*>(nativeObject);
+     return surface->getNextFrameNumber();
+ }
+ 
+ static jint nativeSetScalingMode(JNIEnv *env, jclass clazz, jlong nativeObject, jint scalingMode) {
++    if (ohOwnsSurface(nativeObject)) {
++        ANativeWindow* anw = ohWindow(nativeObject);
++        return anw->perform(anw, NATIVE_WINDOW_SET_SCALING_MODE, int(scalingMode));
++    }
+     Surface* surface = reinterpret_cast<Surface*>(nativeObject);
+     return surface->setScalingMode(scalingMode);
+ }
+ 
+ static jint nativeForceScopedDisconnect(JNIEnv *env, jclass clazz, jlong nativeObject) {
++    // The adapter's API_DISCONNECT is NativeWindowDisconnect, which drops whatever
++    // API is connected and returns its buffers -- AOSP's disconnect(-1, AllLocal).
++    if (ohOwnsSurface(nativeObject)) {
++        ANativeWindow* anw = ohWindow(nativeObject);
++        return anw->perform(anw, NATIVE_WINDOW_API_DISCONNECT, NATIVE_WINDOW_API_EGL);
++    }
+     Surface* surface = reinterpret_cast<Surface*>(nativeObject);
+     return surface->disconnect(-1, IGraphicBufferProducer::DisconnectMode::AllLocal);
+ }
+@@ -430,6 +764,14 @@ static jint nativeAttachAndQueueBufferWithColorSpace(J
+ #ifdef __ANDROID__
+ static jint nativeAttachAndQueueBufferWithColorSpace(JNIEnv* env, jclass clazz, jlong nativeObject,
+                                                      jobject hardwareBuffer, jint colorSpaceId) {
++    // Attaching a foreign HardwareBuffer to the OH queue is not implemented; the
++    // error reaches Java as Surface's own RuntimeException("Failed to attach and
++    // queue buffer ...") instead of a fault.
++    if (ohOwnsSurface(nativeObject)) {
++        ALOGE("oh-adapter: attachAndQueueBufferWithColorSpace on adapter window 0x%llx "
++              "is not supported", (unsigned long long)nativeObject);
++        return -ENOSYS;
++    }
+     Surface* surface = reinterpret_cast<Surface*>(nativeObject);
+     AHardwareBuffer* ahb =
+             android_hardware_HardwareBuffer_getNativeHardwareBuffer(env, hardwareBuffer);
+@@ -440,8 +782,36 @@ static jint nativeAttachAndQueueBufferWithColorSpace(J
+ }
+ #endif
+ 
++// oh-adapter: AOSP's in-process BufferQueueProducer answers NO_ERROR to these four calls whatever the queue's state,
++// abandoned included (BufferQueueProducer.cpp setSharedBufferMode / setAutoRefresh / setProducerThrottlingEnabled:
++// store under mMutex, return NO_ERROR; setFrameRate: NO_ERROR once ValidateFrameRate passed, the consumer listener
++// may be gone).  The adapter window has no OH counterpart for them (-ENOSYS) and answers -ENODEV once its layer is
++// detached; Surface.java turns any non-zero status into a RuntimeException (clearFrameRate,
++// set/isProducerThrottlingEnabled) where AOSP succeeds.  A frame rate is a scheduling hint and the other three are
++// producer modes an app cannot observe through this Surface beyond the call's status, so every window answer is
++// accepted, with one [PARTIAL] line per mode.  The flag is atomic (std::atomic via utils/RefBase.h): these natives
++// run on any app thread.
++static jint ohAcceptLikeBufferQueue(int rc, const char* mode, std::atomic<bool>* logged) {
++    if (rc == 0) return 0;
++    if (!logged->exchange(true)) {
++        ALOGW("oh-adapter: [PARTIAL] %s not applied on an adapter window (window rc %d); accepted as AOSP's "
++              "BufferQueue would", mode, rc);
++    }
++    return 0;
++}
++// AOSP's own validation (libgui FrameRateUtils.cpp), as BufferQueueProducer::setFrameRate runs it: -EINVAL for an
++// invalid rate / compatibility / strategy, which Surface.java turns into IllegalArgumentException.
++bool ValidateFrameRate(float frameRate, int8_t compatibility, int8_t changeFrameRateStrategy,
++                       const char* inFunctionName, bool privileged);
++
+ static jint nativeSetSharedBufferModeEnabled(JNIEnv* env, jclass clazz, jlong nativeObject,
+         jboolean enabled) {
++    if (ohOwnsSurface(nativeObject)) {
++        ANativeWindow* anw = ohWindow(nativeObject);
++        static std::atomic<bool> logged{false};
++        return ohAcceptLikeBufferQueue(anw->perform(anw, NATIVE_WINDOW_SET_SHARED_BUFFER_MODE, int(enabled)),
++                                       "shared buffer mode", &logged);
++    }
+     Surface* surface = reinterpret_cast<Surface*>(nativeObject);
+     ANativeWindow* anw = static_cast<ANativeWindow*>(surface);
+     return anw->perform(surface, NATIVE_WINDOW_SET_SHARED_BUFFER_MODE, int(enabled));
+@@ -449,6 +819,12 @@ static jint nativeSetAutoRefreshEnabled(JNIEnv* env, j
+ 
+ static jint nativeSetAutoRefreshEnabled(JNIEnv* env, jclass clazz, jlong nativeObject,
+         jboolean enabled) {
++    if (ohOwnsSurface(nativeObject)) {
++        ANativeWindow* anw = ohWindow(nativeObject);
++        static std::atomic<bool> logged{false};
++        return ohAcceptLikeBufferQueue(anw->perform(anw, NATIVE_WINDOW_SET_AUTO_REFRESH, int(enabled)),
++                                       "auto refresh", &logged);
++    }
+     Surface* surface = reinterpret_cast<Surface*>(nativeObject);
+     ANativeWindow* anw = static_cast<ANativeWindow*>(surface);
+     return anw->perform(surface, NATIVE_WINDOW_SET_AUTO_REFRESH, int(enabled));
+@@ -456,6 +832,17 @@ static jint nativeSetFrameRate(JNIEnv* env, jclass cla
+ 
+ static jint nativeSetFrameRate(JNIEnv* env, jclass clazz, jlong nativeObject, jfloat frameRate,
+                                jint compatibility, jint changeFrameRateStrategy) {
++    // oh-adapter: AOSP's validation first (-EINVAL -> IllegalArgumentException); a valid hint is then accepted whatever
++    // the window answers, as BufferQueueProducer::setFrameRate does (clearFrameRate throws on any non-zero status).
++    if (ohOwnsSurface(nativeObject)) {
++        if (!ValidateFrameRate(frameRate, compatibility, changeFrameRateStrategy, "Surface::setFrameRate", false)) {
++            return -EINVAL;
++        }
++        ANativeWindow* anw = ohWindow(nativeObject);
++        static std::atomic<bool> logged{false};
++        return ohAcceptLikeBufferQueue(anw->perform(anw, NATIVE_WINDOW_SET_FRAME_RATE, double(frameRate), compatibility,
++                                                    int(changeFrameRateStrategy)), "frame rate", &logged);
++    }
+     Surface* surface = reinterpret_cast<Surface*>(nativeObject);
+     ANativeWindow* anw = static_cast<ANativeWindow*>(surface);
+     // Our compatibility is a Surface.FRAME_RATE_COMPATIBILITY_* value, and
+@@ -468,12 +855,28 @@ static jint nativeSetProducerThrottlingEnabled(JNIEnv*
+ 
+ static jint nativeSetProducerThrottlingEnabled(JNIEnv* env, jclass clazz, jlong nativeObject,
+                                                jboolean enabled) {
++    if (ohOwnsSurface(nativeObject)) {
++        ANativeWindow* anw = ohWindow(nativeObject);
++        static std::atomic<bool> logged{false};
++        return ohAcceptLikeBufferQueue(anw->perform(anw, NATIVE_WINDOW_SET_PRODUCER_THROTTLING_ENABLED, bool(enabled)),
++                                       "producer throttling", &logged);
++    }
+     Surface* surface = reinterpret_cast<Surface*>(nativeObject);
+     ANativeWindow* anw = static_cast<ANativeWindow*>(surface);
+     return anw->perform(surface, NATIVE_WINDOW_SET_PRODUCER_THROTTLING_ENABLED, bool(enabled));
+ }
+ 
+ static jint nativeIsProducerThrottlingEnabled(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    if (ohOwnsSurface(nativeObject)) {
++        ANativeWindow* anw = ohWindow(nativeObject);
++        // BufferQueueCore.h: mProducerThrottlingEnabled = true; the window applies no other value.  AOSP answers
++        // NO_ERROR with the stored value whatever the queue's state.
++        bool outEnabled = true;
++        static std::atomic<bool> logged{false};
++        int rc = anw->perform(anw, NATIVE_WINDOW_GET_PRODUCER_THROTTLING_ENABLED, &outEnabled);
++        ohAcceptLikeBufferQueue(rc, "producer throttling query", &logged);
++        return rc == 0 ? outEnabled : true;
++    }
+     Surface* surface = reinterpret_cast<Surface*>(nativeObject);
+     ANativeWindow* anw = static_cast<ANativeWindow*>(surface);
+     bool outEnabled;
+@@ -482,6 +885,10 @@ static void nativeDestroy(JNIEnv* env, jclass clazz, j
+ }
+ 
+ static void nativeDestroy(JNIEnv* env, jclass clazz, jlong nativeObject) {
++    // An adapter window belongs to its window session or SurfaceTexture, not to
++    // this Surface: there is nothing to destroy here.  Surface.destroy() goes on
++    // to release(), whose nativeRelease drops this Surface's reference.
++    if (ohOwnsSurface(nativeObject)) return;
+     sp<Surface> surface(reinterpret_cast<Surface*>(nativeObject));
+     surface->destroy();
+ }

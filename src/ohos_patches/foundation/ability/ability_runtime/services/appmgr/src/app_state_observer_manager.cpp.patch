@@ -1,0 +1,163 @@
+--- a/foundation/ability/ability_runtime/services/appmgr/src/app_state_observer_manager.cpp
++++ b/foundation/ability/ability_runtime/services/appmgr/src/app_state_observer_manager.cpp
+@@ -37,6 +37,25 @@
+ constexpr int OBSERVER_AMOUNT_COUNT_LOG = 70;
+ constexpr int32_t RESOURCE_MANAGER_UID = 1096;
+ constexpr const char* DEVELOPER_MODE_STATE = "const.security.developermode.state";
++
++// adapter project: observer fan-out for Android bundles.
++// GetFilterTypeFromBundleType (libapp_manager, application_state_filter.cpp)
++// resolves BundleType through BUNDLE_TYPE_TO_FILTER_MAP, which does not know
++// the adapter's BundleType::APP_ANDROID and returns FilterBundleType::NONE for
++// it; AppStateFilter::Match then fails for every observer (default ALL & NONE
++// == 0), so no OnAbilityStateChanged / OnForegroundApplicationChanged /
++// OnProcessCreated / ... ever reached device_usage_statistics, ressched,
++// memmgr etc. for an Android app (measured 2026-09-20: no BundleActive record
++// for any APK).  To an observer an Android application is an ordinary APP.
++// This file is the only consumer of that mapping, so it is corrected here
++// rather than in the platform library.
++FilterBundleType AdapterFilterBundleType(BundleType bundleType)
++{
++    if (bundleType == BundleType::APP_ANDROID) {
++        return FilterBundleType::APP;
++    }
++    return GetFilterTypeFromBundleType(bundleType);
++}
+ } // namespace
+ AppStateObserverManager::AppStateObserverManager()
+ {
+@@ -567,7 +586,7 @@
+     auto applicationInfo = appRecord->GetApplicationInfo();
+     BundleType bundleType = applicationInfo != nullptr ? applicationInfo->bundleType : BundleType::APP;
+     AppStateFilter appStateFilter {FilterCallback::ON_APP_STARTED,
+-        GetFilterTypeFromBundleType(bundleType),
++        AdapterFilterBundleType(bundleType),
+         GetFilterTypeFromApplicationState(static_cast<ApplicationState>(data.state)),
+         FilterProcessStateType::NONE, FilterAbilityStateType::NONE};
+     auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+@@ -595,7 +614,7 @@
+     auto applicationInfo = appRecord->GetApplicationInfo();
+     BundleType bundleType = applicationInfo != nullptr ? applicationInfo->bundleType : BundleType::APP;
+     AppStateFilter appStateFilter {FilterCallback::ON_APP_STOPPED,
+-        GetFilterTypeFromBundleType(bundleType),
++        AdapterFilterBundleType(bundleType),
+         GetFilterTypeFromApplicationState(static_cast<ApplicationState>(data.state)),
+         FilterProcessStateType::NONE, FilterAbilityStateType::NONE};
+     auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+@@ -635,7 +654,7 @@
+             TAG_LOGD(AAFwkTag::APPMGR, "name:%{public}s, uid:%{public}d, state:%{public}d, notify:%{public}d, "
+                 "preloadMode:%{public}d",
+                 data.bundleName.c_str(), data.uid, data.state, needNotifyApp, data.preloadMode);
+-            FilterBundleType filterBundleType = GetFilterTypeFromBundleType(bundleType);
++            FilterBundleType filterBundleType = AdapterFilterBundleType(bundleType);
+             FilterAppStateType filterAppStateType =
+                 GetFilterTypeFromApplicationState(static_cast<ApplicationState>(data.state));
+             AppStateFilter foregroundChangedFilter {FilterCallback::ON_FOREGROUND_APPLICATION_CHANGED,
+@@ -666,7 +685,7 @@
+         TAG_LOGD(AAFwkTag::APPMGR, "OnApplicationStateChanged, name:%{public}s, uid:%{public}d, state:%{public}d, "
+             "preloadMode:%{public}d", data.bundleName.c_str(), data.uid, data.state, data.preloadMode);
+         AppStateFilter appStateFilter {FilterCallback::ON_APPLICATION_STATE_CHANGED,
+-            GetFilterTypeFromBundleType(bundleType),
++            AdapterFilterBundleType(bundleType),
+             GetFilterTypeFromApplicationState(static_cast<ApplicationState>(data.state)),
+             FilterProcessStateType::NONE, FilterAbilityStateType::NONE};
+         auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+@@ -694,7 +713,7 @@
+         abilityStateData.abilityType, isAbility, abilityStateData.callerBundleName.c_str(),
+         abilityStateData.callerAbilityName.c_str(), abilityStateData.isAtomicService, abilityStateData.callerUid,
+         abilityStateData.callerPid, abilityStateData.preloadMode);
+-    FilterBundleType filterBundleType = GetFilterTypeFromBundleType(bundleType);
++    FilterBundleType filterBundleType = AdapterFilterBundleType(bundleType);
+     AppStateFilter appStateFilter;
+     if (isAbility) {
+         appStateFilter = {FilterCallback::ON_ABILITY_STATE_CHANGED,
+@@ -778,7 +797,7 @@
+     auto applicationInfo = appRecord->GetApplicationInfo();
+     BundleType bundleType = applicationInfo != nullptr ? applicationInfo->bundleType : BundleType::APP;
+     AppStateFilter appStateFilter {FilterCallback::ON_PROCESS_REUSED,
+-        GetFilterTypeFromBundleType(bundleType), FilterAppStateType::NONE,
++        AdapterFilterBundleType(bundleType), FilterAppStateType::NONE,
+         GetFilterTypeFromAppProcessState(static_cast<AppProcessState>(data.state)),
+         FilterAbilityStateType::NONE};
+     auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+@@ -845,7 +864,7 @@
+ void AppStateObserverManager::HandleOnProcessCreated(const ProcessData &data, BundleType bundleType)
+ {
+     AppStateFilter appStateFilter {FilterCallback::ON_PROCESS_CREATED,
+-        GetFilterTypeFromBundleType(bundleType), FilterAppStateType::NONE,
++        AdapterFilterBundleType(bundleType), FilterAppStateType::NONE,
+         GetFilterTypeFromAppProcessState(static_cast<AppProcessState>(data.state)),
+         FilterAbilityStateType::NONE};
+     auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+@@ -881,7 +900,7 @@
+     auto applicationInfo = appRecord->GetApplicationInfo();
+     BundleType bundleType = applicationInfo != nullptr ? applicationInfo->bundleType : BundleType::APP;
+     AppStateFilter appStateFilter {FilterCallback::ON_PROCESS_STATE_CHANGED,
+-        GetFilterTypeFromBundleType(bundleType), FilterAppStateType::NONE,
++        AdapterFilterBundleType(bundleType), FilterAppStateType::NONE,
+         GetFilterTypeFromAppProcessState(static_cast<AppProcessState>(data.state)),
+         FilterAbilityStateType::NONE};
+     auto appRecordState = appRecord->GetState();
+@@ -912,7 +931,7 @@
+     auto applicationInfo = appRecord->GetApplicationInfo();
+     BundleType bundleType = applicationInfo != nullptr ? applicationInfo->bundleType : BundleType::APP;
+     AppStateFilter appStateFilter {FilterCallback::ON_WINDOW_SHOW,
+-        GetFilterTypeFromBundleType(bundleType), FilterAppStateType::NONE,
++        AdapterFilterBundleType(bundleType), FilterAppStateType::NONE,
+         GetFilterTypeFromAppProcessState(static_cast<AppProcessState>(data.state)),
+         FilterAbilityStateType::NONE};
+     auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+@@ -941,7 +960,7 @@
+     auto applicationInfo = appRecord->GetApplicationInfo();
+     BundleType bundleType = applicationInfo != nullptr ? applicationInfo->bundleType : BundleType::APP;
+     AppStateFilter appStateFilter {FilterCallback::ON_WINDOW_HIDDEN,
+-        GetFilterTypeFromBundleType(bundleType), FilterAppStateType::NONE,
++        AdapterFilterBundleType(bundleType), FilterAppStateType::NONE,
+         GetFilterTypeFromAppProcessState(static_cast<AppProcessState>(data.state)),
+         FilterAbilityStateType::NONE};
+     auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+@@ -1022,7 +1041,7 @@
+ void AppStateObserverManager::HandleOnProcessDied(const ProcessData &data, BundleType bundleType)
+ {
+     AppStateFilter appStateFilter {FilterCallback::ON_PROCESS_DIED,
+-        GetFilterTypeFromBundleType(bundleType), FilterAppStateType::NONE,
++        AdapterFilterBundleType(bundleType), FilterAppStateType::NONE,
+         GetFilterTypeFromAppProcessState(static_cast<AppProcessState>(data.state)),
+         FilterAbilityStateType::NONE};
+     auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+@@ -1478,7 +1497,7 @@
+     auto applicationInfo = appRecord->GetApplicationInfo();
+     BundleType bundleType = applicationInfo != nullptr ? applicationInfo->bundleType : BundleType::APP;
+     AppStateFilter appStateFilter {FilterCallback::ON_APP_CACHE_STATE_CHANGED,
+-        GetFilterTypeFromBundleType(bundleType),
++        AdapterFilterBundleType(bundleType),
+         GetFilterTypeFromApplicationState(static_cast<ApplicationState>(data.state)),
+         FilterProcessStateType::NONE, FilterAbilityStateType::NONE};
+     auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+@@ -1601,7 +1620,7 @@
+     auto applicationInfo = appRecord->GetApplicationInfo();
+     BundleType bundleType = applicationInfo != nullptr ? applicationInfo->bundleType : BundleType::APP;
+     AppStateFilter appStateFilter {FilterCallback::ON_KEEPALIVE_STATE_CHANGED,
+-        GetFilterTypeFromBundleType(bundleType), FilterAppStateType::NONE,
++        AdapterFilterBundleType(bundleType), FilterAppStateType::NONE,
+         GetFilterTypeFromAppProcessState(static_cast<AppProcessState>(data.state)),
+         FilterAbilityStateType::NONE};
+     auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+@@ -1661,7 +1680,7 @@
+     auto applicationInfo = appRecord->GetApplicationInfo();
+     BundleType bundleType = applicationInfo != nullptr ? applicationInfo->bundleType : BundleType::APP;
+     AppStateFilter appStateFilter {FilterCallback::ON_PROCESS_PREFOREGROUND_CHANGED,
+-        GetFilterTypeFromBundleType(bundleType), FilterAppStateType::ALL,
++        AdapterFilterBundleType(bundleType), FilterAppStateType::ALL,
+         FilterProcessStateType::ALL, FilterAbilityStateType::ALL};
+     auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+     for (auto it = appStateObserverMapCopy.begin(); it != appStateObserverMapCopy.end(); ++it) {
+@@ -1714,7 +1733,7 @@
+     auto applicationInfo = appRecord->GetApplicationInfo();
+     BundleType bundleType = applicationInfo != nullptr ? applicationInfo->bundleType : BundleType::APP;
+     AppStateFilter appStateFilter {FilterCallback::ON_PROCESS_TYPE_CHANGED,
+-        GetFilterTypeFromBundleType(bundleType), FilterAppStateType::ALL,
++        AdapterFilterBundleType(bundleType), FilterAppStateType::ALL,
+         FilterProcessStateType::ALL, FilterAbilityStateType::ALL};
+     auto appStateObserverMapCopy = GetAppStateObserverMapCopy();
+     for (auto it = appStateObserverMapCopy.begin(); it != appStateObserverMapCopy.end(); ++it) {

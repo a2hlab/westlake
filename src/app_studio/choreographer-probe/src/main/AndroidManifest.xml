@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- NDK AChoreographer probe (C2): no permissions, no network, no user data.  The native library
+     lib/arm64-v8a/libchoreoprobe.so drives AChoreographer on its own Looper thread and logs one RESULT line. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.example.choreoprobe">
+
+    <application
+        android:label="ChoreoProbe"
+        android:allowBackup="false"
+        android:extractNativeLibs="true">
+        <activity
+            android:name=".MainActivity"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+
+</manifest>

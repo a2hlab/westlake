@@ -1,0 +1,11 @@
+--- a/foundation/ability/ability_runtime/services/appmgr/BUILD.gn
++++ b/foundation/ability/ability_runtime/services/appmgr/BUILD.gn
+@@ -86,7 +86,7 @@
+   defines += [ "AMS_LOG_DOMAIN = 0xD001303" ]
+   defines += [ "OHOS_ACCOUNT_ENABLED" ]
+   defines += [ "INCLUDE_ZURI" ]
+-  defines += [ "APP_MGR_KILL_REASON_TAG" ]
++  defines += [ "APP_MGR_KILL_REASON_TAG", "OH_ADAPTER_ANDROID" ]
+
+   if (product_name != "ohcore") {
+     defines += [ "APP_MGR_SERVICE_APPMS" ]

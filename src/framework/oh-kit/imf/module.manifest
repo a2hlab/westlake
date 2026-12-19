@@ -1,0 +1,225 @@
+# ============================================================================
+# oh-shim module manifest — imf (OH input method framework, client half)
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: core-service/input_method_adapter_design_v2.html §7 (7.1 module,
+#         7.2 source set, 7.3 dependency face, 7.5 acceptance)
+#
+# What this kit is: the App-process side of OH IMF — InputMethodController
+# (outbound to SA 3703) plus the three reverse stubs the IMSA / IME call back
+# into (IInputClient, IInputDataChannel, IKeyEventConsumer).  It is the
+# Bionic port of the device libinputmethod_client.z.so + the client-used part
+# of libinputmethod_common.z.so / libimf_hisysevent.z.so, mirrored from the
+# device ninja (~/oh/out/rk3568/obj/base/inputmethod/imf/interfaces/inner_api/
+# inputmethod_controller/inputmethod_client.ninja) — same "VERBATIM from device
+# ninja" discipline as mmi.
+#
+# Link face measured on the device library (design 7.3, llvm-nm UND ∩ each
+# DT_NEEDED's exports, symbol versions ignored): ipc 43, c_utils 40,
+# appexecfwk_base 30 (BundleInfo & co. value-type VTTs), eventhandler 4,
+# appexecfwk_core 4 (all BundleMgrClient — only ime_system_channel.cpp),
+# inputmethod_common 12, imf_hisysevent 11, securec 2, want 1
+# (ElementName::Unmarshalling), mmi 1 (KeyEvent::WriteToParcel);
+# samgr_proxy / safwk / cesfwk / jsoncpp / cJSON: 0 (headers only, or pulled by
+# the common half which this kit compiles itself).
+# ============================================================================
+
+SHIM_NAME=imf
+SHIM_SA_ID=3703
+SHIM_TOKEN=OHOS.MiscServices.IInputMethodSystemAbility
+
+# ---- audit: the interface face this shim claims to cover ------------------
+# Outbound (IDL proxy IInputMethodSystemAbility, driven by InputMethodController):
+SHIM_OUTBOUND=(
+    StartInput ShowInput HideInput ReleaseInput StopInputSession
+    ShowCurrentInput HideCurrentInput RequestShowInput RequestHideInput
+    DisplayOptionalInputMethod GetCurrentInputMethod GetCurrentInputMethodSubtype
+    ListInputMethod ListInputMethodSubtype ListCurrentInputMethodSubtype
+    SetCallingWindow UpdateListenEventFlag IsCurrentIme IsDefaultIme
+    GetInputStartInfo SendPrivateData GetDefaultInputMethod GetInputMethodConfig
+)
+# Reverse: full real stubs, no trimming (§2.1.1 rule 3).
+SHIM_REVERSE=(
+    "InputClientServiceImpl/IInputClient(OnInputReady,OnInputStop,DeactivateClient,NotifyInputStart,NotifyInputStop,OnImeMirrorStop)"
+    "InputDataChannelServiceImpl/IInputDataChannel(InsertText,DeleteForward,DeleteBackward,GetTextBeforeCursor,GetTextAfterCursor,SendFunctionKey,MoveCursor,SelectByRange,SelectByMovement,HandleExtendAction,GetTextIndexAtCursor,SendKeyboardStatus,NotifyPanelStatusInfo,NotifyKeyboardHeight,SetPreviewText,FinishTextPreview,ReceivePrivateCommand,...)"
+    "KeyEventConsumerServiceImpl/IKeyEventConsumer(OnKeyEventResult,OnKeyEventConsumeResult)"
+    "NotifyServiceImpl/IOnInputStopNotify(NotifyOnInputStopFinished)"
+)
+SHIM_VALUES=(
+    TextConfig TextTotalConfigInner InputAttributeInner CursorInfoInner RangeInner
+    TextSelectionInner PanelStatusInfoInner Property SubProperty InputClientInfoInner
+    KeyEventValue Value ArrayBuffer ResponseDataInner ElementName
+)
+
+# ---- audit: trims, each with a boundary id + evidence ---------------------
+SHIM_TRIMS=(
+    "T1 ime_system_channel.cpp + system_cmd_channel_service_impl.cpp (and the
+     system_cmd_channel_stub.cpp / input_control_channel_stub.cpp IDL TUs they
+     alone consume): the SYSTEM-app channel to the IME (smart-menu profile via
+     BundleMgrClient::GetBundleInfo/GetResConfigFile).  Zero references from
+     any other client TU (grep ImeSystemCmdChannel/SystemCmdChannelServiceImpl
+     over frameworks/native/inputmethod_controller/src is empty outside those
+     two files), and it is the ONLY user of appexecfwk_core — dropping it
+     removes the bms dependency entirely.  An Android app is never the IME's
+     system-menu client."
+
+    "T2 hisysevent write end (patch 0001): common/src/inputmethod_sysevent.cpp
+     and common/imf_hisysevent/src/imf_hisysevent_util.cpp keep every symbol
+     and control path but the HiSysEventWrite call resolves to an in-TU no-op
+     returning success; GetAppName (fault-report selfName only) returns \"\"
+     instead of pulling AccessTokenKit + AppMgrClient (ability_runtime).
+     Precedent: avcodec 0003 / audio_policy 0003.  The imf_hisysevent
+     reporter/info TUs are compiled unmodified (cJSON from the mmi kit)."
+
+    "T3 frameworks/common/src/inputmethod_display_listener.cpp and the
+     ima_/imsa_hisysevent_reporter.cpp TUs: IME-ability / IMSA side only; not
+     in the device inputmethod_client link either."
+
+    "T4 ICU (patch 0002): common/src/string_utils.cpp links libicuuc on the
+     device for u_countChar32 + the U16_NEXT macro; no ICU exists in the Bionic
+     app process, so both are reimplemented in-TU as plain UTF-16 surrogate
+     arithmetic with identical semantics (count code points / truncate on a
+     code-point boundary).  Real implementation, not a stub."
+)
+
+# ---- build inputs ----------------------------------------------------------
+# c_utils Timer (ImfHiSysEventReporter::timer_ / InputMethodSysEvent) is not
+# exported by liboh_kit_utils; its five self-contained TUs (epoll reactor) are
+# compiled in here from this kit's own pristine mirror — "port beats trim",
+# the same call mmi made for qos_manager.  mmi supplies KeyEvent value types
+# and the cJSON symbols (compiled into liboh_kit_mmi); ability supplies
+# ElementName / BundleInfo & co.
+SHIM_DEPS=(utils hilog ipc eventhandler samgr mmi ability)
+
+IMF=base/inputmethod/imf
+IMFGEN=gen/base/inputmethod/imf/interfaces/inner_api
+CUTILS_SRC=commonlibrary/c_utils/base/src
+
+SHIM_SRC_FILES=(
+    # --- controller (device inputmethod_client.ninja, 12 TUs minus T1's two) ---
+    "$IMF/frameworks/native/inputmethod_controller/src/ime_event_monitor_manager.cpp"
+    "$IMF/frameworks/native/inputmethod_controller/src/ime_event_monitor_manager_impl.cpp"
+    "$IMF/frameworks/native/inputmethod_controller/src/input_client_info.cpp"
+    "$IMF/frameworks/native/inputmethod_controller/src/input_client_service_impl.cpp"
+    "$IMF/frameworks/native/inputmethod_controller/src/input_data_channel_service_impl.cpp"
+    "$IMF/frameworks/native/inputmethod_controller/src/input_method_controller.cpp"
+    "$IMF/frameworks/native/inputmethod_controller/src/input_method_tools.cpp"
+    "$IMF/frameworks/native/inputmethod_controller/src/input_method_utils.cpp"
+    "$IMF/frameworks/native/inputmethod_controller/src/keyevent_consumer_service_impl.cpp"
+    "$IMF/frameworks/native/inputmethod_controller/src/key_event_result_handler.cpp"
+
+    # --- IDL-generated proxy/stub/types, mirrored from ~/oh/out/rk3568/gen
+    #     (not self-generated; mmi/surface precedent) ---
+    "$IMFGEN/inputmethod_controller/input_client_proxy.cpp"
+    "$IMFGEN/inputmethod_controller/input_client_stub.cpp"
+    "$IMFGEN/inputmethod_controller/input_method_agent_proxy.cpp"
+    "$IMFGEN/inputmethod_controller/input_method_agent_stub.cpp"
+    "$IMFGEN/inputmethod_controller/on_input_stop_notify_proxy.cpp"
+    "$IMFGEN/inputmethod_controller/on_input_stop_notify_stub.cpp"      # NotifyServiceImpl (notify_service_impl.h) derives from it
+    "$IMFGEN/inputmethod_ability/input_data_channel_stub.cpp"
+    "$IMFGEN/inputmethod_ability/input_method_client_types.cpp"
+    "$IMFGEN/inputmethod_ability/input_method_core_proxy.cpp"
+    "$IMFGEN/inputmethod_ability/input_method_system_ability_proxy.cpp"
+    "$IMFGEN/inputmethod_ability/key_event_consumer_stub.cpp"
+
+    # --- libinputmethod_common (device inputmethod_common.ninja, all 11 TUs) ---
+    "$IMF/common/src/color_parser.cpp"
+    "$IMF/common/src/global.cpp"
+    "$IMF/common/src/input_death_recipient.cpp"
+    "$IMF/common/src/inputmethod_dump.cpp"
+    "$IMF/common/src/inputmethod_sysevent.cpp"          # patch 0001: HiSysEventWrite -> no-op (T2)
+    "$IMF/common/src/inputmethod_trace.cpp"
+    "$IMF/common/src/itypes_util.cpp"
+    "$IMF/common/src/message.cpp"
+    "$IMF/common/src/message_handler.cpp"
+    "$IMF/common/src/on_demand_start_stop_sa.cpp"
+    "$IMF/common/src/string_utils.cpp"               # patch 0002: ICU-free UTF-16 helpers (T4)
+
+    # --- libimf_hisysevent, client-used part (T3 drops ima_/imsa_) ---
+    "$IMF/common/imf_hisysevent/src/imc_hisysevent_reporter.cpp"
+    "$IMF/common/imf_hisysevent/src/imf_hisysevent_info.cpp"
+    "$IMF/common/imf_hisysevent/src/imf_hisysevent_reporter.cpp"
+    "$IMF/common/imf_hisysevent/src/imf_hisysevent_util.cpp"    # patch 0001 (T2)
+    "$IMF/services/json/src/serializable.cpp"                  # Serializable::SetValue used by imf_hisysevent_info.cpp (OH: services/json:imf_json_static, linked into libimf_hisysevent)
+
+    # --- c_utils Timer (see SHIM_DEPS note) ---
+    "$CUTILS_SRC/timer.cpp"
+    "$CUTILS_SRC/timer_event_handler.cpp"
+    "$CUTILS_SRC/event_reactor.cpp"
+    "$CUTILS_SRC/event_demultiplexer.cpp"
+    "$CUTILS_SRC/event_handler.cpp"
+)
+
+SHIM_SRC_GLOBS=()
+SHIM_SRC_EXCLUDE=()
+
+SHIM_INC_TREES=()
+
+# Mirror of the device inputmethod_client -I set restricted to what the kept
+# TUs reach, plus sibling shim headers.  Module-own dirs first (engine rule).
+SHIM_INC_DIRS=(
+    "$IMF/frameworks/native/inputmethod_controller/include"
+    "$IMF/frameworks/native/inputmethod_ability/include"
+    "$IMF/frameworks/common"
+    "$IMF/frameworks/common/include"
+    "$IMF/common/include"
+    "$IMF/common/imf_hisysevent/include"
+    "$IMF/interfaces/inner_api/inputmethod_controller/include"
+    "$IMF/interfaces/inner_api/inputmethod_ability/include"
+    "$IMF/services/include"          # notify_service_impl.h only
+    "$IMF/services/json/include"     # serializable.h only
+    "$IMFGEN/inputmethod_controller"
+    "$IMFGEN/inputmethod_ability"
+    # --- sibling shims ---
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    "ipc:foundation/communication/ipc/utils/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace_meter"   # inputmethod_trace.cpp
+    "eventhandler:base/notification/eventhandler/interfaces/inner_api"
+    "eventhandler:base/notification/eventhandler/frameworks/eventhandler/include"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/dynamic_cache/include"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/common/include"
+    "samgr:foundation/systemabilitymgr/samgr/utils/native/include"
+    "mmi:foundation/multimodalinput/input/interfaces/native/innerkits/event/include"   # key_event.h
+    "mmi:foundation/multimodalinput/input/interfaces/native/innerkits/proxy/include"
+    "mmi:foundation/multimodalinput/input/util/common/include"
+    "mmi:third_party/cJSON"                                                             # serializable.h / imf_hisysevent_info.cpp
+    "ability:foundation/ability/ability_base/interfaces/kits/native/want/include"      # element_name.h
+    "ability:foundation/ability/ability_base/interfaces/kits/native/uri/include"
+    "ability:foundation/ability/ability_base/interfaces/inner_api/base/include"
+    "ability:foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include"
+)
+
+# Base gate + the VERBATIM device inputmethod_client feature set: the three
+# IMF-side macros, and the 20 OHOS_BUILD_ENABLE_* MMI macros — they shape the
+# KeyEvent parcel layout that KeyEventValue marshals, so they must equal the
+# mmi kit's set bit for bit (mmi manifest header note).
+SHIM_DEFINES=(-D__OHOS__
+    -DHITRACE_ENABLED
+    -DCALL_MANAGER_SERVICE_ENABLED
+    -DPLAYER_FRAMEWORK_EXISTS
+    -DOHOS_BUILD_ENABLE_DRAG_SECURITY
+    -DOHOS_BUILD_ENABLE_EVENT_RECORDER
+    -DOHOS_BUILD_ENABLE_EXTERNAL_SCREEN
+    -DOHOS_BUILD_ENABLE_INPUT_EVENT_HOOK
+    -DOHOS_BUILD_ENABLE_INTERCEPTOR
+    -DOHOS_BUILD_ENABLE_JOYSTICK
+    -DOHOS_BUILD_ENABLE_KEYBOARD
+    -DOHOS_BUILD_ENABLE_KEY_HOOK
+    -DOHOS_BUILD_ENABLE_KEY_PRESSED_HANDLER
+    -DOHOS_BUILD_ENABLE_MONITOR
+    -DOHOS_BUILD_ENABLE_PEN
+    -DOHOS_BUILD_ENABLE_POINTER
+    -DOHOS_BUILD_ENABLE_POINTER_DRAWING
+    -DOHOS_BUILD_ENABLE_SECURITY_COMPONENT
+    -DOHOS_BUILD_ENABLE_SHORT_KEY
+    -DOHOS_BUILD_ENABLE_SWITCH
+    -DOHOS_BUILD_ENABLE_TOUCH
+    -DOHOS_BUILD_ENABLE_TOUCH_DRAWING
+    -DOHOS_BUILD_ENABLE_TOUCH_GESTURE
+    -DOHOS_BUILD_ENABLE_TOUCHPAD)
+SHIM_EXCEPTIONS=0

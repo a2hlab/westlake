@@ -1,0 +1,44 @@
+# oh-shim patch - C-3 entry trims in
+# render_service_base/src/transaction/rs_transaction_data.cpp
+#
+# Two link-level pulls cut; everything else (Marshalling wire format,
+# UnmarshallingCommand, AddCommand, callback-manager triggers) is untouched:
+#   1. Marshalling-path test-mode trace block (:130-133) + its include:
+#      RSAnimationTraceUtils::GetTestModeEnabled is defined in
+#      rs_animation_trace_utils.cpp, whose include face is
+#      pipeline/rs_render_node.h - the render node tree. DFX-only, dropped.
+#   2. IsCallingPidValid's nodeMap.IsUIExtensionSurfaceNode call: defined in
+#      src/pipeline/rs_render_node_map.cpp (server-side node map). The whole
+#      function is server-side execution (stub-side pid gating, see the
+#      G2.14aq block it carries) and is never called in the client process;
+#      the clause is dropped so the definition compiles without the map.
+--- a/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/transaction/rs_transaction_data.cpp	2026-08-06 10:52:49.613083700 +0800
++++ b/foundation/graphic/graphic_2d/rosen/modules/render_service_base/src/transaction/rs_transaction_data.cpp	2026-08-06 10:53:10.610872900 +0800
+@@ -25,7 +25,6 @@
+ #include "rs_trace.h"
+ #include "transaction/rs_transaction_data.h"
+ #include "transaction/rs_transaction_data_callback_manager.h"
+-#include "animation/rs_animation_trace_utils.h"
+ #include "info_collection/rs_gpu_dirty_region_collection.h"
+ 
+ namespace OHOS {
+@@ -127,10 +126,6 @@
+             RS_LOGW("failed RSTransactionData::Marshalling, indexVerifier is wrong, SIGSEGV may have occurred");
+         } else {
+             parcel.WriteUint8(1);
+-            if (Rosen::RSAnimationTraceUtils::GetTestModeEnabled()) {
+-                RS_OPTIONAL_TRACE_NAME_TESTMODE("RSTransactionData::Marshalling nodeId:%ld type:%s",
+-                    command->GetNodeId(), command->PrintType().c_str());
+-            }
+             GpuDirtyRegionCollection::GetInstance().AddCommandNumberForDFX();
+ #ifndef ROSEN_TRACE_DISABLE
+             RS_OPTIONAL_TRACE_NAME_FMT_LEVEL(
+@@ -384,7 +379,7 @@
+         const NodeId nodeId = command->GetNodeId();
+         const pid_t commandPid = ExtractPid(nodeId);
+         bool allowNonSystemAppCalling = command->GetAccessPermission() != RSCommandPermissionType::PERMISSION_SYSTEM;
+-        if (allowNonSystemAppCalling && (callingPid == commandPid || nodeMap.IsUIExtensionSurfaceNode(nodeId))) {
++        if (allowNonSystemAppCalling && (callingPid == commandPid)) {
+             continue;
+         }
+         inaccessibleCommandMap[commandPid][nodeId].insert(command->GetUniqueType());

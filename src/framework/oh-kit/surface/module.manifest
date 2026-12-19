@@ -1,0 +1,180 @@
+# ============================================================================
+# oh-shim module manifest — graphic_surface client half (liboh_kit_surface)
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: oh_interface_bionic_impl_design_v2.html §3.3-F (library) / §2.8 C-2
+# (rs shim's CreateNodeAndSurface consumes Surface::CreateSurfaceAsProducer)
+#
+# Not an IPC interface module: a base library carrying the App-process
+# (producer) half of graphic_surface. The BufferQueue lives in the RENDER
+# SERVICE process - RS creates the queue and allocates buffers; the App holds
+# the IBufferProducer remote (buffer_client_producer proxy) and maps the
+# BufferHandles it receives. Use face measured from the adapter bridge
+# (src/framework/surface/jni): RequestBuffer / FlushBuffer / GetSurface /
+# CancelBuffer / SetQueueSize - a pure producer swap-chain face.
+#
+# Device libsurface.z.so evidence (chipset-sdk-sp, DT_NEEDED): the only HDI
+# dependency is libdisplay_buffer_hdi_impl_v1_4 -> display_buffer_proxy_1.x
+# (IDL-generated) + libhdi -> libhdf_ipc_adapter/libpub_utils/libhdi_base ->
+# ipc_single/samgr/utils/hilog, i.e. bounded IPC proxy code, no in-process
+# driver code. Its sole user TU is surface_buffer_impl.cpp (IDisplayBuffer
+# singleton :34-77). The HDI chain is grown here strictly by link evidence.
+#
+# Mali's DT_NEEDED libsurface.z.so original-name alias is a stage-6.4 concern
+# (linker namespace config), not part of this module's link closure.
+# ============================================================================
+
+SHIM_NAME=surface
+SHIM_SA_ID=-
+SHIM_TOKEN=-
+
+SHIM_OUTBOUND=()
+SHIM_REVERSE=()
+SHIM_VALUES=("Surface/ProducerSurface" "ConsumerSurface/BufferQueue (in-process, for native_image)" "SurfaceBuffer(Impl)" "BufferHandle" "SyncFence" "BufferExtraData" "BufferRequestConfig/BufferFlushConfig")
+
+SHIM_TRIMS=(
+    "B1 (revised 2026-09-16) consumer half IS compiled: buffer_queue.cpp /
+     buffer_queue_producer.cpp / buffer_queue_consumer.cpp / consumer_surface.cpp
+     joined the source set for the native_image module (SurfaceTexture ->
+     OH_NativeImage, surface_texture_adapter_design.html ch7): the App process
+     now owns an in-process BufferQueue whose consumer is NativeImage; the
+     delegator trio is complete (consumer_surface.cpp names the consumer delegator)."
+    "B2 sync_fence native_fence.cpp deferred: NDK C-API wrapper, not
+     referenced by the client TUs at link level (grown by evidence if that
+     changes). native_buffer.cpp joined 2026-11-05: the DAYU600 Mali driver
+     imports OH_NativeBufferFromNativeWindowBuffer / OH_NativeBuffer_GetBufferHandle /
+     OH_NativeBuffer_Reference / OH_NativeBuffer_Unreference from libsurface.z.so,
+     which resolves to this kit (aosp_egl_compat_oh_gpu_design_v3 ch7/ch11 K1);
+     the whole TU is compiled, not a subset. native_window.cpp itself IS in: ProducerSurface
+     maintains the NativeWindow buffer cache through NativeObjectUnreference
+     (producer_surface.cpp:243,952+), and the TU is EGL/GL-free - the Mali
+     namespace alias story stays a stage-6.4 concern."
+)
+
+SHIM_DEPS=(utils hilog begetutil ipc samgr eventhandler)   # eventhandler: sync_fence_tracker posts to an EventHandler thread (sync_fence_tracker.h:20)
+
+GSROOT=foundation/graphic/graphic_surface
+GENHDI=gen/drivers/interface/display/buffer
+
+# ---- App-process producer face. Grown strictly by link evidence. ----
+SHIM_SRC_FILES=(
+    "$GSROOT/surface/src/producer_surface.cpp"        # Surface::CreateSurfaceAsProducer :45
+    # ---- consumer half (2026-09-16): in-process BufferQueue for the
+    # ---- native_image module (surface_texture_adapter_design.html ch7).
+    "$GSROOT/surface/src/buffer_queue.cpp"
+    "$GSROOT/surface/src/buffer_queue_producer.cpp"   # local IBufferProducer object (no IPC crossing in-process)
+    "$GSROOT/surface/src/buffer_queue_consumer.cpp"
+    "$GSROOT/surface/src/consumer_surface.cpp"        # Surface::CreateSurfaceAsConsumer; SurfaceImage derives from it
+    "$GSROOT/surface/src/consumer_surface_delegator.cpp"  # named by consumer_surface.cpp (dlopen-backed like the producer delegator)
+    "$GSROOT/sandbox/sandbox_utils.cpp"               # GetRealPid (buffer_queue.cpp); also serves native_image
+    "$GSROOT/surface/src/buffer_client_producer.cpp"  # IBufferProducer binder proxy
+    "$GSROOT/surface/src/surface_buffer_impl.cpp"     # BufferHandle wrap + HDI Mmap/FlushCache
+    "$GSROOT/surface/src/buffer_extra_data_impl.cpp"
+    "$GSROOT/surface/src/buffer_utils.cpp"            # parcel codecs (BufferHandle/fence/rect)
+    "$GSROOT/surface/src/surface_utils.cpp"           # uniqueId -> surface registry
+    "$GSROOT/surface/src/surface_tunnel_handle.cpp"
+    "$GSROOT/surface/src/metadata_helper.cpp"
+    "$GSROOT/buffer_handle/src/buffer_handle.cpp"
+    "$GSROOT/surface/src/native_window.cpp"           # OHNativeWindow object model; NativeObjectUnreference used by producer_surface's buffer-cache cleanup
+    "$GSROOT/surface/src/native_buffer.cpp"           # OH_NativeBuffer_* C API (DAYU600 Mali driver imports 4; GPU design v3 ch11 K1)
+    "$GSROOT/surface/src/producer_surface_delegator.cpp"  # RegisterSurfaceDelegator face (dlopen-backed via delegator_adapter)
+    "$GSROOT/surface/src/delegator_adapter.cpp"
+    "$GSROOT/sync_fence/src/sync_fence.cpp"
+    "$GSROOT/sync_fence/src/acquire_fence_manager.cpp"
+    "$GSROOT/sync_fence/src/sync_fence_tracker.cpp"
+    "$GSROOT/sync_fence/src/frame_sched.cpp"          # dlopen(libframe_ui_intf.so)-backed, zero link deps; FrameSched::* referenced by sync_fence.cpp
+    "$GSROOT/utils/rs_frame_report_ext/src/rs_frame_report_ext.cpp"  # dlopen-backed, zero link deps; defined inside device libsurface.z.so (nm evidence)
+    "$GSROOT/utils/frame_report/src/frame_report.cpp"  # FrameReport (buffer_queue.cpp:42); dlopen(libgame_acc_sched_client)-backed, zero link deps
+    # ---- display buffer HDI chain (client side only: hdi_impl wrappers +
+    # ---- IDL-generated proxies/serializers; *_driver/*_service/*_stub are the
+    # ---- allocator-host server side and are NOT compiled) ----
+    "drivers/interface/display/buffer/v1_0/hdi_impl/display_buffer_hdi_impl.cpp"
+    "drivers/interface/display/buffer/v1_1/hdi_impl/display_buffer_hdi_impl.cpp"
+    "drivers/interface/display/buffer/v1_2/hdi_impl/display_buffer_hdi_impl.cpp"
+    "drivers/interface/display/buffer/v1_3/hdi_impl/display_buffer_hdi_impl.cpp"
+    "drivers/interface/display/buffer/v1_4/hdi_impl/display_buffer_hdi_impl.cpp"
+    "$GENHDI/v1_0/allocator_proxy.cpp"
+    "$GENHDI/v1_0/mapper_proxy.cpp"
+    "$GENHDI/v1_0/display_buffer_type.cpp"
+    "$GENHDI/v1_1/metadata_proxy.cpp"
+    "$GENHDI/v1_2/mapper_proxy.cpp"
+    "$GENHDI/v1_2/display_buffer_type.cpp"
+    "$GENHDI/v1_3/mapper_proxy.cpp"
+    "$GENHDI/v1_4/allocator_proxy.cpp"
+    # ---- HDF framework client face: exactly the 3 TUs the link named
+    # ---- (LoadHdiImpl / HDI::Base::NativeBuffer / IServiceManager::Get).
+    # ---- Tiny enough to fold in here instead of a separate hdi shim module.
+    "drivers/hdf_core/adapter/uhdf2/hdi/src/hdi_support.cpp"     # LoadHdiImpl: dlopen-based impl-lib loader
+    "drivers/hdf_core/adapter/uhdf2/hdi/src/native_buffer.cpp"   # BufferHandle parcelable wrapper
+    "drivers/hdf_core/adapter/uhdf2/hdi/src/iservmgr_client.cpp" # hdf device service manager proxy (via samgr)
+    "drivers/hdf_core/adapter/uhdf2/hdi/src/buffer_util.c"       # Allocate/Clone/FreeNativeBufferHandle (native_buffer.cpp)
+    "drivers/hdf_core/framework/support/posix/src/osal_mem.c"    # OsalMemAlloc/Free (buffer_util.c:19), 88-line POSIX impl
+    "$GSROOT/utils/hebc_white_list/hebc_white_list.cpp"  # USE FACE: GetProducerInitInfo sends appName for HEBC eligibility (buffer_client_producer.cpp:246)
+    # hebc_white_list's real deps - this is where device libsurface's
+    # libconfigpolicy_util + libcjson DT_NEEDED come from:
+    "third_party/cJSON/cJSON.c"                          # pure C, zero deps
+    "base/customization/config_policy/frameworks/config_policy/src/config_policy_utils.c"  # securec + init_param (begetutil), both shimmed
+)
+
+SHIM_SRC_GLOBS=()
+SHIM_SRC_EXCLUDE=()
+
+SHIM_INC_TREES=(
+    "$GSROOT/surface/include"
+    "$GSROOT/interfaces/inner_api/surface"
+    # inner_api/utils is the COMPLETE sync_fence.h (same include-guard trap as
+    # documented in the rs manifest: inner_api/sync_fence carries a STALE copy
+    # under the same guard and must NOT be listed).
+    "$GSROOT/interfaces/inner_api/utils"
+    "$GSROOT/interfaces/inner_api/buffer_handle"
+    "$GSROOT/interfaces/inner_api/common"
+    "$GSROOT/sync_fence/include"
+    "$GSROOT/buffer_handle/include"
+)
+
+SHIM_INC_DIRS=(
+    "$GSROOT/utils/trace"                    # surface_trace.h
+    "$GSROOT/utils/rs_frame_report_ext/include"
+    "$GSROOT/utils/frame_report/export"      # frame_report.h (consumer half)
+    "$GSROOT/utils/hebc_white_list"          # hebc_white_list.h
+    "$GSROOT/sandbox"                        # sandbox_utils.h
+    "third_party/cJSON"                      # cJSON.h
+    "base/customization/config_policy/interfaces/inner_api/include"  # config_policy_utils.h + config_policy_impl.h
+    "foundation/communication/ipc/interfaces/innerkits/c_api/include"  # ipc_inner_object.h (OHIPCParcel struct, native_window.cpp:27; local copy - the ipc module carries ipc_core only)
+    # HDF framework client headers (HDI chain)
+    "drivers/hdf_core/interfaces/inner_api/hdi"      # hdi_base.h, iservmgr_hdi.h
+    "drivers/hdf_core/interfaces/inner_api/ipc"      # iproxy_broker.h
+    "drivers/hdf_core/interfaces/inner_api/utils"    # hdf_log.h, hdf_base.h
+    "drivers/hdf_core/interfaces/inner_api/osal"
+    "drivers/hdf_core/interfaces/inner_api/osal/uhdf"  # hdf_log_adapter.h (hdf_log.h:48)
+    "drivers/hdf_core/interfaces/inner_api/osal/shared"  # osal_mem.h
+    "drivers/hdf_core/interfaces/inner_api/core"
+    "$GENHDI"                                # v1_2/display_buffer_type.h etc. (IDL-generated, see origin.txt)
+    "drivers/interface/display/buffer"       # v1_4/include/idisplay_buffer.h (hand-written HDI wrapper headers over the generated proxies)
+    "gen/drivers/interface/display/graphic/common"  # v1_0/cm_color_space.h etc. (metadata_helper.h:24; IDL-generated)
+    "gen/drivers/interface"                  # generated headers cross-reference as "display/graphic/common/v1_0/..." (e.g. buffer_handle_meta_key_type.h:21)
+    # sibling shim exported headers
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include/syspara"
+    "begetutil:base/startup/init/interfaces/innerkits/include/param"    # init_param.h (config_policy_utils.c:25)
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    "ipc:foundation/communication/ipc/utils/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace_meter"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/dynamic_cache/include"
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/common/include"
+    "samgr:foundation/systemabilitymgr/samgr/utils/native/include"
+    "eventhandler:base/notification/eventhandler/interfaces/inner_api"
+    "eventhandler:base/notification/eventhandler/frameworks/eventhandler/include"
+)
+
+SHIM_SKIA_COMPAT=0
+# Device surface.ninja carries no feature macros beyond the platform set
+# (verified: only toolchain/platform -D's, no ACE_/RS_/SURFACE_ feature
+# gates), so the engine's base defines suffice.
+SHIM_DEFINES=(-DOHOS_PLATFORM)
+SHIM_EXCEPTIONS=0

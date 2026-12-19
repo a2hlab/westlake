@@ -1,0 +1,1 @@
+package adapter.activity;public final class ServiceConnectionRegistry {public static ServiceConnectionRegistry getInstance(){return new ServiceConnectionRegistry();}public int[] unregisterConnections(Object c){return new int[0];}}

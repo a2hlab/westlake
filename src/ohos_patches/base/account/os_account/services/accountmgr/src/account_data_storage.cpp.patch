@@ -1,0 +1,37 @@
+diff --git a/base/account/os_account/services/accountmgr/src/account_data_storage.cpp b/base/account/os_account/services/accountmgr/src/account_data_storage.cpp
+index 4c57a0b..b4b77a0 100644
+--- a/base/account/os_account/services/accountmgr/src/account_data_storage.cpp
++++ b/base/account/os_account/services/accountmgr/src/account_data_storage.cpp
+@@ -313,6 +313,32 @@ ErrCode AccountDataStorage::PutValueToKvStore(const std::string &keyStr, const s
+     return ERR_OK;
+ }
+ 
++#ifdef OH_ADAPTER_ANDROID
++ErrCode AccountDataStorage::ReadOpenedKvStore(const std::string &key, std::string &value)
++{
++    std::shared_ptr<IDbAdapterSingleStore> store;
++    {
++        std::unique_lock<std::recursive_mutex> guard(kvStorePtrMutex_, std::try_to_lock);
++        if (!guard) {
++            return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++        }
++        store = kvStorePtr_;
++    }
++    if (store == nullptr) {
++        return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++    }
++    auto status = store->Get(key, value);
++    std::unique_lock<std::recursive_mutex> guard(kvStorePtrMutex_, std::try_to_lock);
++    if (!guard || kvStorePtr_ != store) {
++        return ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++    }
++    if (status == DbAdapterStatus::KEY_NOT_EXIST) {
++        return ERR_ACCOUNT_COMMON_FILE_NOT_EXIST;
++    }
++    return status == DbAdapterStatus::SUCCESS ? ERR_OK : ERR_ACCOUNT_COMMON_FILE_READ_FAILED;
++}
++#endif
++
+ ErrCode AccountDataStorage::GetValueFromKvStore(const std::string &keyStr, std::string &valueStr)
+ {
+     if (!CheckKvStore()) {

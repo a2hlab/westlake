@@ -1,0 +1,13 @@
+--- a/external/sqlite/dist/sqlite-autoconf-3500600/sqlite3.c
++++ b/external/sqlite/dist/sqlite-autoconf-3500600/sqlite3.c
+@@ -172,8 +172,8 @@
+ /* This is not VxWorks. */
+ #define OS_VXWORKS 0
+ #define HAVE_FCHOWN 1
+-#define HAVE_READLINK 1
+-#define HAVE_LSTAT 1
++/* OH adapter: disabled - unixFullPathname ancestor symlink-walk lstat(/data/app) hits normal_hap SELinux getattr gap -> SQLITE_CANTOPEN. #define HAVE_READLINK 1 */
++/* OH adapter: disabled (see HAVE_READLINK above). #define HAVE_LSTAT 1 */
+ #endif /* defined(_WRS_KERNEL) */
+ 
+ /************** End of vxworks.h *********************************************/

@@ -1,0 +1,58 @@
+diff --git a/frameworks/base/libs/hwui/HardwareBitmapUploader.cpp b/frameworks/base/libs/hwui/HardwareBitmapUploader.cpp
+--- a/frameworks/base/libs/hwui/HardwareBitmapUploader.cpp
++++ b/frameworks/base/libs/hwui/HardwareBitmapUploader.cpp
+@@ -34,6 +34,7 @@
+ #include <utils/NdkUtils.h>
+ #include <utils/Trace.h>
+ 
++#include <atomic>
+ #include <thread>
+ 
+ #include "hwui/Bitmap.h"
+@@ -43,6 +44,10 @@
+ #include "utils/TimeUtils.h"
+ 
+ namespace android::uirenderer {
++
++// OH EGL can permanently reject EGL_NATIVE_BUFFER_ANDROID. Skip further
++// GL allocations after that error until the uploader is terminated.
++static std::atomic<bool> sEglNativeBufferUnsupported{false};
+ 
+ static constexpr auto kThreadTimeout = 60000_ms;
+ 
+@@ -171,8 +176,14 @@
+         const EGLClientBuffer clientBuffer = eglGetNativeClientBufferANDROID(ahb);
+         AutoEglImage autoImage(display, clientBuffer);
+         if (autoImage.image == EGL_NO_IMAGE_KHR) {
+-            ALOGW("Could not create EGL image, err =%s",
+-                  uirenderer::renderthread::EglManager::eglErrorString());
++            const EGLint err = eglGetError();
++            if (err == EGL_BAD_PARAMETER) {
++                if (!sEglNativeBufferUnsupported.exchange(true, std::memory_order_relaxed)) {
++                    ALOGW("EGL_NATIVE_BUFFER_ANDROID unsupported; skipping GL hardware bitmap uploads");
++                }
++            } else {
++                ALOGW("Could not create EGL image, err =0x%x", err);
++            }
+             return false;
+         }
+ 
+@@ -436,6 +447,10 @@
+ 
+     bool usingGL = uirenderer::Properties::getRenderPipelineType() ==
+             uirenderer::RenderPipelineType::SkiaGL;
++
++    if (usingGL && sEglNativeBufferUnsupported.load(std::memory_order_relaxed)) {
++        return nullptr;
++    }
+ 
+     FormatInfo format = determineFormat(sourceBitmap.info(), usingGL);
+     if (!format.valid) {
+@@ -476,6 +491,7 @@
+     if (sUploader) {
+         sUploader->destroy();
+     }
++    sEglNativeBufferUnsupported.store(false, std::memory_order_relaxed);
+ }
+ 
+ }  // namespace android::uirenderer

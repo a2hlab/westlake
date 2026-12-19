@@ -1,0 +1,11 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_util.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_util.h
+@@ -194,6 +194,8 @@
+     static bool CopyFile(
+         const std::string &oldPath, const std::string &newPath);
+ 
++    // Strict copy for APK staging and deployment. The destination must be new.
++    static bool CopyApkFile(int sourceFd, const std::string &destPath);
+     static bool CopyFileFast(const std::string &sourcePath, const std::string &destPath, const bool needFsync = false);
+     /**
+      * @brief Delete all dir or file.

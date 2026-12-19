@@ -1,0 +1,39 @@
+#include <jni.h>
+#include <unistd.h>
+#include <cstdarg>
+#define ALOGI(...) ((void)0)
+#define ALOGW(...) ((void)0)
+class AppSchedulerAdapter {
+public:
+    JavaVM* jvm_; JNIEnv* env_;
+    explicit AppSchedulerAdapter(JNIEnv* e):env_(e){e->GetJavaVM(&jvm_);}
+    bool getJNIEnv(JNIEnv** e){*e=env_;return false;}
+    void stopD2Listener();void ScheduleTerminateApplication(bool);void ScheduleProcessSecurityExit();
+    void callJavaMethod(const char* name,const char*,...) {
+        jclass c=env_->FindClass("adapter/activity/HostFacts");
+        jmethodID f=env_->GetStaticMethodID(c,"exit","(Ljava/lang/String;)V");
+        jstring n=env_->NewStringUTF(name);env_->CallStaticVoidMethod(c,f,n);env_->DeleteLocalRef(n);env_->DeleteLocalRef(c);
+    }
+};
+jclass adapter_bridge_load_class(JNIEnv* e,const char* name){
+    jclass c=e->FindClass("adapter/activity/HostFacts");
+    bool missing=e->GetStaticBooleanField(c,e->GetStaticFieldID(c,"missingClass","Z"));e->DeleteLocalRef(c);
+    return e->FindClass(missing?"no/such/Listener":name);
+}
+/* PRODUCTION_CALLBACKS */
+extern "C" JNIEXPORT jint JNICALL Java_adapter_activity_HostFacts_uid(JNIEnv*,jclass){return getuid();}
+extern "C" JNIEXPORT void JNICALL Java_adapter_activity_HostFacts_terminate(JNIEnv* e,jclass,jboolean security,jboolean last){
+    AppSchedulerAdapter a(e);if(security)a.ScheduleProcessSecurityExit();else a.ScheduleTerminateApplication(last);
+}
+extern "C" JNIEXPORT jboolean JNICALL Java_adapter_activity_D2PeerIdentity_nativeMatchesProcess(JNIEnv* e,jclass,jint,jint,jint,jstring,jstring){
+    jclass c=e->FindClass("adapter/activity/HostFacts");jfieldID calls=e->GetStaticFieldID(c,"strictCalls","I");
+    e->SetStaticIntField(c,calls,e->GetStaticIntField(c,calls)+1);
+    if(e->GetStaticBooleanField(c,e->GetStaticFieldID(c,"slowProof","Z")))usleep(800000);
+    bool allow=e->GetStaticBooleanField(c,e->GetStaticFieldID(c,"strictAllow","Z"));
+    e->CallStaticVoidMethod(c,e->GetStaticMethodID(c,"afterStrict","()V"));e->DeleteLocalRef(c);return allow;
+}
+
+extern "C" void ListenerBeforeSend(JNIEnv* e,jbyteArray frame){
+    jclass c=e->FindClass("adapter/activity/HostFacts");
+    e->CallStaticVoidMethod(c,e->GetStaticMethodID(c,"beforeSend","([B)V"),frame);e->DeleteLocalRef(c);
+}

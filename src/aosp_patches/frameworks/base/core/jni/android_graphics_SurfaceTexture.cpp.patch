@@ -1,0 +1,274 @@
+--- a/frameworks/base/core/jni/android_graphics_SurfaceTexture.cpp
++++ b/frameworks/base/core/jni/android_graphics_SurfaceTexture.cpp
+@@ -48,6 +48,54 @@
+ 
+ #define EGL_PROTECTED_CONTENT_EXT 0x32C0
+ 
++// ---- oh-adapter: SurfaceTexture is backed by OH_NativeImage, not libgui ----
++//
++// This process has no gralloc: BufferQueue::createBufferQueue + GLConsumer
++// abort on the first dequeue (GraphicBufferMapper "gralloc-mapper is missing").
++// The adapter's OhSurfaceTexture (framework/app-bridge/surface/jni/
++// oh_surface_texture.cpp) is the same consumer over OH_NativeImage.  Its C face
++// is resolved with dlsym at first use, exactly like android_view_Surface.cpp:
++// the bridge is dlopen'd RTLD_LOCAL after this library is relocated, so neither
++// a link-time nor a weak reference can see it.  When the hook is absent every
++// native below falls through to AOSP's own body unchanged.
++//
++// Field use: mSurfaceTexture = OhSurfaceTexture*, mProducer = the producer
++// ANativeWindow (adapter shim; only read by the natives that hand it on),
++// mFrameAvailableListener: untouched (AOSP 17 natives no longer use it).
++#include <dlfcn.h>
++#include <system/window.h>
++namespace {
++struct OhSurfaceTexture;
++typedef OhSurfaceTexture* (*OhStCreateFn)(JNIEnv*, int, uint32_t, int, jobject, jclass);
++typedef int      (*OhStIsOursFn)(const void*);
++typedef void     (*OhStVoidFn)(OhSurfaceTexture*);
++typedef int      (*OhStIntFn)(OhSurfaceTexture*);
++typedef ANativeWindow* (*OhStWindowFn)(OhSurfaceTexture*);
++typedef int      (*OhStAttachFn)(OhSurfaceTexture*, uint32_t);
++typedef void     (*OhStMatrixFn)(OhSurfaceTexture*, float*);
++typedef int64_t  (*OhStTimestampFn)(OhSurfaceTexture*);
++typedef int32_t  (*OhStDataspaceFn)(OhSurfaceTexture*);
++typedef void     (*OhStSizeFn)(OhSurfaceTexture*, int32_t, int32_t);
++
++void* ohBridgeHandle() {
++    static void* h = dlopen("liboh_adapter_bridge.so", RTLD_NOW | RTLD_NOLOAD);
++    return h;
++}
++template <typename Fn>
++Fn ohHook(const char* name) {
++    void* h = ohBridgeHandle();
++    if (h == nullptr) return nullptr;
++    return reinterpret_cast<Fn>(dlsym(h, name));
++}
++// The one predicate every native answers from: an adapter object or not.
++OhSurfaceTexture* ohSt(jlong handle) {
++    if (handle == 0) return nullptr;
++    static OhStIsOursFn isOurs = ohHook<OhStIsOursFn>("oh_st_is_ours");
++    if (isOurs == nullptr || !isOurs(reinterpret_cast<const void*>(handle))) return nullptr;
++    return reinterpret_cast<OhSurfaceTexture*>(handle);
++}
++}  // namespace
++
+ namespace android {
+ 
+ #if COM_ANDROID_GRAPHICS_LIBGUI_FLAGS(WB_SURFACETEXTURE)
+@@ -120,6 +168,11 @@
+ }
+ 
+ sp<Surface> SurfaceTexture_getSurface(JNIEnv* env, jobject thiz) {
++    if (ohSt(env->GetLongField(thiz, fields.surfaceTexture)) != nullptr) {
++        ALOGE("oh-adapter: SurfaceTexture_getSurface on an OH-backed SurfaceTexture - "
++              "use android_SurfaceTexture_getOhWindow");
++        return nullptr;
++    }
+     return (Surface*)env->GetLongField(thiz, fields.producer);
+ }
+ #else
+@@ -138,11 +191,33 @@
+ }
+ 
+ sp<IGraphicBufferProducer> SurfaceTexture_getProducer(JNIEnv* env, jobject thiz) {
++    if (ohSt(env->GetLongField(thiz, fields.surfaceTexture)) != nullptr) {
++        ALOGE("oh-adapter: SurfaceTexture_getProducer on an OH-backed SurfaceTexture - "
++              "use android_SurfaceTexture_getOhWindow");
++        return nullptr;
++    }
+     return (IGraphicBufferProducer*)env->GetLongField(thiz, fields.producer);
+ }
+ #endif
+ sp<SurfaceTextureType> SurfaceTexture_getSurfaceTexture(JNIEnv* env, jobject thiz) {
+-    return (SurfaceTextureType*)env->GetLongField(thiz, fields.surfaceTexture);
++    jlong handle = env->GetLongField(thiz, fields.surfaceTexture);
++    // An adapter-backed object is not a RefBase; the sp<> below would
++    // incStrong foreign memory.  Report and hand back an empty sp.
++    if (ohSt(handle) != nullptr) {
++        ALOGE("oh-adapter: SurfaceTexture_getSurfaceTexture on an OH-backed SurfaceTexture "
++              "(0x%llx) - no android::SurfaceTexture exists for it",
++              (unsigned long long)handle);
++        return nullptr;
++    }
++    return (SurfaceTextureType*)handle;
++}
++
++ANativeWindow* android_SurfaceTexture_getOhWindow(JNIEnv* env, jobject thiz) {
++    if (thiz == nullptr) return nullptr;
++    OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture));
++    if (st == nullptr) return nullptr;
++    static OhStWindowFn window = ohHook<OhStWindowFn>("oh_st_window");
++    return window != nullptr ? window(st) : nullptr;
+ }
+ 
+ bool android_SurfaceTexture_isInstanceOf(JNIEnv* env, jobject thiz) {
+@@ -243,6 +318,24 @@
+ 
+ static void SurfaceTexture_init(JNIEnv* env, jobject thiz, jboolean isDetached, jint texName,
+                                 jboolean singleBufferMode, jobject weakThiz) {
++    {
++        static OhStCreateFn create = ohHook<OhStCreateFn>("oh_st_create");
++        if (create != nullptr) {
++            jclass clazz = env->GetObjectClass(thiz);
++            OhSurfaceTexture* st = create(env, isDetached ? 1 : 0, (uint32_t)texName,
++                                          singleBufferMode ? 1 : 0, weakThiz, clazz);
++            if (st == nullptr) {
++                jniThrowException(env, OutOfResourcesException,
++                        "Unable to create OH-backed SurfaceTexture (see hilog OH_SurfaceTexture)");
++                return;
++            }
++            static OhStWindowFn window = ohHook<OhStWindowFn>("oh_st_window");
++            env->SetLongField(thiz, fields.surfaceTexture, (jlong)st);
++            env->SetLongField(thiz, fields.producer, (jlong)(window != nullptr ? window(st) : nullptr));
++            // AOSP 17: natives no longer use mFrameAvailableListener (stays at its Java default 0).
++            return;
++        }
++    }
+     sp<SurfaceTextureType> surfaceTexture;
+     if (isDetached) {
+         surfaceTexture = new SurfaceTextureType(GL_TEXTURE_EXTERNAL_OES, true, !singleBufferMode);
+@@ -299,6 +392,13 @@
+ 
+ static void SurfaceTexture_finalize(JNIEnv* env, jobject thiz)
+ {
++    if (OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture))) {
++        static OhStVoidFn unref = ohHook<OhStVoidFn>("oh_st_unref");
++        env->SetLongField(thiz, fields.surfaceTexture, 0);
++        env->SetLongField(thiz, fields.producer, 0);
++        if (unref != nullptr) unref(st);   // the Java object's reference
++        return;
++    }
+     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
+     surfaceTexture->setSurfaceTextureListener(0);
+     SurfaceTexture_setSurfaceTexture(env, thiz, 0);
+@@ -311,12 +411,36 @@
+ 
+ static void SurfaceTexture_setDefaultBufferSize(
+         JNIEnv* env, jobject thiz, jint width, jint height) {
++    if (OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture))) {
++        static OhStSizeFn fn = ohHook<OhStSizeFn>("oh_st_set_default_buffer_size");
++        if (fn != nullptr) fn(st, width, height);
++        return;
++    }
+     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
+     surfaceTexture->setDefaultBufferSize(width, height);
+ }
+ 
+ static void SurfaceTexture_updateTexImage(JNIEnv* env, jobject thiz)
+ {
++    if (OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture))) {
++        static OhStIntFn hwuiOwned = ohHook<OhStIntFn>("oh_st_is_hwui_owned");
++        static OhStIntFn update = ohHook<OhStIntFn>("oh_st_update_tex_image");
++        // AOSP takeConsumerOwnership semantics: while hwui drives the layer,
++        // Java-side updateTexImage is an IllegalStateException.
++        if (hwuiOwned != nullptr && hwuiOwned(st)) {
++            jniThrowException(env, IllegalStateException, "Unable to update texture contents "
++                    "(consumer is owned by the TextureView layer)");
++            return;
++        }
++        int rc = update != nullptr ? update(st) : -1;
++        if (rc == 1) {
++            jniThrowException(env, IllegalStateException, "Unable to update texture contents (see "
++                    "hilog OH_SurfaceTexture for details)");
++        } else if (rc < 0) {
++            jniThrowRuntimeException(env, "Error during updateTexImage (see hilog for details)");
++        }
++        return;
++    }
+     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
+     status_t err = surfaceTexture->updateTexImage();
+     if (err == INVALID_OPERATION) {
+@@ -329,6 +453,17 @@
+ 
+ static void SurfaceTexture_releaseTexImage(JNIEnv* env, jobject thiz)
+ {
++    if (OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture))) {
++        static OhStIntFn fn = ohHook<OhStIntFn>("oh_st_release_tex_image");
++        int rc = fn != nullptr ? fn(st) : -1;
++        if (rc == 1) {
++            jniThrowException(env, IllegalStateException, "Unable to release texture contents (see "
++                    "hilog for details)");
++        } else if (rc < 0) {
++            jniThrowRuntimeException(env, "Error during releaseTexImage (see hilog for details)");
++        }
++        return;
++    }
+     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
+     status_t err = surfaceTexture->releaseTexImage();
+     if (err == INVALID_OPERATION) {
+@@ -341,12 +476,20 @@
+ 
+ static jint SurfaceTexture_detachFromGLContext(JNIEnv* env, jobject thiz)
+ {
++    if (OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture))) {
++        static OhStIntFn fn = ohHook<OhStIntFn>("oh_st_detach");
++        return fn != nullptr ? fn(st) : -1;
++    }
+     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
+     return surfaceTexture->detachFromContext();
+ }
+ 
+ static jint SurfaceTexture_attachToGLContext(JNIEnv* env, jobject thiz, jint tex)
+ {
++    if (OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture))) {
++        static OhStAttachFn fn = ohHook<OhStAttachFn>("oh_st_attach");
++        return fn != nullptr ? fn(st, (uint32_t)tex) : -1;
++    }
+     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
+     return surfaceTexture->attachToContext((GLuint)tex);
+ }
+@@ -354,6 +497,13 @@
+ static void SurfaceTexture_getTransformMatrix(JNIEnv* env, jobject thiz,
+         jfloatArray jmtx)
+ {
++    if (OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture))) {
++        static OhStMatrixFn fn = ohHook<OhStMatrixFn>("oh_st_get_transform_matrix");
++        float* mtx = env->GetFloatArrayElements(jmtx, NULL);
++        if (fn != nullptr) fn(st, mtx);
++        env->ReleaseFloatArrayElements(jmtx, mtx, 0);
++        return;
++    }
+     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
+     float* mtx = env->GetFloatArrayElements(jmtx, NULL);
+     surfaceTexture->getTransformMatrix(mtx);
+@@ -362,23 +512,40 @@
+ 
+ static jlong SurfaceTexture_getTimestamp(JNIEnv* env, jobject thiz)
+ {
++    if (OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture))) {
++        static OhStTimestampFn fn = ohHook<OhStTimestampFn>("oh_st_get_timestamp");
++        return fn != nullptr ? fn(st) : 0;
++    }
+     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
+     return surfaceTexture->getTimestamp();
+ }
+ 
+ static jint SurfaceTexture_getDataSpace(JNIEnv* env, jobject thiz) {
++    if (OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture))) {
++        static OhStDataspaceFn fn = ohHook<OhStDataspaceFn>("oh_st_get_dataspace");
++        return fn != nullptr ? fn(st) : 0;
++    }
+     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
+     return surfaceTexture->getCurrentDataSpace();
+ }
+ 
+ static void SurfaceTexture_release(JNIEnv* env, jobject thiz)
+ {
++    if (OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture))) {
++        static OhStVoidFn fn = ohHook<OhStVoidFn>("oh_st_release");
++        if (fn != nullptr) fn(st);
++        return;
++    }
+     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
+     surfaceTexture->abandon();
+ }
+ 
+ static jboolean SurfaceTexture_isReleased(JNIEnv* env, jobject thiz)
+ {
++    if (OhSurfaceTexture* st = ohSt(env->GetLongField(thiz, fields.surfaceTexture))) {
++        static OhStIntFn fn = ohHook<OhStIntFn>("oh_st_is_released");
++        return (fn == nullptr || fn(st)) ? JNI_TRUE : JNI_FALSE;
++    }
+     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
+     return surfaceTexture->isAbandoned();
+ }

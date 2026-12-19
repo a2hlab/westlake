@@ -1,0 +1,1 @@
+package adapter.packagemanager;public final class GmsPackageTrust {public static BmsInstallationIdentity currentIdentity(String pkg){return new BmsInstallationIdentity();}public static boolean provider(BmsInstallationIdentity req,BmsInstallationIdentity owner,boolean exported){return true;}}

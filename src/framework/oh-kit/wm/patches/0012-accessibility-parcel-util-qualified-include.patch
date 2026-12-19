@@ -1,0 +1,29 @@
+# oh-shim/wm patch 0012 - path-qualify the accessibility parcel_util.h include.
+# Two different parcel_util.h are reachable from wm's single include path: the
+# accessibility one (common/interface/include/parcel/, READ/WRITE_PARCEL_* macros)
+# and ability's app_manager/include/appmgr/ one, which comes first. Writing the
+# accessibility TUs' include as "parcel/parcel_util.h" binds them to their own header
+# (common/interface/include is on the path). Include spelling only, no code change.
+# Added 2026-11-05 (P1.1 wm, accessibility value types - user decision B).
+--- a/foundation/barrierfree/accessibility/common/interface/src/parcel/accessibility_element_info_parcel.cpp
++++ b/foundation/barrierfree/accessibility/common/interface/src/parcel/accessibility_element_info_parcel.cpp
+@@ -15,7 +15,7 @@
+ 
+ #include "accessibility_element_info_parcel.h"
+ #include "hilog_wrapper.h"
+-#include "parcel_util.h"
++#include "parcel/parcel_util.h"
+ 
+ namespace OHOS {
+ namespace Accessibility {
+--- a/foundation/barrierfree/accessibility/common/interface/src/parcel/accessibility_event_info_parcel.cpp
++++ b/foundation/barrierfree/accessibility/common/interface/src/parcel/accessibility_event_info_parcel.cpp
+@@ -16,7 +16,7 @@
+ #include "accessibility_event_info_parcel.h"
+ #include "accessibility_element_info_parcel.h"
+ #include "hilog_wrapper.h"
+-#include "parcel_util.h"
++#include "parcel/parcel_util.h"
+ 
+ namespace OHOS {
+ namespace Accessibility {

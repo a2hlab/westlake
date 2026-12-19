@@ -1,0 +1,24 @@
+# oh-kit/netconn patch 0004 - remove the client-side GET_NETWORK_INFO
+# pre-check in net_conn_client.cpp: the server (SA 1151) enforces the
+# same permission authoritatively on the IPC; the local duplicate would
+# drag AccessTokenKit into the Bionic closure for zero security gain.
+--- a/foundation/communication/netmanager_base/frameworks/native/netconnclient/src/net_conn_client.cpp	2026-08-07 09:43:37.665745173 +0800
++++ b/foundation/communication/netmanager_base/frameworks/native/netconnclient/src/net_conn_client.cpp	2026-08-07 09:43:37.673745512 +0800
+@@ -380,12 +380,11 @@
+     }
+     std::unique_lock<std::shared_mutex> locker(netConnCallbackManagerMapMutex_);
+     if (!IsCallbackExist(callback)) {
+-#ifndef NETMANAGER_TEST
+-        if (!NetManagerPermission::CheckPermission(Permission::GET_NETWORK_INFO)) {
+-            NETMGR_LOG_I("Permission deny: Request with INTERNAL_DEFAULT But not has CONNECTIVITY_INTERNAL");
+-            return NETMANAGER_ERR_PERMISSION_DENIED;
+-        }
+-#endif
++        // [oh-kit/netconn patch 0004] client-side permission PRE-check removed:
++        // it duplicates the authoritative server-side gate (SA 1151 enforces
++        // GET_NETWORK_INFO on the IPC itself) and would drag AccessTokenKit
++        // into this closure.  A denied caller still gets the server's
++        // PERMISSION_DENIED — nothing is granted that the server blocks.
+         NETMGR_LOG_E("UnregisterNetConnCallback NET_CONN_ERR_CALLBACK_NOT_FOUND");
+         return NET_CONN_ERR_CALLBACK_NOT_FOUND;
+     }

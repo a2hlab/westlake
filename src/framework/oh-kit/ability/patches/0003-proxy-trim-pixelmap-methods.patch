@@ -1,0 +1,148 @@
+# oh-shim/ability patch 0003 - method-level trim of the three
+# IAbilityManager proxy methods whose parameters carry Media::PixelMap
+# (GetMissionSnapshot / UpdateMissionSnapShot / SetMissionIcon).
+#
+# Design basis: oh_interface_bionic_impl_design_v2.html 2.1 rule 2 -
+# outbound proxy method-level trim is a required step; legitimacy
+# criterion is that the adapter provably never calls the method
+# (usage inventory 2.4: StartAbility x2 / Connect / Disconnect /
+# StopServiceAbility / GetMissionInfo(s) / Terminate / Minimize /
+# MoveMissionToFront / CleanMission / AttachAbilityThread - no
+# snapshot, no icon). Verified by grep over framework/activity/jni/.
+#
+# Why trim rather than port: these three are the only link-level users
+# of Media::PixelMap in the whole 6.1 closure (llvm-nm measurement
+# of this build, 2026-08-05). Porting
+# pixel_map.cpp would pull image_framework + skia into a shim that
+# exists to carry ability lifecycle IPC.
+#
+# NOT a stub: the trimmed bodies do not fake success - they log at
+# ERROR and return an explicit failure, so any future caller fails
+# loudly at the call site. Restoring them means restoring these bodies
+# together with a real PixelMap port; pristine/ keeps the originals.
+#
+# Generated mechanically by build/tools/gen_ability_proxy_trim_patch.py
+# 7.0.0.39 writes PixelMap through PixelMapBridge (dlopen of the musl
+# libimage_native_wrap.z.so); loading it into the Bionic app process is not
+# acceptable, so the trim is kept (user decision 2026-11-04, plan B).
+# Regenerated 2026-11-04 against OH 7.0.0.39 (OH U4 step 4).
+--- a/foundation/ability/ability_runtime/services/abilitymgr/src/ability_manager_proxy.cpp
++++ b/foundation/ability/ability_runtime/services/abilitymgr/src/ability_manager_proxy.cpp
+@@ -2154,64 +2154,24 @@
+ int AbilityManagerProxy::GetMissionSnapshot(const std::string& deviceId, int32_t missionId,
+     MissionSnapshot& snapshot, bool isLowResolution)
+ {
+-    int error;
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-
+-    if (!WriteInterfaceToken(data)) {
+-        return INNER_ERR;
+-    }
+-    if (!data.WriteString(deviceId)) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "deviceId write fail");
+-        return INNER_ERR;
+-    }
+-    if (!data.WriteInt32(missionId)) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "missionId write fail");
+-        return ERR_INVALID_VALUE;
+-    }
+-    if (!data.WriteBool(isLowResolution)) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "isLowResolution write fail");
+-        return ERR_INVALID_VALUE;
+-    }
+-    error = SendRequest(AbilityManagerInterfaceCode::GET_MISSION_SNAPSHOT_INFO, data, reply, option);
+-    if (error != NO_ERROR) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "request error:%{public}d", error);
+-        return error;
+-    }
+-    std::unique_ptr<MissionSnapshot> info(reply.ReadParcelable<MissionSnapshot>());
+-    if (!info) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "readParcelableInfo fail");
+-        auto errorCode = reply.ReadInt32();
+-        return errorCode ? errorCode : ERR_UNKNOWN_OBJECT;
+-    }
+-    snapshot = *info;
+-    return reply.ReadInt32();
++    /* oh-shim trim (patch 0003): MissionSnapshot transport carries
++     * Media::PixelMap, outside this shim's port scope; the adapter
++     * never calls this (usage inventory: design §2.4). */
++    (void)deviceId;
++    (void)missionId;
++    (void)snapshot;
++    (void)isLowResolution;
++    TAG_LOGE(AAFwkTag::ABILITYMGR, "GetMissionSnapshot unavailable in oh-shim build");
++    return INNER_ERR;
+ }
+ #ifdef SUPPORT_SCREEN
+ void AbilityManagerProxy::UpdateMissionSnapShot(const sptr<IRemoteObject> &token,
+     const std::shared_ptr<Media::PixelMap> &pixelMap)
+ {
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option(MessageOption::TF_ASYNC);
+-
+-    if (!WriteInterfaceToken(data)) {
+-        return;
+-    }
+-    if (!data.WriteRemoteObject(token)) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "write token fail");
+-        return;
+-    }
+-    if (!PixelMapBridge::GetInstance().WritePixelMapToParcel(pixelMap.get(), &data)) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "write pixelMap fail");
+-        return;
+-    }
+-    auto error = SendRequest(AbilityManagerInterfaceCode::UPDATE_MISSION_SNAPSHOT_FROM_WMS,
+-        data, reply, option);
+-    if (error != NO_ERROR) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "request error:%{public}d", error);
+-    }
++    /* oh-shim trim (patch 0003): see GetMissionSnapshot. */
++    (void)token;
++    (void)pixelMap;
++    TAG_LOGE(AAFwkTag::ABILITYMGR, "UpdateMissionSnapShot unavailable in oh-shim build");
+ }
+ #endif // SUPPORT_SCREEN
+ void AbilityManagerProxy::EnableRecoverAbility(const sptr<IRemoteObject>& token)
+@@ -3604,33 +3564,12 @@
+ int AbilityManagerProxy::SetMissionIcon(const sptr<IRemoteObject> &token,
+     const std::shared_ptr<OHOS::Media::PixelMap> &icon)
+ {
+-    if (!token || !icon) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "abilitytoken or icon invalid");
+-        return ERR_INVALID_VALUE;
+-    }
+-
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!WriteInterfaceToken(data)) {
+-        return INNER_ERR;
+-    }
+-    if (!data.WriteRemoteObject(token)) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "write token fail");
+-        return ERR_INVALID_VALUE;
+-    }
+-
+-    if (!PixelMapBridge::GetInstance().WritePixelMapToParcel(icon.get(), &data)) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "write icon fail");
+-        return ERR_INVALID_VALUE;
+-    }
+-
+-    auto error = SendRequest(AbilityManagerInterfaceCode::SET_MISSION_ICON, data, reply, option);
+-    if (error != NO_ERROR) {
+-        TAG_LOGE(AAFwkTag::ABILITYMGR, "request error:%{public}d", error);
+-        return error;
+-    }
+-    return reply.ReadInt32();
++    /* oh-shim trim (patch 0003): icon transport carries Media::PixelMap,
++     * outside this shim's port scope; the adapter never calls this. */
++    (void)token;
++    (void)icon;
++    TAG_LOGE(AAFwkTag::ABILITYMGR, "SetMissionIcon unavailable in oh-shim build");
++    return INNER_ERR;
+ }
+ 
+ int AbilityManagerProxy::RegisterWindowManagerServiceHandler(const sptr<IWindowManagerServiceHandler>& handler,

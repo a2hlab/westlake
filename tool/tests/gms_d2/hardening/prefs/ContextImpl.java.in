@@ -1,0 +1,131 @@
+package android.app;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.os.Process;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
+import android.util.ArrayMap;
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+
+public final class ContextImpl {
+    private static final ArrayMap<File, SharedPreferencesImpl> CACHE = new ArrayMap<>();
+
+    static final class ApplicationInfo {
+        int uid = Process.myUid();
+        int targetSdkVersion = 35;
+    }
+
+    final class LoadedApk {
+        File getDeviceProtectedDataDirFile() { return de.toFile(); }
+        File getCredentialProtectedDataDirFile() { return ce.toFile(); }
+        ApplicationInfo getApplicationInfo() { return new ApplicationInfo(); }
+    }
+
+    private final Path ce;
+    private final Path de;
+    private final boolean device;
+    private final LoadedApk mPackageInfo = new LoadedApk();
+
+    ContextImpl(Path ce, Path de, boolean device) {
+        this.ce = ce;
+        this.de = de;
+        this.device = device;
+    }
+
+    ArrayMap<File, SharedPreferencesImpl> getSharedPreferencesCacheLocked() { return CACHE; }
+    String getPackageName() { return "fixture"; }
+    ApplicationInfo getApplicationInfo() { return mPackageInfo.getApplicationInfo(); }
+    File getDataDir() {
+        if (device) de.toFile().mkdir(); // Named DE lookups in AOSP create the missing root.
+        return (device ? de : ce).toFile();
+    }
+    boolean isDeviceProtectedStorage() { return device; }
+    void credentialProtectedStorageCheck() {}
+    static void checkMode(int mode) {}
+    static void setFilePermissionsFromMode(String path, int mode, int flags) {}
+    static File makeFilename(File directory, String name) { return new File(directory, name); }
+    static File ensurePrivateDirExists(File file) { file.mkdirs(); return file; }
+    private File mPreferencesDir;
+    private final Object mPreferencesDirLock = new Object();
+
+    // PRODUCTION_METHODS
+
+    private static void check(boolean valid, String assertion) {
+        if (!valid) throw new AssertionError(assertion);
+    }
+
+    public static void main(String[] args) throws Exception {
+        String scenario = args[0];
+        Path root = Path.of(args[1]).toRealPath();
+        Path ce = Files.createDirectory(root.resolve("ce"));
+        Path de = ce.resolve(".device_protected");
+        boolean device = scenario.startsWith("de-");
+        Path storage = ce;
+        Path alias = null;
+        switch (scenario) {
+            case "ce-de-subtree", "de-valid" -> storage = Files.createDirectory(de);
+            case "ce-de-link", "de-link" -> {
+                storage = Files.createDirectory(ce.resolve("outside-de"));
+                Files.createSymbolicLink(de, storage);
+            }
+            case "de-outside" -> {
+                de = Files.createDirectory(root.resolve("not-ce-de"));
+                storage = de;
+            }
+            case "de-missing" -> {
+                var context = new ContextImpl(ce, de, true);
+                boolean rejected = false;
+                try {
+                    context.getSharedPreferences(de.resolve("prefs.xml").toFile(), 0);
+                } catch (IllegalStateException expected) {
+                    rejected = true;
+                }
+                check(!Files.exists(de), "missing-de-root-created");
+                check(rejected, "missing-de-root-admitted");
+                System.out.println("PASS " + scenario);
+                System.exit(0);
+            }
+        }
+        Path prefs = Files.createDirectory(storage.resolve("shared_prefs"));
+        Path primary = prefs.resolve("settings.xml");
+        Path backup = prefs.resolve("settings.xml.bak");
+        Files.writeString(backup, "last-good");
+        Files.writeString(primary, "in-flight");
+        if (scenario.equals("ce-hardlink")) {
+            alias = Files.createDirectory(root.resolve("outside")).resolve("alias");
+            Files.createLink(alias, backup);
+        }
+        var context = new ContextImpl(ce, de, device);
+        boolean accept = scenario.equals("ce-no-de") || scenario.equals("de-valid");
+        if (device && scenario.equals("de-link")) {
+            check(!context.hasD2PreferencesRecoveryRoot(primary.toFile()), "linked-de-root-admitted");
+        }
+        try {
+            var loaded = context.getSharedPreferences(primary.toFile(), 0);
+            String value = loaded.getString("value", null);
+            if (accept) {
+                check("last-good".equals(value), "backup-not-recovered");
+                check(!Files.exists(backup), "backup-not-cleaned");
+                check(loaded.edit().putString("value", "new-value").commit(), "commit-after-recovery");
+                check(Files.readString(primary).equals("new-value"), "commit-not-on-disk");
+            } else {
+                check(!"last-good".equals(value), "invalid-backup-recovered");
+            }
+        } catch (IllegalStateException | SecurityException denied) {
+            if (accept) throw denied;
+        }
+        if (!accept) {
+            check(Files.readString(primary).equals("in-flight")
+                    && Files.readString(backup).equals("last-good"), "invalid-recovery-modified-files");
+        }
+        if (alias != null) check(Files.isSameFile(alias, backup), "hardlink-lost");
+        System.out.println("PASS " + scenario);
+        System.exit(0);
+    }
+}

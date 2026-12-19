@@ -1,0 +1,125 @@
+diff -ru a/base/inputmethod/imf/common/imf_hisysevent/src/imf_hisysevent_util.cpp b/base/inputmethod/imf/common/imf_hisysevent/src/imf_hisysevent_util.cpp
+# Regenerated 2026-11-02 against OH 7.0.0.39 (OH U4 step 4).
+--- a/base/inputmethod/imf/common/imf_hisysevent/src/imf_hisysevent_util.cpp
++++ b/base/inputmethod/imf/common/imf_hisysevent/src/imf_hisysevent_util.cpp
+@@ -17,12 +17,29 @@
+ 
+ #include <algorithm>
+ #include <map>
+-#include "accesstoken_kit.h"
+-#include "app_mgr_client.h"
+-#include "hisysevent.h"
++// oh-kit (Bionic app process): there is no hisysevent client in this world.
++// The write end is replaced by an in-TU no-op that returns success, so every
++// reporter keeps its original control flow and symbol set (same treatment as
++// avcodec 0003 / audio_policy 0003).  Telemetry is observability, not IMF
++// behaviour.
++namespace OHOS {
++namespace HiviewDFX {
++constexpr int SUCCESS = 0;
++struct HiSysEvent {
++    struct Domain {
++        static constexpr const char *INPUTMETHOD = "INPUTMETHOD";
++        static constexpr const char *INPUTMETHOD_UE = "INPUTMETHOD_UE";
++    };
++    enum class EventType { FAULT = 1, STATISTIC = 2, SECURITY = 3, BEHAVIOR = 4 };
++};
++} // namespace HiviewDFX
++} // namespace OHOS
++template <typename... Args>
++static inline int HiSysEventWrite(Args &&...)
++{
++    return OHOS::HiviewDFX::SUCCESS;
++}
+ #include "ipc_skeleton.h"
+-#include "running_process_info.h"
+-#include "singleton.h"
+ #include "global.h"
+ namespace OHOS {
+ namespace MiscServices {
+@@ -114,9 +131,7 @@
+     { ErrorCode::ERROR_CROSS_USER_OPERATION_DENIED, EXCEPTION_CROSS_USER_OPERATION_DENIED },
+     { ErrorCode::ERROR_SYSTEM_PANEL_ERROR, EXCEPTION_SYSTEM_PANEL_ERROR },
+ };
+-using namespace OHOS::AppExecFwk;
+ using HiSysEvent = OHOS::HiviewDFX::HiSysEvent;
+-using namespace Security::AccessToken;
+ void ImfHiSysEventUtil::ReportClientAttachFault(
+     const std::string &selfName, int64_t faultNum, const HiSysOriginalInfo &info)
+ {
+@@ -200,38 +215,11 @@
+ 
+ std::string ImfHiSysEventUtil::GetAppName(uint64_t fullTokenId)
+ {
+-    std::string name;
+-    uint32_t tokenId = static_cast<uint32_t>(fullTokenId);
+-    auto tokenType = AccessTokenKit::GetTokenTypeFlag(tokenId);
+-    switch (tokenType) {
+-        case ATokenTypeEnum::TOKEN_HAP: {
+-            if (fullTokenId == IPCSkeleton::GetSelfTokenID()) {
+-                RunningProcessInfo info;
+-                auto appMgrClient = DelayedSingleton<AppMgrClient>::GetInstance();
+-                if (appMgrClient != nullptr && appMgrClient->GetProcessRunningInformation(info) == 0) {
+-                    name = info.processName_;
+-                }
+-                break;
+-            }
+-            HapTokenInfo hapInfo;
+-            if (AccessTokenKit::GetHapTokenInfo(tokenId, hapInfo) == 0) {
+-                name = hapInfo.bundleName;
+-            }
+-            break;
+-        }
+-        case ATokenTypeEnum::TOKEN_NATIVE:
+-        case ATokenTypeEnum::TOKEN_SHELL: {
+-            NativeTokenInfo tokenInfo;
+-            if (AccessTokenKit::GetNativeTokenInfo(tokenId, tokenInfo) == 0) {
+-                name = tokenInfo.processName;
+-            }
+-            break;
+-        }
+-        default: {
+-            break;
+-        }
+-    }
+-    return name;
++    // oh-kit: the only consumer is the fault-report selfName, and the reports
++    // above are no-ops here; resolving it needs AccessTokenKit + AppMgrClient
++    // (ability_runtime), two client stacks this kit does not otherwise carry.
++    (void)fullTokenId;
++    return "";
+ }
+ 
+ std::string ImfHiSysEventUtil::AddIfAbsent(const std::string &bundleName, std::vector<std::string> &bundleNames)
+--- a/base/inputmethod/imf/common/src/inputmethod_sysevent.cpp
++++ b/base/inputmethod/imf/common/src/inputmethod_sysevent.cpp
+@@ -18,7 +18,28 @@
+ #include <unistd.h>
+ 
+ #include "common_timer_errors.h"
+-#include "hisysevent.h"
++// oh-kit (Bionic app process): there is no hisysevent client in this world.
++// The write end is replaced by an in-TU no-op that returns success, so every
++// reporter keeps its original control flow and symbol set (same treatment as
++// avcodec 0003 / audio_policy 0003).  Telemetry is observability, not IMF
++// behaviour.
++namespace OHOS {
++namespace HiviewDFX {
++constexpr int SUCCESS = 0;
++struct HiSysEvent {
++    struct Domain {
++        static constexpr const char *INPUTMETHOD = "INPUTMETHOD";
++        static constexpr const char *INPUTMETHOD_UE = "INPUTMETHOD_UE";
++    };
++    enum class EventType { FAULT = 1, STATISTIC = 2, SECURITY = 3, BEHAVIOR = 4 };
++};
++} // namespace HiviewDFX
++} // namespace OHOS
++template <typename... Args>
++static inline int HiSysEventWrite(Args &&...)
++{
++    return OHOS::HiviewDFX::SUCCESS;
++}
+ 
+ namespace OHOS {
+ namespace MiscServices {

@@ -1,0 +1,7 @@
+--- a/base/security/selinux_adapter/sepolicy/ohos_policy/hiviewdfx/hiview/system/hiview.te
++++ b/base/security/selinux_adapter/sepolicy/ohos_policy/hiviewdfx/hiview/system/hiview.te
+@@ -283,2 +283,4 @@
+ allow hiview processdump:fifo_file { read };
++allow hiview processdump:dir { search };
++allow hiview processdump:lnk_file { read };
+ 

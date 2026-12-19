@@ -1,0 +1,14 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd_client.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd_client.cpp
+@@ -453,6 +453,11 @@
+     return CallService(&IInstalld::Mkdir, dir, mode, uid, gid, createDirParam);
+ }
+ 
++ErrCode InstalldClient::OpenGalleryInstallFile(const std::string &path, int32_t userId, int32_t &fd)
++{
++    return CallService(&IInstalld::OpenGalleryInstallFile, path, userId, fd);
++}
++
+ ErrCode InstalldClient::GetFileStat(const std::string &file, BundleDirScene scene, FileStat &fileStat)
+ {
+     if (file.empty()) {

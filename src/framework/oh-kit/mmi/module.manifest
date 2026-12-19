@@ -1,0 +1,261 @@
+# ============================================================================
+# oh-shim module manifest — mmi (multimodalinput: value types + MMI client)
+# Format & engine: build/inner/oh-kit/shim_manifest.sh
+# Design: oh_interface_bionic_impl_design_v2.html §2.1 (framework) / §2.9 (MMI)
+#         core-service/Input_Adapter_design_v2.html §6 (6.6 实施设计)
+#
+# Two halves, mirroring OH's own libmmi-common / libmmi-client division:
+#   - VALUE TYPES (libmmi-common): the Parcelable input event types the wm shim
+#     links against (WindowStub decodes ConsumeKeyEvent / ConsumePointerEvent,
+#     window_property transforms pointer items, window_manager_proxy encodes
+#     DispatchKeyEvent). Landed 2026-08-06, pulled forward to 6.3.
+#   - CLIENT (libmmi-client + libmmi-util): stage 6.6. Supplies the four symbols
+#     the adapter bridge links against — InputManager::GetInstance /
+#     SetWindowInputEventConsumer / GetDeviceIds / GetDevice. Those four are
+#     facades (input_manager.cpp:44,100,455,460) forwarding to InputMgrImpl, and
+#     InputManagerImpl::{SetWindowInputEventConsumer,GetDeviceIds,GetDevice}
+#     (input_manager_impl.cpp:378,2084,2094) all funnel through
+#     MMIEventHdl.InitClient() — UDS socket, SA 3101 handshake, MMIFdListener,
+#     ClientMsgHandler, EventRunner thread. The closure therefore cannot be
+#     hand-trimmed to "just the four methods": keeping the facade and hollowing
+#     the impl would be a stub, and would leave MMI believing this process is
+#     subscribed while no event ever arrives.
+#
+# WIRE-FORMAT RULE: the OHOS_BUILD_ENABLE_* define set below is VERBATIM from
+# the device build of libmmi-common (~/oh/out/rk3568 obj/foundation/
+# multimodalinput/input/frameworks/proxy/libmmi-common.ninja) — several of
+# them (SECURITY_COMPONENT, JOYSTICK, PEN...) add fields to the
+# KeyEvent/PointerEvent parcel layout, so the set must match the MMI process
+# on the other side of the binder bit for bit. Same methodology as the rs GL
+# macro alignment. The device libmmi-client.ninja carries the SAME 20 macros
+# (verified), so the client half needs no additional feature defines.
+# ============================================================================
+
+SHIM_NAME=mmi
+SHIM_SA_ID=3101
+SHIM_TOKEN=-
+
+SHIM_OUTBOUND=("IMultimodalInputConnect")
+SHIM_REVERSE=("IInputBinderClient" "IEventFilter" "IAncoChannel")
+SHIM_VALUES=("KeyEvent" "PointerEvent" "PointerEvent::PointerItem" "AxisEvent"
+             "InputEvent" "InputDevice" "KeyOption")
+
+SHIM_TRIMS=(
+    "B2 pointer_style.cpp: cursor-style value type, needs Media::PixelMap
+     (image_framework, unported) and has zero wm-side references - dropped
+     from the libmmi-common mirror until a real consumer appears."
+
+    "6.6-T1 uds_session.cpp: the SERVER-side representation of a client
+     session. Zero references from the client half (grep across
+     frameworks/proxy and util/socket/src/uds_client.cpp is empty), and
+     dropping it is what makes patch 0002 sufficient - GetProcessName's only
+     two callers are uds_session.cpp:264 and the server's mmi_service.cpp:621."
+
+    "6.6-T2 the five §2.9 trial-compile trims, all verified to have zero
+     client-side references: napi bindings, screen_capture, the SERVER-side
+     filter handler, switch subscription, and the subscription managers for
+     features this build does not enable."
+
+    "6.6-T3 cursor/image chain (image_native / Media::PixelMap): coupling is
+     header-level only (an include path suffices); the link face is the single
+     symbol PixelMap::Unmarshalling and zero skia. The adapter never asks for
+     pointer styles, so the chain stays out."
+)
+
+SHIM_DEPS=(utils hilog begetutil ipc eventhandler samgr)
+
+MMIROOT=foundation/multimodalinput/input
+
+# ----------------------------------------------------------------------------
+# Source set. Two blocks: the libmmi-common template set (unchanged), then the
+# client half taken from the device libmmi-client.ninja / libmmi-util.ninja .o
+# lists, directory by directory — same "VERBATIM from device ninja" discipline
+# as the define set.
+# ----------------------------------------------------------------------------
+SHIM_SRC_FILES=(
+    # --- value types: the exact libmmi-common template set (7 TUs) ---
+    "$MMIROOT/frameworks/proxy/events/src/axis_event.cpp"
+    "$MMIROOT/frameworks/proxy/events/src/input_device.cpp"
+    "$MMIROOT/frameworks/proxy/events/src/input_event.cpp"
+    "$MMIROOT/frameworks/proxy/events/src/key_event.cpp"
+    "$MMIROOT/frameworks/proxy/events/src/key_option.cpp"
+    "$MMIROOT/frameworks/proxy/events/src/pointer_event.cpp"
+    "$MMIROOT/frameworks/proxy/events/src/pointer_style.cpp"     # B2 lifted at 6.6: the client half references CursorPixelMap / CursorOptionsParcel / CustomCursorParcel (patch 0006 trims their PixelMap link face)
+    "$MMIROOT/util/common/src/mmi_log.cpp"                       # FormatLogTrace/LogTracer (mmi_log.h trace channel; 169 lines, deps all in-module)
+
+    # --- client: frameworks/proxy/event_handler/src (23 TUs) ---
+    "$MMIROOT/frameworks/proxy/event_handler/src/anr_handler.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/bytrace_adapter.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/client_msg_handler.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/input_active_subscribe_manager.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/input_device_consumer.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/input_device_consumer_proxy.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/input_device_impl.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/input_event_hook_handler.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/input_event_stager.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/input_handler_manager.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/input_interceptor_manager.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/input_manager_impl.cpp"
+    # 7.0.0.39: input_manager_impl.cpp constructs these two controllers
+    "$MMIROOT/frameworks/proxy/event_handler/src/keyboard_controller_impl.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/mouse_controller_impl.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/input_monitor_manager.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/key_event_hook_handler.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/key_event_input_subscribe_manager.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/long_press_event_subscribe_manager.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/multimodal_event_handler.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/pre_monitor_manager.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/scene_board_judgement.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/switch_event_input_subscribe_manager.cpp"
+    "$MMIROOT/frameworks/proxy/event_handler/src/tablet_event_input_subscribe_manager.cpp"
+
+    # --- client: the InputManager facade + anco consumer ---
+    "$MMIROOT/frameworks/proxy/events/src/input_manager.cpp"
+    "$MMIROOT/frameworks/proxy/events/src/i_anco_consumer.cpp"
+
+    # --- client: UDS transport (module_loader) ---
+    "$MMIROOT/frameworks/proxy/module_loader/src/mmi_client.cpp"
+    "$MMIROOT/frameworks/proxy/module_loader/src/mmi_fd_listener.cpp"
+
+    # --- client: SA 3101 connect manager (5 TUs) ---
+    "$MMIROOT/service/connect_manager/src/input_binder_client_server.cpp"
+    "$MMIROOT/service/connect_manager/src/input_binder_client_server_impl.cpp"
+    "$MMIROOT/service/connect_manager/src/multimodal_input_connect_death_recipient.cpp"
+    "$MMIROOT/service/connect_manager/src/multimodal_input_connect_def_parcel.cpp"
+    "$MMIROOT/service/connect_manager/src/multimodal_input_connect_manager.cpp"
+
+    # --- client: filter + anco channel (InputManagerImpl members, not optional) ---
+    "$MMIROOT/service/filter/src/event_filter_service.cpp"
+    "$MMIROOT/common/anco/comm/src/anco_channel.cpp"
+
+    # --- libmmi-util (OH builds this as a separate target; folded in here) ---
+    "$MMIROOT/util/common/src/input_event_data_transformation.cpp"
+    "$MMIROOT/util/common/src/klog.cpp"
+    "$MMIROOT/util/common/src/util.cpp"                          # patch 0002 drops server-only GetProcessName
+    "$MMIROOT/util/json_parser/src/json_parser.cpp"
+    "$MMIROOT/util/network/src/circle_stream_buffer.cpp"
+    "$MMIROOT/util/network/src/net_packet.cpp"
+    "$MMIROOT/util/network/src/stream_buffer.cpp"
+    "$MMIROOT/util/socket/src/uds_client.cpp"
+    "$MMIROOT/util/socket/src/uds_socket.cpp"
+    "foundation/resourceschedule/qos_manager/qos/qos.cpp"                       # SetThreadQos on the MMI receive thread (mmi_client.cpp:108)
+    "foundation/resourceschedule/qos_manager/services/src/qos_interface.cpp"    # its ioctl backend
+    "foundation/resourceschedule/qos_manager/common/src/concurrent_task_utils.cpp"  # GetAddrTag (fdsan tags used by qos_interface.cpp)
+    "base/security/security_component_manager/frameworks/inner_api/enhance_kits/src/sec_comp_enhance_kit.cpp"      # GetPointerEventEnhanceData on the marshal path
+    "base/security/security_component_manager/frameworks/enhance_adapter/src/sec_comp_enhance_adapter.cpp"         # dlopens the real enhance lib, degrades cleanly if absent
+    "base/customization/config_policy/frameworks/config_policy/src/config_policy_utils.c"  # ::GetOneCfgFile for GetMaxMultiTouchPointNum (multimodal_event_handler.cpp:397)
+    "third_party/cJSON/cJSON.c"                                  # pure C, zero deps — util.cpp / json_parser.cpp need the symbols (surface kit does the same)
+    # uds_session.cpp is NOT built (6.6-T1, see SHIM_TRIMS).
+
+    # --- IDL-generated proxy/stub, mirrored from ~/oh/out/rk3568/gen ---
+    # Not self-generated: the generated tree is mirrored into pristine/gen/ so
+    # the build stays reproducible and independent of the host idl_tool
+    # (surface kit precedent: pristine/gen/drivers/interface/display/...).
+    "gen/$MMIROOT/service/connect_manager/multimodal_input_connect_proxy.cpp"
+    "gen/$MMIROOT/service/connect_manager/input_binder_client_stub.cpp"
+    "gen/$MMIROOT/service/filter/event_filter_stub.cpp"
+    "gen/$MMIROOT/common/anco/comm/anco_channel_stub.cpp"
+)
+
+SHIM_SRC_GLOBS=()
+SHIM_SRC_EXCLUDE=()
+
+SHIM_INC_TREES=(
+    "$MMIROOT/interfaces/native/innerkits/event/include"
+)
+
+# Mirror of the libmmi-common / libmmi-client -I set (device ninja), plus
+# sibling shim headers.
+SHIM_INC_DIRS=(
+    "$MMIROOT/frameworks/proxy/event_handler/include"
+    "$MMIROOT/frameworks/proxy/events/include"
+    "$MMIROOT/frameworks/proxy/module_loader/include"
+    "$MMIROOT/interfaces/kits/c/input"
+    "$MMIROOT/interfaces/native/innerkits/proxy/include"
+    "$MMIROOT/util/common/include"
+    # --- client half ---
+    "$MMIROOT/service/connect_manager/include"
+    "$MMIROOT/service/filter/include"
+    "$MMIROOT/common/anco/comm/include"
+    "$MMIROOT/util/json_parser/include"
+    "$MMIROOT/util/network/include"
+    "$MMIROOT/util/socket/include"
+    "third_party/cJSON"
+    "third_party/json/single_include"   # nlohmann/json.hpp (sec_comp_enhance_adapter.h:20), header-only
+    "foundation/resourceschedule/qos_manager/interfaces/inner_api"
+    "foundation/resourceschedule/qos_manager/services/include"
+    "foundation/resourceschedule/qos_manager/include"
+    "foundation/resourceschedule/qos_manager/common/include"
+    "base/security/security_component_manager/interfaces/inner_api/security_component/include"
+    "base/security/security_component_manager/frameworks/common/include"
+    "base/customization/config_policy/interfaces/inner_api/include"
+    "base/customization/config_policy/frameworks/config_policy/include"
+    # --- IDL-generated headers (mirrored, see SHIM_SRC_FILES tail) ---
+    "gen/$MMIROOT/service/connect_manager"
+    "gen/$MMIROOT/service/filter"
+    "gen/$MMIROOT/common/anco/comm"
+    # --- sibling shims ---
+    "cutils:commonlibrary/c_utils/base/include"
+    "cutils:third_party/bounds_checking_function/include"
+    "hilog:base/hiviewdfx/hilog/interfaces/native/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include"
+    "begetutil:base/startup/init/interfaces/innerkits/include/syspara"
+    "begetutil:base/startup/init/interfaces/innerkits/include/param"   # init_param.h (config_policy_utils.c, qos.cpp)
+    "ipc:foundation/communication/ipc/interfaces/innerkits/ipc_core/include"
+    "ipc:foundation/communication/ipc/utils/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace"
+    "ipc:base/hiviewdfx/hitrace/interfaces/native/innerkits/include/hitrace_meter"  # bytrace_adapter.cpp
+    "eventhandler:base/notification/eventhandler/interfaces/inner_api"
+    "eventhandler:base/notification/eventhandler/frameworks/eventhandler/include"  # event_runner.h:25 -> local_handle_adapter.h
+    "samgr:foundation/systemabilitymgr/samgr/interfaces/innerkits/samgr_proxy/include"
+    # The IDL-generated imultimodal_input_connect.h:34 includes pixel_map.h for
+    # the cursor-image parameters.  Header-level coupling only (6.6-T3): the
+    # adapter never asks for pointer styles, so no image_framework code is
+    # linked - hence an include borrow from a sibling kit that already mirrors
+    # the innerkits header, NOT a SHIM_DEPS entry.
+    "ability:foundation/multimedia/image_framework/interfaces/innerkits/include"
+    # pixel_map.h header chain tail, same set the ability kit needs
+    # (compile_oh_kit_ability.sh:296-300): color_manager behind
+    # IMAGE_COLORSPACE_FLAG, then skia m133 which color_space.h pulls.
+    # Include-path-only: no color_manager or skia code is compiled or linked.
+    "ability:foundation/graphic/graphic_2d/utils/color_manager/export"
+    "ability:third_party/skia/m133"
+    "ability:third_party/skia/m133/include"
+    # skia m133 ships skcms at modules/skcms/ while OH headers ask for the
+    # legacy "include/third_party/skcms/skcms.h"; the engine synthesizes the
+    # forwarding header when SHIM_SKIA_COMPAT=1 (same as the wm kit).
+    "staging:skia_compat/include"
+    "staging:skia_compat"
+)
+
+# Base gate + the VERBATIM device libmmi-common feature set (see header note).
+SHIM_DEFINES=(-D__OHOS__
+    # security_component's sec_comp_log.h has two macro shapes: the hilog one
+    # takes a label argument, the printf fallback does not, and the .cpp files
+    # call the label form.  The device build of the enhance adapter defines
+    # HILOG_ENABLE (verified in security_component_*_enhance_adapter_src_set.ninja),
+    # so matching it is compile-parameter alignment, not a workaround.
+    -DHILOG_ENABLE
+    -DOHOS_BUILD_ENABLE_DRAG_SECURITY
+    -DOHOS_BUILD_ENABLE_EVENT_RECORDER
+    -DOHOS_BUILD_ENABLE_EXTERNAL_SCREEN
+    -DOHOS_BUILD_ENABLE_INPUT_EVENT_HOOK
+    -DOHOS_BUILD_ENABLE_INTERCEPTOR
+    -DOHOS_BUILD_ENABLE_JOYSTICK
+    -DOHOS_BUILD_ENABLE_KEYBOARD
+    -DOHOS_BUILD_ENABLE_KEY_HOOK
+    -DOHOS_BUILD_ENABLE_KEY_PRESSED_HANDLER
+    -DOHOS_BUILD_ENABLE_MONITOR
+    -DOHOS_BUILD_ENABLE_PEN
+    -DOHOS_BUILD_ENABLE_POINTER
+    -DOHOS_BUILD_ENABLE_POINTER_DRAWING
+    -DOHOS_BUILD_ENABLE_SECURITY_COMPONENT
+    -DOHOS_BUILD_ENABLE_SHORT_KEY
+    -DOHOS_BUILD_ENABLE_SWITCH
+    -DOHOS_BUILD_ENABLE_TOUCH
+    -DOHOS_BUILD_ENABLE_TOUCH_DRAWING
+    -DOHOS_BUILD_ENABLE_TOUCH_GESTURE
+    -DOHOS_BUILD_ENABLE_TOUCHPAD)
+SHIM_EXCEPTIONS=0
+SHIM_SKIA_COMPAT=1   # pixel_map.h -> color_space.h -> skia m133 (headers only)

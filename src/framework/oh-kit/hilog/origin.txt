@@ -1,0 +1,70 @@
+# origin.txt — pristine file provenance + md5 baseline for oh-shim/hilog
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-08-05 (tar -h).
+# Format: <md5>  <path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+edce566f051084e1bb8c01034e457576 *base/hiviewdfx/hilog/frameworks/include/hilog_inner.h
+ac58fe9e1236e803af40403d028b97bb *base/hiviewdfx/hilog/frameworks/libhilog/BUILD.gn
+5f78aeb1970b4832b2d063cb1dfc4d7e *base/hiviewdfx/hilog/frameworks/libhilog/LICENSE
+c503b9179358fbf6ba1d2d6032f54e5d *base/hiviewdfx/hilog/frameworks/libhilog/base/hilog_base.c
+3c8672cfbbc3d63e574dce726fefb84c *base/hiviewdfx/hilog/frameworks/libhilog/hilog.cpp
+87a8894f3bd83f7609e93cbfd04cacdf *base/hiviewdfx/hilog/frameworks/libhilog/hilog_printf.cpp
+9aee7e98fcdecd878bc6e7efaa06c4ce *base/hiviewdfx/hilog/frameworks/libhilog/include/hilog_base.h
+ec97b81880ff3861658dd82b9331ab27 *base/hiviewdfx/hilog/frameworks/libhilog/include/hilog_cmd.h
+cfa327cfd3c0b990f102d8752549f5ad *base/hiviewdfx/hilog/frameworks/libhilog/include/hilog_common.h
+03694e4d6edc0de9d73a2a56b3d7118e *base/hiviewdfx/hilog/frameworks/libhilog/ioctl/include/log_ioctl.h
+fe805542dedd498202db783f1406c96d *base/hiviewdfx/hilog/frameworks/libhilog/ioctl/log_ioctl.cpp
+e9fe58a48666433e6e41abb0ed1c4168 *base/hiviewdfx/hilog/frameworks/libhilog/param/include/properties.h
+02dc0692f4aaad7c55b1107f5e5229e8 *base/hiviewdfx/hilog/frameworks/libhilog/param/properties.cpp
+5aae940cb9e398994f272efa4d072d27 *base/hiviewdfx/hilog/frameworks/libhilog/snapshot/hilog_snapshot.c
+c9e3ad235ccd08aca941024b4c94ce52 *base/hiviewdfx/hilog/frameworks/libhilog/socket/dgram_socket_client.cpp
+4ca6e21d696a1995e8277ba7fdbdeeac *base/hiviewdfx/hilog/frameworks/libhilog/socket/dgram_socket_server.cpp
+97bbf9513bb2c855b61adaa1b1508ca4 *base/hiviewdfx/hilog/frameworks/libhilog/socket/hilog_input_socket_client.cpp
+82f66c52c864a122ef06ea1a8a79ded9 *base/hiviewdfx/hilog/frameworks/libhilog/socket/hilog_input_socket_server.cpp
+b52feec8735a1bb3b3afec5baa75df63 *base/hiviewdfx/hilog/frameworks/libhilog/socket/include/dgram_socket_client.h
+322cfe295944d72e29cd940b48ffc203 *base/hiviewdfx/hilog/frameworks/libhilog/socket/include/dgram_socket_server.h
+7478eec063299689e15aab1204eeb1f8 *base/hiviewdfx/hilog/frameworks/libhilog/socket/include/hilog_input_socket_client.h
+fd44476ab22a368b4f8ea0890e593bdb *base/hiviewdfx/hilog/frameworks/libhilog/socket/include/hilog_input_socket_server.h
+4254f4752e0361ec0262206588af9366 *base/hiviewdfx/hilog/frameworks/libhilog/socket/include/seq_packet_socket_client.h
+b692d40c5fb7f22050300e82455c6852 *base/hiviewdfx/hilog/frameworks/libhilog/socket/include/seq_packet_socket_server.h
+629581214d6d5046aca989ea29780450 *base/hiviewdfx/hilog/frameworks/libhilog/socket/include/socket.h
+3e51304132a999283fcd3aa25eb95724 *base/hiviewdfx/hilog/frameworks/libhilog/socket/include/socket_client.h
+82395929440f41d2167d1be065e62cd2 *base/hiviewdfx/hilog/frameworks/libhilog/socket/include/socket_server.h
+7d749068d69375bc2a673300c4937efa *base/hiviewdfx/hilog/frameworks/libhilog/socket/seq_packet_socket_client.cpp
+d6e53fae744a9f9d5aa2ec254f011988 *base/hiviewdfx/hilog/frameworks/libhilog/socket/seq_packet_socket_server.cpp
+72a69f3524debb4a54f0ec7942768d4a *base/hiviewdfx/hilog/frameworks/libhilog/socket/socket.cpp
+74e3e30018ba460e195d75d205c96b63 *base/hiviewdfx/hilog/frameworks/libhilog/socket/socket_client.cpp
+f4cf9436f076d54dd6936f7233aa6ef7 *base/hiviewdfx/hilog/frameworks/libhilog/socket/socket_server.cpp
+798d17d4e5b5c221e1c2acd137139428 *base/hiviewdfx/hilog/frameworks/libhilog/utils/include/log_print.h
+01cbfbf0ff086e6f2d239d9aa3e539c9 *base/hiviewdfx/hilog/frameworks/libhilog/utils/include/log_timestamp.h
+4a1626a181c2a6b663a0e25f2d1585d6 *base/hiviewdfx/hilog/frameworks/libhilog/utils/include/log_utils.h
+8673bbf4bf422c575e93ee9b2bfcaf89 *base/hiviewdfx/hilog/frameworks/libhilog/utils/log_print.cpp
+714b50dfc14bbeb6514e59a9f84cc063 *base/hiviewdfx/hilog/frameworks/libhilog/utils/log_utils.cpp
+b6617a83433310ef7bb2608e1c67a7a4 *base/hiviewdfx/hilog/frameworks/libhilog/vsnprintf/include/vsnprintf_s_p.h
+000fff25a094e54f200d1730eee27f03 *base/hiviewdfx/hilog/frameworks/libhilog/vsnprintf/output_p.inl
+a9fd89318ffefa8817257c03983fcbd1 *base/hiviewdfx/hilog/frameworks/libhilog/vsnprintf/vsnprintf_s_p.c
+8888c1e912bb5c1b1c42ea2c75e06424 *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog/log.h
+9ede7194dd284f7cec06c7c2f5db006d *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog/log_c.h
+19f9453edc47ab131d4f4559798549b2 *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog/log_cpp.h
+fe709cb87de3a98fb87806036deda3e0 *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog_base/log_base.h
+3ef780f109b9d749ac208e0932659a6b *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog_snapshot/log_snapshot.h
+9da8da73bab6e8c5c6b8a43695b1eb75 *base/hiviewdfx/hilog/interfaces/native/innerkits/include/hilog_trace.h
+# 2026-11-04 (P1.1 rs 7.0.0.39 closure): added from clean ECS ~/oh 7.0.0.39 (gen/ = out/wukong100/gen)
+0fa728fd38bfbcd5c4f0ebb448296a02 *base/hiviewdfx/hilog/frameworks/sandbox_log/log_mmap_manager.cpp
+25d030af46afde718ef8b961a0e6cfc7 *third_party/cJSON/cJSON.c
+3143299a4979eded24f44a5eefc356f2 *base/hiviewdfx/hilog/frameworks/sandbox_log/sandbox_logger.cpp
+39182fc951a9bf64168ef030cabb8c17 *base/hiviewdfx/hilog/frameworks/sandbox_log/include/log_mmap_manager.h
+416ded6343d94fcf442ba0e6918c269a *base/hiviewdfx/hilog/frameworks/sandbox_log/appbox_logger.cpp
+4987a4af5faf7f40000244d0dffb36b8 *base/hiviewdfx/hilog/frameworks/sandbox_log/sandbox_utils.cpp
+611072eb20e0c20948b4c93ad96c5f28 *base/hiviewdfx/hilog/frameworks/sandbox_log/log_file_manager.cpp
+6c97270550aefec43cbbd11140d99b2a *base/hiviewdfx/hilog/interfaces/sandbox_log/include/page_switch_log_c.h
+79b906dbca77b811902ec7b43f293556 *base/hiviewdfx/hilog/interfaces/sandbox_log/include/page_switch_log.h
+8a34ff93cf64864c57e119edf7700b91 *third_party/cJSON/cJSON.h
+8bd13b928b00354597212ed17a086f3b *base/hiviewdfx/hilog/frameworks/sandbox_log/include/log_file_manager.h
+8c2711db1e24862de36a8f9dd664c758 *base/hiviewdfx/hilog/frameworks/sandbox_log/include/appbox_logger.h
+91870cb6a0d1182de26671d71e83cd19 *base/hiviewdfx/hilog/frameworks/sandbox_log/include/sandbox_utils.h
+98df004ded7f93aac2a8de83fa521653 *base/hiviewdfx/hilog/frameworks/sandbox_log/page_switch_log.cpp
+af91f361a8f6e945d8e865189b99543a *base/hiviewdfx/hilog/frameworks/sandbox_log/app_file_manager.cpp
+c7c0a1916f8055fd7592dcf658f8d8b4 *base/hiviewdfx/hilog/interfaces/sandbox_log/include/page_switch_log_cpp.h
+ca29cd750c6b2f4abcc22b53c26c69ed *base/hiviewdfx/hilog/frameworks/sandbox_log/include/sandbox_logger.h
+cd56184b8ffc800ef5c4909782ce6245 *base/hiviewdfx/hilog/frameworks/sandbox_log/include/app_file_manager.h

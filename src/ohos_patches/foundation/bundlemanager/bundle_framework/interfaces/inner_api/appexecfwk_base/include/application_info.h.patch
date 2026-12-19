@@ -1,0 +1,10 @@
+--- a/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/application_info.h
++++ b/foundation/bundlemanager/bundle_framework/interfaces/inner_api/appexecfwk_base/include/application_info.h
+@@ -61,6 +61,7 @@
+     APP_SERVICE_FWK = 3,
+     APP_PLUGIN = 4,
+     SKILL = 5,
++    APP_ANDROID = 10,      // Android application (APK installed via adapter)
+ };
+ 
+ enum class CompatiblePolicy {

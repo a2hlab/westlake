@@ -1,0 +1,70 @@
+# Fix RC-31: keep CapabilityData shared_ptr instances alive for the lifetime of
+# OH_AVCodec_GetCapabilityList() raw pointer caches.
+#
+# Root cause:
+# 1. native_avcapability.cpp: OH_AVCodec_GetCapabilityList() stores raw
+#    CapabilityData* pointers (capabilityDataList[i].get()) inside the static
+#    g_caches[typeIndex].array[i]->capabilityData_ while keeping the owning
+#    std::vector<std::shared_ptr<CapabilityData>> capabilityDataList local to
+#    the std::call_once lambda.
+# 2. avcodeclist_impl.cpp: AVCodecListImpl::GetCapabilityList(codecType) only
+#    caches codec types present in remoteCapList. When a subsequent query asks
+#    for a codecType that has 0 codecs (e.g. VIDEO_ENCODER / AUDIO_ENCODER),
+#    capabilityListCache_.find(codecType) misses, re-fetches remoteCapList, and
+#    executes `capabilityListCache_ = std::move(newCache);`, destroying every
+#    previously cached std::shared_ptr<CapabilityData> whose raw pointer was
+#    already cached in g_caches[typeIndex] (e.g. VIDEO_DECODER). Subsequent
+#    OH_AVCapability_GetSupportedLevelsForProfile() calls then read freed Scudo
+#    heap (SIGSEGV).
+--- a/foundation/multimedia/av_codec/frameworks/native/capi/common/native_avcapability.cpp
++++ b/foundation/multimedia/av_codec/frameworks/native/capi/common/native_avcapability.cpp
+@@ -31,6 +31,7 @@
+ constexpr uint32_t MAX_CAP_NUM = 200;
+ struct CapabilityCache {
+     OH_AVCapability *array[MAX_CAP_NUM] = {nullptr};
++    std::vector<std::shared_ptr<OHOS::MediaAVCodec::CapabilityData>> dataKeepAlive;
+     uint32_t count = 0;
+ };
+ 
+@@ -91,6 +92,9 @@
+         uint32_t size = capabilityDataList.size();
+         for (uint32_t i = 0; i < size && validCount < MAX_CAP_NUM; ++i) {
+             CapabilityData *capabilityData = capabilityDataList[i].get();
++            if (capabilityData == nullptr) {
++                continue;
++            }
+             uint32_t sizeOfCap = sizeof(OH_AVCapability);
+             const std::string &name = capabilityData->codecName;
+             if (name.empty()) {
+@@ -107,6 +111,7 @@
+             obj->capabilityData_ = capabilityData;
+             g_caches[typeIndex].array[validCount++] = obj;
+         }
++        g_caches[typeIndex].dataKeepAlive = std::move(capabilityDataList);
+         g_caches[typeIndex].count = validCount;
+     });
+     *count = g_caches[typeIndex].count;
+--- a/foundation/multimedia/av_codec/frameworks/native/avcodeclist/avcodeclist_impl.cpp
++++ b/foundation/multimedia/av_codec/frameworks/native/avcodeclist/avcodeclist_impl.cpp
+@@ -145,13 +145,20 @@
+         return std::vector<std::shared_ptr<CapabilityData>>();
+     }
+     std::unordered_map<int32_t, std::vector<std::shared_ptr<CapabilityData>>> newCache;
++    newCache[AVCODEC_TYPE_VIDEO_ENCODER] = {};
++    newCache[AVCODEC_TYPE_VIDEO_DECODER] = {};
++    newCache[AVCODEC_TYPE_AUDIO_ENCODER] = {};
++    newCache[AVCODEC_TYPE_AUDIO_DECODER] = {};
+     for (const auto& cap : remoteCapList) {
+         if (cap == nullptr) {
+             continue;
+         }
+         newCache[cap->codecType].push_back(cap);
+     }
+-    capabilityListCache_ = std::move(newCache);
++    for (auto &kv : newCache) {
++        // Never replace an already-populated cache bucket so previously returned raw pointers stay valid.
++        capabilityListCache_.emplace(kv.first, std::move(kv.second));
++    }
+     auto resultIter = capabilityListCache_.find(codecType);
+     if (resultIter != capabilityListCache_.end()) {
+         AVCODEC_LOGD("Get CapabilityList Successfully from service, codecType: %{public}d, count: %{public}zu",

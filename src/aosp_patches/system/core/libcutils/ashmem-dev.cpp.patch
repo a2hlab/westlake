@@ -1,0 +1,70 @@
+--- a/system/core/libcutils/ashmem-dev.cpp
++++ b/system/core/libcutils/ashmem-dev.cpp
+@@ -111,15 +111,23 @@
+ }
+ 
+ static std::string get_ashmem_device_path() {
+-    static const std::string boot_id_path = "/proc/sys/kernel/random/boot_id";
+-    std::string boot_id;
+-    if (!android::base::ReadFileToString(boot_id_path, &boot_id)) {
+-        ALOGE("Failed to read %s: %m", boot_id_path.c_str());
+-        return "";
+-    }
+-    boot_id = android::base::Trim(boot_id);
+-
+-    return "/dev/ashmem" + boot_id;
++    // OH adapter: return the bare device node, which is exactly what OH itself
++    // opens (commonlibrary/c_utils base/src/ashmem.cpp: open("/dev/ashmem", ...)).
++    //
++    // Upstream derives a per-boot node name from boot_id so that an ashmem fd
++    // cannot be confused across boots.  Neither half of that works here, and the
++    // failure is not graceful:
++    //   1. the node does not exist: OH's init creates only the bare /dev/ashmem
++    //      (u:object_r:dev_ashmem_file:s0); nothing creates /dev/ashmem<boot_id>.
++    //   2. boot_id is unreadable in our domain: the file is labelled
++    //      proc_boot_id, which the OH policy grants to a few system domains but
++    //      not to appspawn, so this function would return "" and
++    //      __init_ashmem_rdev() would fail.
++    // The path is used to learn the device number that identifies an ashmem fd
++    // (ashmem_valid / ashmem_get_size_region on fds created by OH services).
++    // stat() on the node is allowed to every domain (getattr in domain.te).
++    // Dropping the suffix costs nothing: no ashmem fd here outlives a boot.
++    return "/dev/ashmem";
+ }
+ 
+ static bool __init_ashmem_rdev() {
+@@ -325,12 +333,30 @@
+ 
+ int ashmem_get_size_region(int fd) {
+     if (is_memfd_fd(fd)) {
+-        struct stat sb;
+-        if (fstat(fd, &sb) == -1) {
+-            ALOGE("ashmem_get_size_region(%d): fstat failed: %m", fd);
++        // OH adapter: read the size with lseek(SEEK_END) rather than fstat.
++        // fstat on a memfd is refused in the appspawn domain -- measured
++        // in-process on the call that broke android.os.SharedMemory
++        // (2026-07-30, OH 7.0.0.18): ftruncate, lseek and mmap succeed on the
++        // same fd, fstat fails with EACCES.  For a memfd, SEEK_END is exactly
++        // the length ftruncate set, so this returns the real size.  The offset
++        // is restored so the query stays side-effect free, as fstat was.
++        //
++        // Real ashmem would need no stat on this path (ioctl ASHMEM_GET_SIZE),
++        // but open("/dev/ashmem") is refused for appspawn: OH grants every domain
++        // { getattr read ioctl lock map append write } on dev_ashmem_file and
++        // leaves `open` to each domain that needs it, and appspawn has none.
++        // Adding that rule is the OH-native alternative; revisit together with
++        // the device policy build.
++        const off_t saved = lseek(fd, 0, SEEK_CUR);
++        const off_t size = lseek(fd, 0, SEEK_END);
++        if (size == -1) {
++            ALOGE("ashmem_get_size_region(%d): lseek failed: %m", fd);
+             return -1;
+         }
+-        return sb.st_size;
++        if (saved != -1) {
++            lseek(fd, saved, SEEK_SET);
++        }
++        return size;
+     }
+ 
+     return __ashmem_check_failure(fd, TEMP_FAILURE_RETRY(ioctl(fd, ASHMEM_GET_SIZE, NULL)));

@@ -1,0 +1,10 @@
+// Offline synthetic APKs built with the pinned AOSP checkout toolchain.
+["auth", "client-a", "client-b"].each { fixture ->
+    tasks.register(fixture, Exec) {
+        commandLine "bash", file("build-apk.sh"), fixture,
+                layout.buildDirectory.get().asFile.absolutePath
+    }
+}
+tasks.register("fixtureApks") {
+    dependsOn "auth", "client-a", "client-b"
+}

@@ -1,0 +1,12 @@
+--- a/frameworks/native/libs/gui/Android.bp
++++ b/frameworks/native/libs/gui/Android.bp
+@@ -312,6 +312,9 @@
+         "DebugEGLImageTracker.cpp",
+         "DisplayEventDispatcher.cpp",
+         "DisplayEventReceiver.cpp",
++        // oh-adapter (C2): OH vsync source for DisplayEventReceiver; copied in
++        // from src/framework/app-bridge/gui-vsync by apply_aosp_native_patches.sh.
++        "oh_display_event_source.cpp",
+         "FenceMonitor.cpp",
+         "Flags.cpp",
+         "GLConsumer.cpp",

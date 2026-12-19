@@ -1,0 +1,31 @@
+diff --git a/base/account/os_account/services/accountmgr/include/osaccount/os_account_control_file_manager.h b/base/account/os_account/services/accountmgr/include/osaccount/os_account_control_file_manager.h
+index 033400d..b2a7471 100644
+--- a/base/account/os_account/services/accountmgr/include/osaccount/os_account_control_file_manager.h
++++ b/base/account/os_account/services/accountmgr/include/osaccount/os_account_control_file_manager.h
+@@ -70,6 +70,16 @@ public:
+     ErrCode GetOsAccountConfig(OsAccountConfig &config) override;
+     ErrCode GetOsAccountList(std::vector<OsAccountInfo> &osAccountList, bool needPhoto = false) override;
+     ErrCode GetOsAccountIdList(std::vector<int32_t> &idList) override;
++#ifdef OH_ADAPTER_ANDROID
++    // This path only reads an already open store. A closed store is an unknown result.
++    ErrCode ReadAccountDeleteReplica(const std::string &key, std::string &value);
++    void DeleteAccountDirectoryForTransaction(int32_t user);
++    void DeleteAccountReplicaForTransaction(int32_t user);
++    void DeleteAccountWatcherForTransaction(int32_t user);
++    void DeleteAccountListEntryForTransaction(int32_t user);
++    bool HasAccountDeleteWatcher(int32_t user);
++    bool VerifyAccountDeleteWatcherDigest(const std::string &path, const std::string &bytes);
++#endif
+     ErrCode GetOsAccountInfoById(const int id, OsAccountInfo &osAccountInfo) override;
+     ErrCode GetConstraintsByType(const OsAccountType type, std::vector<std::string> &constraints) override;
+     ErrCode InsertOsAccount(OsAccountInfo &osAccountInfo) override;
+@@ -166,6 +176,9 @@ private:
+     bool DealWithFileMoveEvent(const std::string &fileName, const int32_t id);
+     void InitFileWatcherInfo(std::vector<std::string> &accountIdList);
+     bool RecoverAccountData(const std::string &fileName, const int32_t id);
++#ifdef OH_ADAPTER_ANDROID
++    bool RestoreUnfencedAccountData(const std::string &fileName, int32_t id);
++#endif
+ #ifdef ENABLE_U1_ACCOUNT
+     void GetU1Config(const CJsonUnique &configJson, OsAccountConfig &config);
+ #endif // ENABLE_U1_ACCOUNT

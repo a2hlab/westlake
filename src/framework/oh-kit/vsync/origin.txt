@@ -1,0 +1,84 @@
+# origin.txt - pristine file provenance + md5 baseline for oh-kit/vsync
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-08-07 (tar -h).
+# Scope: VSync CLIENT closure only (impl plan 6.4 'vsync 客户端'):
+#        VSyncReceiver + VSyncCallBackListener + VSyncConnectionProxy.
+#        The server half (distributor / generator / controller / sampler /
+#        connection_stub) lives in RenderService and is NOT compiled here.
+# Consumer: the AOSP DisplayEventReceiver JNI override (Choreographer's
+#        frame clock) — device evidence 2026-08-07: AOSP's own nativeInit
+#        blocks forever waiting for SurfaceFlinger, which OH lacks.
+# Format: <md5>  <path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+f685d703f2e18382e5a7ae7637c6b4de *foundation/graphic/graphic_2d/interfaces/inner_api/common/graphic_common_c.h
+b9d8b523d961af207f253f3c42ee82a3 *foundation/graphic/graphic_2d/interfaces/inner_api/common/graphic_common.h
+408876dc329b7872662724c4f927b602 *foundation/graphic/graphic_2d/interfaces/inner_api/composer/native_vsync.h
+ebe110a7f73495855703633fa7d7bed7 *foundation/graphic/graphic_2d/interfaces/inner_api/composer/vsync_iconnection_token.h
+a43d3fdcceefe439e6567481d04ce42f *foundation/graphic/graphic_2d/interfaces/inner_api/composer/vsync_receiver.h
+9c03ed8e34af00fd5b44dc77dfbcfb10 *foundation/graphic/graphic_2d/interfaces/inner_api/composer/vsync_type.h
+baa50f9564df1c130fe9fa2b47e4729c *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include/dvsync_lib_manager.h
+c0a956f293a68edc0bdd3851ca688bdc *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include/ivsync_connection.h
+463104be058c1d27afd01d077b23bd60 *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include/vsync_connection_proxy.h
+e969906cffd2dd1274c74dd78ec453fb *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include/vsync_connection_stub.h
+17cb55e75dcc399b105ae9538f83f808 *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include/vsync_controller.h
+438e804a8bde2a78c97bdff65084019f *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include/vsync_distributor.h
+df29d92566d7a50eed746f2c0d21da6b *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include/vsync_generator.h
+8400a716f9c2bf99df7277c138e39c63 *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include/vsync_log.h
+7ef9975fedc88b5992f6b2fcb0f5b1c0 *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include/vsync_sampler.h
+7bc7c2c19ca986c9d0b844733bff6bfc *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/include/vsync_system_ability_listener.h
+4b2e8ccdcda9a8aa3b3d8365be6ac3b5 *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/dvsync_lib_manager.cpp
+6f0cc26c20d03516722f86dfa2d9f53a *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_callback_listener.cpp
+8f4e703d6f937bd13574032156a47426 *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_connection_proxy.cpp
+d1e001832ab772b2689d75a20cea31f9 *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_connection_stub.cpp
+23d38c26850c04eb202a6fc2c84d52bd *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_controller.cpp
+68adc4641650707cfa2f32759c2d59ed *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_distributor.cpp
+4904ceb485d59b23bfed1f699796226c *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_generator.cpp
+dc4114299289b5cc1e65a4fa8fb86242 *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_receiver.cpp
+a5fbc1ce40fa2ce6f1a9721bf7e0c726 *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_sampler.cpp
+d51a92573944f0194d4f8cb250005cf1 *foundation/graphic/graphic_2d/rosen/modules/composer/vsync/src/vsync_system_ability_listener.cpp
+3852f7f6dfd47afd04ceaf7633e06ada *foundation/graphic/graphic_2d/rosen/modules/frame_report/BUILD.gn
+f6ab8846523501f22e630f55423ec882 *foundation/graphic/graphic_2d/rosen/modules/frame_report/include/rs_frame_report.h
+9b8fe78bbd604f60cf0b21736ad26498 *foundation/graphic/graphic_2d/rosen/modules/frame_report/src/mingw/rs_frame_report.cpp
+a158f9efbea5529444001aa0f5aa1bbf *foundation/graphic/graphic_2d/rosen/modules/frame_report/src/rs_frame_report.cpp
+f2c50eb6c503bef28f570f002a01ee1f *foundation/graphic/graphic_2d/rosen/modules/ressched/include/ressched_event_listener.h
+aa3262f348e39380ef9ecfa8755e618c *foundation/graphic/graphic_2d/rosen/modules/ressched/src/ressched_event_listener.cpp
+3c94b97a60989d52ad3124d227efd21d *foundation/graphic/graphic_2d/rosen/modules/ressched/test/unittest/BUILD.gn
+d3cb7306cc338f61c6533940c19ba8e3 *foundation/graphic/graphic_2d/rosen/modules/ressched/test/unittest/ressched_event_listener_test.cpp
+da0f96317ca6f21a5a5f492a5393342f *foundation/graphic/graphic_2d/utils/log/rs_trace_crossplatform.h
+1d3dcb349e90d489b4a91f3f745433ef *foundation/graphic/graphic_2d/utils/log/rs_trace.h
+9e3ab006d13214b957cfd051f7505745 *foundation/graphic/graphic_2d/utils/scoped_bytrace/BUILD.gn
+4d6e18e60af695091f797fb6a8a027d0 *foundation/graphic/graphic_2d/utils/scoped_bytrace/export/scoped_bytrace.h
+1c136ef8f44d982a78efecaacb9a9f4e *foundation/graphic/graphic_2d/utils/scoped_bytrace/export/scoped_trace_fmt.h
+160995ca6b0c12fd2a5a195fa8c2cd0f *foundation/graphic/graphic_2d/utils/scoped_bytrace/src/scoped_bytrace.cpp
+37053feaaf70cd5b72bf796359340a4b *foundation/graphic/graphic_2d/utils/scoped_bytrace/test/BUILD.gn
+8722eff6ca12c6456df850b487f1535b *foundation/graphic/graphic_2d/utils/scoped_bytrace/test/fuzztest/BUILD.gn
+832138245d891b5f8878a903a4e461a7 *foundation/graphic/graphic_2d/utils/scoped_bytrace/test/fuzztest/scopedbytrace_fuzzer/BUILD.gn
+e618403cf1fb01c34b1be821daceec51 *foundation/graphic/graphic_2d/utils/scoped_bytrace/test/fuzztest/scopedbytrace_fuzzer/corpus/init
+9167198f26cf9a6525ed08928b538071 *foundation/graphic/graphic_2d/utils/scoped_bytrace/test/fuzztest/scopedbytrace_fuzzer/project.xml
+80c869a2c0d2d0e754520b53f4189320 *foundation/graphic/graphic_2d/utils/scoped_bytrace/test/fuzztest/scopedbytrace_fuzzer/scopedbytrace_fuzzer.cpp
+e3754cca10d29d1d330203de4bf8e6bb *foundation/graphic/graphic_2d/utils/scoped_bytrace/test/fuzztest/scopedbytrace_fuzzer/scopedbytrace_fuzzer.h
+aac5344103aa6e4b4af3bfa5fb5e2d5f *foundation/graphic/graphic_2d/utils/socketpair/BUILD.gn
+a85ee63b5dedbc4b32745354c2816fa3 *foundation/graphic/graphic_2d/utils/socketpair/export/local_socketpair.h
+c776e1028bba0b89edef00080e0c0630 *foundation/graphic/graphic_2d/utils/socketpair/src/local_socketpair.cpp
+c3bf2950bd9f951f6854b6c2207066e7 *foundation/graphic/graphic_2d/utils/socketpair/test/BUILD.gn
+87ee39c1d90fde3470aa7f38d69ff3ba *foundation/graphic/graphic_2d/utils/socketpair/test/fuzztest/BUILD.gn
+d7fb34942f5aa2d70e78e3b9ebcf7164 *foundation/graphic/graphic_2d/utils/socketpair/test/fuzztest/localsocketpair_fuzzer/BUILD.gn
+e618403cf1fb01c34b1be821daceec51 *foundation/graphic/graphic_2d/utils/socketpair/test/fuzztest/localsocketpair_fuzzer/corpus/init
+6b8cdfc35497ff4753557e7da32742e2 *foundation/graphic/graphic_2d/utils/socketpair/test/fuzztest/localsocketpair_fuzzer/localsocketpair_fuzzer.cpp
+61160fb5ebc707e12b06fb0ec3568833 *foundation/graphic/graphic_2d/utils/socketpair/test/fuzztest/localsocketpair_fuzzer/localsocketpair_fuzzer.h
+472e49e36a402145b6197c5d5081c5fe *foundation/graphic/graphic_2d/utils/socketpair/test/fuzztest/localsocketpair_fuzzer/project.xml
+764f973d97d552b88e8ec48ec9bfc439 *foundation/graphic/graphic_2d/utils/socketpair/test/unittest/BUILD.gn
+67bf553e78a780ac88dd0add1b6f6920 *foundation/graphic/graphic_2d/utils/socketpair/test/unittest/socketpair_test.cpp
+7e7423411d512e0534effe563ee1e3b6 *foundation/resourceschedule/frame_aware_sched/common/include/frame_info_const.h
+51d88c59c91911f2de1b9c90fb029b43 *foundation/resourceschedule/frame_aware_sched/common/include/rme_constants.h
+42725c464084e1e0842f104d1762fbb4 *foundation/resourceschedule/frame_aware_sched/common/include/rme_log_domain.h
+1b795306522337817bd91276f8a3af39 *foundation/resourceschedule/frame_aware_sched/common/include/rtg_interface.h
+a618627227ecd7acd6c0b6011744d189 *foundation/resourceschedule/frame_aware_sched/common/include/single_instance.h
+556f01c22501a7b586b0ad4cc9c0fc72 *foundation/resourceschedule/frame_aware_sched/interfaces/innerkits/frameintf/BUILD.gn
+a498e7075c21b7bf051944770cf9d935 *foundation/resourceschedule/frame_aware_sched/interfaces/innerkits/frameintf/frame_msg_intf.cpp
+cb9fa6dcaa7ca79fb6719bd8813caefb *foundation/resourceschedule/frame_aware_sched/interfaces/innerkits/frameintf/frame_msg_intf.h
+6ea3e65e88083321eaa3b695e1b505c2 *foundation/resourceschedule/frame_aware_sched/interfaces/innerkits/frameintf/frame_trace.cpp
+af1292a5efe485647a7e645a7d763a77 *foundation/resourceschedule/frame_aware_sched/interfaces/innerkits/frameintf/frame_trace.h
+a7a0d1118bdd0cc74a5c2b62293af3d1 *foundation/resourceschedule/frame_aware_sched/interfaces/innerkits/frameintf/frame_ui_intf.cpp
+0a5cba822a6542b2003d5de570b251c5 *foundation/resourceschedule/frame_aware_sched/interfaces/innerkits/frameintf/frame_ui_intf.h
+b08c78558330cb12186d77114aadc2a4 *foundation/resourceschedule/frame_aware_sched/interfaces/innerkits/frameintf/rtg_interface.cpp

@@ -1,0 +1,259 @@
+# oh-kit/wm patch 0015 - SceneSessionManagerProxy (P2 sub-windows, 2026-11-12).
+# The ISceneSessionManager outbound proxy is compiled whole for
+# CreateAndConnectSpecificSession / DestroyAndDisconnectSpecificSession
+# (sceneboard_window_bridge_design 7.4). Link edges into unported subsystems:
+#  1. CreateAndConnectSpecificSession: the RSSurfaceNode in the reply is read
+#     field by field and discarded (same as patch 0011 for SessionProxy::Connect);
+#     RSUIDirector / RSNodeMap are not ported, the adapter passes its own nodeId.
+#  2. B1 RecoverAndConnectSpecificSession / RecoverAndReconnectSceneSession:
+#     no client RSSurfaceNode exists in the app process (RSNode is not in
+#     liboh_kit_rs) and the wire form needs RSNode::IsRenderServiceNode state.
+#     SCB-restart session recovery is not implemented by the adapter (registered
+#     gap, main window included); a future recovery path must carry the adapter
+#     nodeId. Bodies log at ERROR and fail, no IPC sent.
+#  3. B1 GetSessionSnapshotById / GetSnapshotByWindowId / GetSessionSnapshot /
+#     Snapshot: replies carry Media::PixelMap (AAFwk::MissionSnapshot) -
+#     image_framework is not ported; no adapter caller. Bodies log at ERROR and
+#     return DEVICE_NOT_SUPPORT, no IPC sent (precedent: patches 0002 / 0007).
+#  4. B1 ToggleShownStateForAllAppWindows: never sends IPC in the original and
+#     fails on both branches; the Permission gate (utils/permission.cpp,
+#     accesstoken) is not ported. An app process takes the NOT_SYSTEM_APP branch.
+--- a/foundation/window/window_manager/window_scene/session_manager/src/zidl/scene_session_manager_proxy.cpp	2026-11-12 16:30:37.971858200 +0800
++++ b/foundation/window/window_manager/window_scene/session_manager/src/zidl/scene_session_manager_proxy.cpp	2026-11-12 16:41:02.337226200 +0800
+@@ -102,10 +102,20 @@
+     }
+     renderSession = renderSessionObject;
+ 
+-    surfaceNode = RSSurfaceNode::Unmarshalling(reply, false);
+-    if (!surfaceNode) {
+-        TLOGE(WmsLogTag::WMS_LIFE, "Read surfaceNode failed");
+-        return WSErrorResult{WSError::WS_ERROR_IPC_FAILED, "Read surfaceNode failed"};
++    // oh-shim B1 (wm patch 0015, same as patch 0011 for the main window): consume
++    // the RSSurfaceNode wire form exactly as RSSurfaceNode::Unmarshalling does
++    // ({uint64 id, string name, bool isRenderServiceNode}) and discard it. The app
++    // process has no RSUIDirector / RSNodeMap; the adapter supplied nodeId above
++    // and attaches its own SELF_DRAWING child, so surfaceNode stays empty.
++    {
++        uint64_t rsNodeId = UINT64_MAX;
++        std::string rsNodeName;
++        bool rsIsRenderServiceNode = false;
++        if (!(reply.ReadUint64(rsNodeId) && reply.ReadString(rsNodeName) && reply.ReadBool(rsIsRenderServiceNode))) {
++            TLOGE(WmsLogTag::WMS_LIFE, "Read surfaceNode failed");
++            return WSErrorResult{WSError::WS_ERROR_IPC_FAILED, "Read surfaceNode failed"};
++        }
++        surfaceNode = nullptr;
+     }
+ 
+     uint32_t level = 0;
+@@ -156,10 +166,18 @@
+         WLOGFE("Write IWindowEventChannel failed!");
+         return WSError::WS_ERROR_IPC_FAILED;
+     }
+-    if (!surfaceNode || !surfaceNode->Marshalling(data)) {
++    // oh-shim B1 (wm patch 0015): no client RSSurfaceNode ever exists in the app
++    // process (RSUIDirector / RSNode not in liboh_kit_rs; Connect and
++    // CreateAndConnectSpecificSession leave surfaceNode empty), and the wire form
++    // needs RSNode::IsRenderServiceNode state. SCB-restart session recovery is not
++    // implemented by the adapter (registered gap); a recovery path must carry the
++    // adapter nodeId instead. Explicit failure, no IPC sent.
++    if (!surfaceNode) {
+         WLOGFE("Write surfaceNode failed");
+         return WSError::WS_ERROR_IPC_FAILED;
+     }
++    WLOGFE("oh-shim B1: RSSurfaceNode wire form not ported, session recovery unsupported");
++    return WSError::WS_ERROR_IPC_FAILED;
+ 
+     if (property) {
+         if (!data.WriteBool(true) || !data.WriteParcelable(property.GetRefPtr())) {
+@@ -213,10 +231,18 @@
+         WLOGFE("Write IWindowEventChannel failed!");
+         return WSError::WS_ERROR_IPC_FAILED;
+     }
+-    if (!surfaceNode || !surfaceNode->Marshalling(data)) {
++    // oh-shim B1 (wm patch 0015): no client RSSurfaceNode ever exists in the app
++    // process (RSUIDirector / RSNode not in liboh_kit_rs; Connect and
++    // CreateAndConnectSpecificSession leave surfaceNode empty), and the wire form
++    // needs RSNode::IsRenderServiceNode state. SCB-restart session recovery is not
++    // implemented by the adapter (registered gap); a recovery path must carry the
++    // adapter nodeId instead. Explicit failure, no IPC sent.
++    if (!surfaceNode) {
+         WLOGFE("Write surfaceNode failed");
+         return WSError::WS_ERROR_IPC_FAILED;
+     }
++    WLOGFE("oh-shim B1: RSSurfaceNode wire form not ported, session recovery unsupported");
++    return WSError::WS_ERROR_IPC_FAILED;
+ 
+     if (property) {
+         if (!data.WriteBool(true) || !data.WriteParcelable(property.GetRefPtr())) {
+@@ -289,46 +315,22 @@
+ 
+ WMError SceneSessionManagerProxy::GetSessionSnapshotById(int32_t persistentId, SessionSnapshot& snapshot)
+ {
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::WMS_SYSTEM, "WriteInterfaceToken failed");
+-        return WMError::WM_ERROR_IPC_FAILED;
+-    }
+-    if (!data.WriteInt32(persistentId)) {
+-        TLOGE(WmsLogTag::WMS_SYSTEM, "Write persistentId failed");
+-        return WMError::WM_ERROR_IPC_FAILED;
+-    }
+-
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGE(WmsLogTag::WMS_SYSTEM, "remote is null");
+-        return WMError::WM_ERROR_IPC_FAILED;
+-    }
+-    if (remote->SendRequest(static_cast<uint32_t>(SceneSessionManagerMessage::TRANS_ID_GET_SESSION_SNAPSHOT_BY_ID),
+-        data, reply, option) != ERR_NONE) {
+-        TLOGE(WmsLogTag::WMS_SYSTEM, "SendRequest failed");
+-        return WMError::WM_ERROR_IPC_FAILED;
+-    }
+-    sptr<SessionSnapshot> info(reply.ReadParcelable<SessionSnapshot>());
+-    if (info) {
+-        snapshot = *info;
+-    } else {
+-        TLOGE(WmsLogTag::WMS_SYSTEM, "Read snapshot is null.");
+-    }
+-    return static_cast<WMError>(reply.ReadInt32());
++    // oh-shim B1 (wm patch 0015): SessionSnapshot (AAFwk::MissionSnapshot) carries a
++    // Media::PixelMap; image_framework is not ported into the app process. No
++    // adapter path reads window snapshots. Explicit failure, no IPC sent.
++    (void)snapshot;
++    TLOGE(WmsLogTag::WMS_SYSTEM, "oh-shim B1: snapshot readback not ported, id:%{public}d", persistentId);
++    return WMError::WM_ERROR_DEVICE_NOT_SUPPORT;
+ }
+ 
+ WMError SceneSessionManagerProxy::GetSnapshotByWindowId(int32_t persistentId,
+     std::shared_ptr<Media::PixelMap>& pixelMap)
+ {
+-    SessionSnapshot snapshot;
+-    WMError ret = GetSessionSnapshotById(persistentId, snapshot);
+-    if (ret == WMError::WM_OK) {
+-        pixelMap = snapshot.snapshot;
+-    }
+-    return ret;
++    // oh-shim B1 (wm patch 0015): wraps GetSessionSnapshotById (trimmed); its local
++    // SessionSnapshot (AAFwk::MissionSnapshot) needs the unported vtable.
++    pixelMap = nullptr;
++    TLOGE(WmsLogTag::WMS_SYSTEM, "oh-shim B1: snapshot readback not ported, id:%{public}d", persistentId);
++    return WMError::WM_ERROR_DEVICE_NOT_SUPPORT;
+ }
+ 
+ WSErrorResult SceneSessionManagerProxy::DestroyAndDisconnectSpecificSession(const int32_t persistentId)
+@@ -1837,44 +1839,12 @@
+ WSError SceneSessionManagerProxy::GetSessionSnapshot(const std::string& deviceId, int32_t persistentId,
+                                                      SessionSnapshot& snapshot, bool isLowResolution)
+ {
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        WLOGFE("WriteInterfaceToken failed");
+-        return WSError::WS_ERROR_INVALID_PARAM;
+-    }
+-    if (!data.WriteString16(Str8ToStr16(deviceId))) {
+-        WLOGFE("Write deviceId failed.");
+-        return WSError::WS_ERROR_IPC_FAILED;
+-    }
+-    if (!data.WriteInt32(persistentId)) {
+-        WLOGFE("Write persistentId failed");
+-        return WSError::WS_ERROR_INVALID_PARAM;
+-    }
+-
+-    if (!data.WriteBool(isLowResolution)) {
+-        WLOGFE("Write isLowResolution failed");
+-        return WSError::WS_ERROR_INVALID_PARAM;
+-    }
+-
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        WLOGFE("remote is null");
+-        return WSError::WS_ERROR_IPC_FAILED;
+-    }
+-    if (remote->SendRequest(static_cast<uint32_t>(SceneSessionManagerMessage::TRANS_ID_GET_SESSION_SNAPSHOT),
+-        data, reply, option) != ERR_NONE) {
+-        WLOGFE("SendRequest failed");
+-        return WSError::WS_ERROR_IPC_FAILED;
+-    }
+-    std::unique_ptr<SessionSnapshot> info(reply.ReadParcelable<SessionSnapshot>());
+-    if (info) {
+-        snapshot = *info;
+-    } else {
+-        WLOGFW("Read SessionSnapshot is null.");
+-    }
+-    return static_cast<WSError>(reply.ReadInt32());
++    // oh-shim B1 (wm patch 0015): see GetSessionSnapshotById.
++    (void)deviceId;
++    (void)snapshot;
++    (void)isLowResolution;
++    TLOGE(WmsLogTag::WMS_SYSTEM, "oh-shim B1: snapshot readback not ported, id:%{public}d", persistentId);
++    return WSError::WS_ERROR_DEVICE_NOT_SUPPORT;
+ }
+ 
+ WSError SceneSessionManagerProxy::GetUIContentRemoteObj(int32_t persistentId, sptr<IRemoteObject>& uiContentRemoteObj)
+@@ -2610,38 +2580,12 @@
+ WMError SceneSessionManagerProxy::Snapshot(std::shared_ptr<Media::PixelMap>& pixelMap,
+     int32_t persistentId, const SnapshotConfig& config)
+ {
++    // oh-shim B1 (wm patch 0015): the reply is a Media::PixelMap; image_framework
++    // is not ported into the app process. Explicit failure, no IPC sent.
++    (void)config;
+     pixelMap = nullptr;
+-    MessageParcel data;
+-    MessageParcel reply;
+-    MessageOption option;
+-    if (!data.WriteInterfaceToken(GetDescriptor())) {
+-        TLOGE(WmsLogTag::WMS_ATTRIBUTE, "Write interfaceToken failed");
+-        return WMError::WM_ERROR_IPC_FAILED;
+-    }
+-    if (!data.WriteInt32(persistentId)) {
+-        TLOGE(WmsLogTag::WMS_ATTRIBUTE, "Write persistentId failed");
+-        return WMError::WM_ERROR_IPC_FAILED;
+-    }
+-    if (!data.WriteParcelable(&config)) {
+-        TLOGE(WmsLogTag::WMS_ATTRIBUTE, "Write snapshot config failed");
+-        return WMError::WM_ERROR_IPC_FAILED;
+-    }
+-    sptr<IRemoteObject> remote = Remote();
+-    if (remote == nullptr) {
+-        TLOGE(WmsLogTag::WMS_ATTRIBUTE, "remote is null");
+-        return WMError::WM_ERROR_IPC_FAILED;
+-    }
+-    if (remote->SendRequest(static_cast<uint32_t>(
+-            SceneSessionManagerMessage::TRANS_ID_SNAPSHOT_BY_WINDOW_ID), data, reply, option) != ERR_NONE) {
+-        return WMError::WM_ERROR_IPC_FAILED;
+-    }
+-    pixelMap.reset(reply.ReadParcelable<Media::PixelMap>());
+-    int32_t errCode = 0;
+-    if (!reply.ReadInt32(errCode)) {
+-        TLOGE(WmsLogTag::WMS_ATTRIBUTE, "read errcode failed");
+-        return WMError::WM_ERROR_IPC_FAILED;
+-    }
+-    return static_cast<WMError>(errCode);
++    TLOGE(WmsLogTag::WMS_ATTRIBUTE, "oh-shim B1: window snapshot not ported, id:%{public}d", persistentId);
++    return WMError::WM_ERROR_DEVICE_NOT_SUPPORT;
+ }
+ 
+ WMError SceneSessionManagerProxy::SetWindowSnapshotSkip(int32_t windowId, bool isSkip)
+@@ -3659,12 +3603,12 @@
+ 
+ WMError SceneSessionManagerProxy::ToggleShownStateForAllAppWindows()
+ {
+-    if (!Permission::IsSystemCallingOrStartByHdcd(true)) {
+-        TLOGE(WmsLogTag::WMS_LIFE, "Not system app, no right");
+-        return WMError::WM_ERROR_NOT_SYSTEM_APP;
+-    }
+-    TLOGE(WmsLogTag::WMS_LIFE, "Not support call toggleShownState");
+-    return WMError::WM_ERROR_DEVICE_NOT_SUPPORT;
++    // oh-shim B1 (wm patch 0015): the original never sends IPC and fails on both
++    // branches; Permission (accesstoken, utils/permission.cpp) is not ported. The
++    // caller here is always an app process (normal app token, not hdcd), i.e. the
++    // first branch.
++    TLOGE(WmsLogTag::WMS_LIFE, "Not system app, no right");
++    return WMError::WM_ERROR_NOT_SYSTEM_APP;
+ }
+ 
+ WMError SceneSessionManagerProxy::GetWindowStyleType(WindowStyleType& windowStyleType)

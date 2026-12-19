@@ -1,0 +1,35 @@
+# origin.txt - pristine file provenance + md5 baseline for oh-kit/workschedclient
+# REBASED 2026-11-02 (OH U4 step 4): re-fetched from the CLEAN ECS ~/oh tree (OpenHarmony-7.0-Release 7.0.0.39, product wukong100, no adapter patch applied).
+# gen/ and gen-idl/ entries: taken from ECS ~/oh/out/wukong100 after a targeted ninja run of only these generated outputs (2026-11-02, IDL plan A, ~/tmp/okit_idl.sh); same standing debt as before (self-run idl_tool).
+# (superseded) Source tree: ECS ~/oh @ weekly_20260302 (OpenHarmony 7.0.0.18, product rk3568). Fetched 2026-08-07 (tar -h).
+# NOTE: gen-idl/work_scheduler = idl_tool-generated proxy copied from
+#       ~/oh/out/rk3568/gen (standing debt: self-run idl_tool).
+# Scope: WorkSchedulerSrvClient closure (jobscheduler domain,
+#        jobscheduler_adapter_design_v3): frameworks include+src +
+#        inner_api + utils.
+# Format: <md5>  <path under pristine/>   (OH source path = ~/oh/<same path>)
+# Rule: pristine/ is read-only baseline; all deviations go to patches/*.patch.
+f5e35eff4423493a71321beee7f849fa *foundation/resourceschedule/work_scheduler/frameworks/include/work_condition.h
+155e64e61dfc4f03017a9b2fedbce255 *foundation/resourceschedule/work_scheduler/frameworks/include/work_info.h
+22725895bbf473dd73e87f9e6c2f445d *foundation/resourceschedule/work_scheduler/frameworks/include/workscheduler_srv_client.h
+55523fa0f3529f88bf771454a48840ee *foundation/resourceschedule/work_scheduler/frameworks/src/work_info.cpp
+4fe84e212b623853e53fc83c6d881311 *foundation/resourceschedule/work_scheduler/frameworks/src/workscheduler_srv_client.cpp
+c0a2f040c0611908f7e7bbcd15cdf4c4 *foundation/resourceschedule/work_scheduler/utils/native/BUILD.gn
+8e0cbf09b90a84aeb8e8db8fc9b3e129 *foundation/resourceschedule/work_scheduler/utils/native/include/work_sched_common.h
+1b43c9ba74126923ebc2555e4795a665 *foundation/resourceschedule/work_scheduler/utils/native/include/work_sched_constants.h
+6cdcf354310a9cf63c2fb3478648fe59 *foundation/resourceschedule/work_scheduler/utils/native/include/work_sched_errors.h
+29c9d093d837306069e09e71cee715dc *foundation/resourceschedule/work_scheduler/utils/native/include/work_sched_hilog.h
+262fb39ef222380e03cc81e944239f1d *foundation/resourceschedule/work_scheduler/utils/native/include/work_sched_hisysevent_report.h
+369b71e87cb22826696ca133103107ea *foundation/resourceschedule/work_scheduler/utils/native/include/work_sched_system_policy.h
+8837166cd6e6cc6121366490feaabe7f *foundation/resourceschedule/work_scheduler/utils/native/include/work_sched_utils.h
+ab07f406d00beb3d396758b6cfa215d2 *foundation/resourceschedule/work_scheduler/utils/native/src/work_sched_hisysevent_report.cpp
+9ddbc9dd374c053acd7679b6c9fa0cfa *foundation/resourceschedule/work_scheduler/utils/native/src/work_sched_utils.cpp
+1773f5b1eb5d456182589a289062a039 *gen-idl/work_scheduler/iwork_sched_service.h
+9f33ea6ab94764c01d5b60d0dc456139 *gen-idl/work_scheduler/work_sched_service_proxy.cpp
+a2a07376644bf00defa1283ffa014193 *gen-idl/work_scheduler/work_sched_service_proxy.h
+# 2026-11-04 (.39 closure, approved loop): added from clean ECS ~/oh 7.0.0.39 (gen/ = out/wukong100/gen)
+83dc740680384ca710efa5b6b834f52b *foundation/resourceschedule/work_scheduler/frameworks/include/background_loader_task_info.h
+d19730fd71d8fe9f3504ccb9fd54212a *foundation/resourceschedule/work_scheduler/frameworks/include/frequency_info.h
+# 2026-11-04 (.39 closure, link-time): 7.0.0.39 sources that define symbols the .39 TUs now reference
+0ebad20df4cc3eae543da49dce9d3797 *foundation/resourceschedule/work_scheduler/frameworks/src/background_loader_task_info.cpp
+0c12ae6d0b6f9bb585372b9992ad3c21 *foundation/resourceschedule/work_scheduler/frameworks/src/frequency_info.cpp

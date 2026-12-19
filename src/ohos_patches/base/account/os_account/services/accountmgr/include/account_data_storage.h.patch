@@ -1,0 +1,14 @@
+diff --git a/base/account/os_account/services/accountmgr/include/account_data_storage.h b/base/account/os_account/services/accountmgr/include/account_data_storage.h
+index 93ad13f..b3db776 100644
+--- a/base/account/os_account/services/accountmgr/include/account_data_storage.h
++++ b/base/account/os_account/services/accountmgr/include/account_data_storage.h
+@@ -50,6 +50,9 @@ public:
+     bool IsKeyExists(const std::string keyStr);
+     ErrCode PutValueToKvStore(const std::string &keyStr, const std::string &valueStr);
+     ErrCode GetValueFromKvStore(const std::string &keyStr, std::string &valueStr);
++#ifdef OH_ADAPTER_ANDROID
++    ErrCode ReadOpenedKvStore(const std::string &key, std::string &value);
++#endif
+     ErrCode RemoveValueFromKvStore(const std::string &keyStr);
+     ErrCode MoveData(const std::shared_ptr<AccountDataStorage> &ptr);
+     ErrCode StartTransaction();
