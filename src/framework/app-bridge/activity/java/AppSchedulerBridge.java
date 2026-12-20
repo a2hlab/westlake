@@ -337,6 +337,20 @@ public class AppSchedulerBridge {
      */
     private static final Object sBindLock = new Object();
 
+    /** Explicit process name override used by same-APK sub-processes (set before bindApplication). */
+    private static volatile String sSubProcessNameOverride = null;
+
+    /**
+     * Bind a same-APK sub-process (e.g. {@code com.tencent.mm:push}) using the
+     * standard {@link #ensureBindApplication} path with its explicit Android
+     * process name. Keeps zero compile-time coupling to sub-process classes.
+     */
+    public static void bindSubProcessApplication(
+            ActivityThread activityThread, String bundleName, String processName) {
+        sSubProcessNameOverride = processName;
+        ensureBindApplication(activityThread, bundleName, processName, null);
+    }
+
     private static void ensureBindApplication(
             ActivityThread activityThread, String bundleName, String processName, String[] ohConfigKv) {
         synchronized (sBindLock) {
@@ -419,6 +433,10 @@ public class AppSchedulerBridge {
             //    table, in bindApplication's parameter order.
             String processNameForBind = D2RemoteServiceBindings.processNameForBind(
                     bundleName, processName, appInfo);
+            String subOverride = sSubProcessNameOverride;
+            if (subOverride != null && !subOverride.isEmpty()) {
+                processNameForBind = subOverride;
+            }
             // Native conformance (2026-08-24): ProviderInfo[] straight from the
             // real AOSP PackageParser (AndroidPackageResolver via the BCP
             // PackageManagerAdapter); appInfo already carries manifest
@@ -531,6 +549,7 @@ public class AppSchedulerBridge {
                     android.os.SystemClock.uptimeMillis());
 
             sBindAppDone = true;
+            if (sSubProcessNameOverride != null) return;
             if(adapter.core.GmsM403Flags.manifestReceivers()) {
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(()->adapter.broadcast.T149AndroidRuntime.publishOwnReceivers());
             }

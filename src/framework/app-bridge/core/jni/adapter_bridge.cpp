@@ -475,6 +475,7 @@ extern int register_ServiceManagerProxyBridge(JNIEnv*);   // core/jni/service_ma
 #if !defined(OH_BRIDGE_STAGED) || defined(OH_BRIDGE_MOD_ABILITY)
 extern int register_ActivityManagerAdapter(JNIEnv*);
 extern int register_ActivityTaskManagerAdapter(JNIEnv*);
+extern int register_SameAppSubProcessManager(JNIEnv*);
 #endif
 #if !defined(OH_BRIDGE_STAGED) || defined(OH_BRIDGE_MOD_WM)
 extern int register_WindowManagerAdapter(JNIEnv*);
@@ -604,6 +605,7 @@ static const RegJNIRec kRegJNI[] = {
 #if !defined(OH_BRIDGE_STAGED) || defined(OH_BRIDGE_MOD_ABILITY)
     { "register_ActivityManagerAdapter",     register_ActivityManagerAdapter },
     { "register_ActivityTaskManagerAdapter", register_ActivityTaskManagerAdapter },
+    { "register_SameAppSubProcessManager",   register_SameAppSubProcessManager },
 #endif
 #if !defined(OH_BRIDGE_STAGED) || defined(OH_BRIDGE_MOD_WM)
     { "register_WindowManagerAdapter",       register_WindowManagerAdapter },
