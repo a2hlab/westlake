@@ -116,12 +116,36 @@ final class GmsModernMetadata {
         String path = parseTarget.getAbsolutePath();
         requireCurrent.run();
         List<String> beforeStamp = apkClusterStamp(parseTarget);
-        String key = identity.leaseIdentity() + ":" + expectedVersionCode + ":" + path + ":" + context.getResources().getConfiguration();
+        String cfgKey = String.valueOf(context.getResources().getConfiguration());
+        int winIdx = cfgKey.indexOf(" winConfig={");
+        if (winIdx >= 0) {
+            int brace = cfgKey.indexOf('{', winIdx);
+            int depth = 0, end = brace;
+            for (; end < cfgKey.length(); end++) {
+                char ch = cfgKey.charAt(end);
+                if (ch == '{') depth++;
+                else if (ch == '}' && --depth == 0) { end++; break; }
+            }
+            if (depth == 0) cfgKey = cfgKey.substring(0, winIdx) + cfgKey.substring(end);
+        }
+        cfgKey = cfgKey.replaceAll(" s\\.\\d+", "");
+        String prefix = identity.leaseIdentity() + ":" + expectedVersionCode + ":" + path + ":";
+        String key = prefix + cfgKey;
+        android.content.pm.SigningDetails cachedSigning = null;
         synchronized (FOREIGN_CACHE) {
             CachedForeignPackage cached = FOREIGN_CACHE.get(key);
             if (cached != null) {
                 if (beforeStamp.equals(cached.apkStamp())) return cached.pkg();
                 FOREIGN_CACHE.remove(key);
+            }
+            for (java.util.Map.Entry<String, CachedForeignPackage> ent : FOREIGN_CACHE.entrySet()) {
+                if (ent.getKey().startsWith(prefix) && beforeStamp.equals(ent.getValue().apkStamp())) {
+                    android.content.pm.SigningDetails sd = ent.getValue().pkg().getSigningDetails();
+                    if (sd != null && sd.hasSignatures()) {
+                        cachedSigning = sd;
+                        break;
+                    }
+                }
             }
         }
         PermissionManager permissions = context.getSystemService(PermissionManager.class);
@@ -191,12 +215,18 @@ final class GmsModernMetadata {
         if (Integer.toUnsignedLong((int) result.getLongVersionCode()) != expectedVersionCode) {
             throw new SecurityException("APK version does not match BMS identity");
         }
-        ParseResult<android.content.pm.SigningDetails> signing = ParsingPackageUtils.getSigningDetails(
-                ParseTypeImpl.forParsingWithoutPlatformCompat(), result, false);
-        if (!signing.isSuccess() || !signing.getResult().hasSignatures()) throw new SecurityException("APK signature verification failed");
-        verifySigningMatchesIdentity(signing.getResult(), identity);
+        android.content.pm.SigningDetails verifiedSigning;
+        if (cachedSigning != null) {
+            verifiedSigning = cachedSigning;
+        } else {
+            ParseResult<android.content.pm.SigningDetails> signing = ParsingPackageUtils.getSigningDetails(
+                    ParseTypeImpl.forParsingWithoutPlatformCompat(), result, false);
+            if (!signing.isSuccess() || !signing.getResult().hasSignatures()) throw new SecurityException("APK signature verification failed");
+            verifiedSigning = signing.getResult();
+        }
+        verifySigningMatchesIdentity(verifiedSigning, identity);
         if (!beforeStamp.equals(apkClusterStamp(parseTarget))) throw new SecurityException("APK cluster changed during parse");
-        result.setSigningDetails(signing.getResult());
+        result.setSigningDetails(verifiedSigning);
         result.hideAsFinal();
         requireCurrent.run();
         synchronized (FOREIGN_CACHE) {
@@ -222,11 +252,11 @@ final class GmsModernMetadata {
             return null;
         }
         File base = committedBase(identity);
-        File parseTarget = committed.isDirectory() ? committed : base;
-        String path = parseTarget.getAbsolutePath();
+        File target = committed.isDirectory() ? committed : base;
+        String path = target.getAbsolutePath();
         List<String> currentStamp;
         try {
-            currentStamp = apkClusterStamp(parseTarget);
+            currentStamp = apkClusterStamp(target);
         } catch (RuntimeException unreadable) {
             return null;
         }
@@ -254,7 +284,20 @@ final class GmsModernMetadata {
         File base=committedBase(identity);
         String path=base.getAbsolutePath();
         requireCurrent.run();
-        String key=identity.leaseIdentity()+":"+path+":"+context.getResources().getConfiguration();
+        String cfgKey = String.valueOf(context.getResources().getConfiguration());
+        int winIdx = cfgKey.indexOf(" winConfig={");
+        if (winIdx >= 0) {
+            int brace = cfgKey.indexOf('{', winIdx);
+            int depth = 0, end = brace;
+            for (; end < cfgKey.length(); end++) {
+                char ch = cfgKey.charAt(end);
+                if (ch == '{') depth++;
+                else if (ch == '}' && --depth == 0) { end++; break; }
+            }
+            if (depth == 0) cfgKey = cfgKey.substring(0, winIdx) + cfgKey.substring(end);
+        }
+        cfgKey = cfgKey.replaceAll(" s\\.\\d+", "");
+        String key=identity.leaseIdentity()+":"+path+":"+cfgKey;
         synchronized (CACHE) {
             AndroidPackage cached=CACHE.get(key);
             if(cached!=null)return cached;

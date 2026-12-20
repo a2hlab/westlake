@@ -23,6 +23,7 @@ public final class GmsM403Runtime {
     private static volatile D2HandleTransport<IBinder> transport;
     private static volatile boolean t149Used;
     private static volatile boolean dynamicUsed,providersUsed;
+    private static final ThreadLocal<BmsInstallationIdentity> ACTIVE_PUBLISH_BATCH = new ThreadLocal<>();
     public static boolean dynamicWasUsed(){return dynamicUsed;}
     public static void markDynamicUsed(){dynamicUsed=true;}
     public static boolean providersWereUsed(){return providersUsed;}
@@ -33,6 +34,25 @@ public final class GmsM403Runtime {
     private static void requireBindCaller(Class<?> caller) {
         if(caller.getClassLoader()!=GmsM403Runtime.class.getClassLoader()
                 ||!caller.getName().equals("adapter.activity.AppSchedulerBridge"))throw new SecurityException("Not the framework bind entry");
+    }
+    private static void requirePublishBatchCaller(Class<?> caller) {
+        if(caller.getClassLoader()!=GmsM403Runtime.class.getClassLoader()
+                ||!caller.getName().equals("adapter.activity.ActivityManagerAdapter"))throw new SecurityException("Not the framework publish batch entry");
+    }
+    /** Opens a synchronous own-process provider publication batch after a live BMS session check. */
+    public static void beginPublishBatch() {
+        requirePublishBatchCaller(StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass());
+        ACTIVE_PUBLISH_BATCH.remove();
+        Session current = session();
+        ACTIVE_PUBLISH_BATCH.set(current.identity);
+    }
+    /** Closes the batch and (when verifyCurrent is true) re-verifies session live against BMS. */
+    public static void endPublishBatch(boolean verifyCurrent) {
+        requirePublishBatchCaller(StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass());
+        ACTIVE_PUBLISH_BATCH.remove();
+        if (verifyCurrent) {
+            session();
+        }
     }
     public static synchronized BmsInstallationIdentity beforeLookup(String packageName) {
         if(!GmsM403Flags.anyEnabled()){pending=null;return null;}
@@ -73,6 +93,8 @@ public final class GmsM403Runtime {
         Session s=session;BmsInstallationIdentity identity=s==null?pending:s.identity;
         if(identity==null||identity.uid!=Process.myUid())throw new IllegalStateException("No proven process owner");
         if(!m403Enabled)throw new IllegalStateException("M4-03 disabled");
+        BmsInstallationIdentity batched = ACTIVE_PUBLISH_BATCH.get();
+        if (batched != null && batched == identity) return identity;
         identity.requireSame(PackageManagerAdapter.d2InstalledIdentity(identity.packageName));
         return identity;
     }

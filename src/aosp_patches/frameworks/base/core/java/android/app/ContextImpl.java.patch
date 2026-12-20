@@ -41,7 +41,7 @@
 +        File f = getFileStreamPath(name);
          return new FileInputStream(f);
      }
-
+ 
 @@ -823,7 +833,7 @@
      public FileOutputStream openFileOutput(String name, int mode) throws FileNotFoundException {
          checkMode(mode);
@@ -59,7 +59,7 @@
 +        File f = getFileStreamPath(name);
          return f.delete();
      }
-
+ 
 @@ -902,6 +912,7 @@
              if (mFilesDir == null) {
                  mFilesDir = new File(getDataDir(), "files");
@@ -75,12 +75,12 @@
 +            checkD2StoragePath(mCratesDir);
              ensurePrivateDirExists(mCratesDir);
          }
-
+ 
          File cratedDir = absoluteNormalizedCratePath.toFile();
 +        checkD2StoragePath(cratedDir);
          return ensurePrivateDirExists(cratedDir);
      }
-
+ 
 @@ -931,6 +944,7 @@
              if (mNoBackupFilesDir == null) {
                  mNoBackupFilesDir = new File(getDataDir(), "no_backup");
@@ -114,7 +114,7 @@
 +        checkD2StoragePath(path);
 +        return path;
      }
-
+ 
      @Override
      @RavenwoodKeep
      public File getSharedPreferencesPath(String name) {
@@ -123,14 +123,14 @@
 +        checkD2StoragePath(path);
 +        return path;
      }
-
+ 
      @Override
 @@ -1103,6 +1123,7 @@
              dir = new File(dirPath);
              name = name.substring(name.lastIndexOf(File.separatorChar));
              f = new File(dir, name);
 +            checkD2StoragePath(f);
-
+ 
              if (!dir.isDirectory() && dir.mkdir()) {
                  FileUtils.setPermissions(dir.getPath(),
 @@ -1112,6 +1133,7 @@
@@ -139,7 +139,7 @@
              f = makeFilename(dir, name);
 +            checkD2StoragePath(f);
          }
-
+ 
          return f;
 @@ -1131,6 +1153,7 @@
                      mDatabasesDir = new File(getDataDir(), "databases");
@@ -149,10 +149,10 @@
              return ensurePrivateDirExists(mDatabasesDir);
          }
      }
-@@ -3527,10 +3550,46 @@
+@@ -3527,10 +3550,62 @@
          return mResources.getDisplayAdjustments();
      }
-
+ 
 +    private static boolean d2StorageEnabled() {
 +        try {
 +            return android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", false);
@@ -187,19 +187,39 @@
 +        }
 +    }
 +
++    @RavenwoodKeep
++    private boolean isRedactedGmsPlaceholder() {
++        if (mPackageInfo == null) return false;
++        final ApplicationInfo ai = mPackageInfo.getApplicationInfo();
++        if (ai == null || ai.uid == Process.myUid()
++                || !"com.google.android.gms".equals(ai.packageName)) {
++            return false;
++        }
++        final String placeholder = "/nonexistent/redacted/com.google.android.gms";
++        return placeholder.equals(ai.dataDir)
++                && placeholder.equals(ai.credentialProtectedDataDir)
++                && placeholder.equals(ai.deviceProtectedDataDir)
++                && !new File("/nonexistent").exists();
++    }
++
      @Override
      @RavenwoodKeep
      public File getDataDir() {
          if (mPackageInfo != null) {
 +            final boolean d2 = d2StorageEnabled();
-+            if (d2) checkD2StorageOwner();
++            final boolean redactedPlaceholder = d2 && isRedactedGmsPlaceholder();
++            if (d2 && !redactedPlaceholder) checkD2StorageOwner();
              File res = null;
              if (isCredentialProtectedStorage()) {
                  res = mPackageInfo.getCredentialProtectedDataDirFile();
-@@ -3541,6 +3596,16 @@
+@@ -3541,6 +3616,20 @@
              }
-
+ 
              if (res != null) {
++                if (redactedPlaceholder
++                        && !"/nonexistent/redacted/com.google.android.gms".equals(res.getPath())) {
++                    checkD2StorageOwner();
++                }
 +                if (d2 && isDeviceProtectedStorage() && ".device_protected".equals(res.getName())) {
 +                    final File base = mPackageInfo.getCredentialProtectedDataDirFile();
 +                    if (base == null || !canonicalStoragePath(res).equals(
@@ -213,10 +233,13 @@
                  if (!res.exists() && android.os.Process.myUid() == android.os.Process.SYSTEM_UID) {
                      Log.wtf(TAG, "Data directory doesn't exist for package " + getPackageName(),
                              new Throwable());
-@@ -3562,6 +3627,7 @@
+@@ -3562,6 +3651,10 @@
          checkMode(mode);
          name = "app_" + name;
          File file = makeFilename(getDataDir(), name);
++        if (d2StorageEnabled() && isRedactedGmsPlaceholder()) {
++            return file;
++        }
 +        checkD2StoragePath(file);
          if (!file.exists()) {
              file.mkdir();

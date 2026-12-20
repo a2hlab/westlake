@@ -143,7 +143,21 @@ public final class GmsProviderDirectory {
                 app.uid=e.identity.uid;app.enabled=e.enabled&&app.enabled;
                 if(foreignCore){app=PackageManagerAdapter.redactApplicationInfoForRoute(app,route);}
                 info.applicationInfo=app;
-                boolean enabled=e.enabled&&AndroidPackageResolver.isEnabledNow(info);
+                // On Android 15+ (SDK >= 35), GservicesProvider and GoogleSettingsProvider migrated
+                // from com.google.android.gsf into com.google.android.gms (AOSP 15+ / GrapheneOS
+                // GsfParsingHooks). Treat those migrated authorities on a verified legacy pre-SDK-35
+                // Google-signed GSF APK (versionCode < 35, targetSdkVersion < 35) as disabled so
+                // GservicesProviderPolicy resolves cleanly to GMS while preserving fail-closed
+                // COLLISION for any non-legacy, unverified, or spoofed peer.
+                String gsfPin = GmsPackageTrust.corePin(GservicesProviderPolicy.GSF);
+                boolean legacyGsfMigratedProvider = android.os.Build.VERSION.SDK_INT >= 35
+                        && GservicesProviderPolicy.GSF.equals(e.identity.packageName)
+                        && (GservicesProviderPolicy.GSERVICES.equals(authority)
+                            || GservicesProviderPolicy.SETTINGS.equals(authority))
+                        && e.versionCode > 0 && e.versionCode < 35
+                        && parsedPkg.getTargetSdkVersion() > 0 && parsedPkg.getTargetSdkVersion() < 35
+                        && gsfPin != null && gsfPin.equals(e.identity.signerFingerprint);
+                boolean enabled = !legacyGsfMigratedProvider && e.enabled && AndroidPackageResolver.isEnabledNow(info);
                 Resolved record=new Resolved(info,e.identity,enabled,view.m403Enabled);record.catalogueBacked=view.complete;record.foreignCore=foreignCore;record.versionCode=e.versionCode;record.matchedAuthority=authority;record.route=route;result.add(record);
             }
         }
@@ -153,13 +167,34 @@ public final class GmsProviderDirectory {
     public static boolean ordinaryAcquisition() {
         return GmsPackageQueries.ordinaryProcess();
     }
-    private static final ThreadLocal<java.util.Map<String, Resolved>> PUBLISH_BATCH = new ThreadLocal<>();
+    private static final class PublishBatch {
+        final java.util.Map<String, Resolved> resolved;
+        final BmsInstallationIdentity ownIdentity;
+        PublishBatch(java.util.Map<String, Resolved> resolved, BmsInstallationIdentity ownIdentity) {
+            this.resolved = resolved;
+            this.ownIdentity = ownIdentity;
+        }
+    }
+    private static final ThreadLocal<PublishBatch> PUBLISH_BATCH = new ThreadLocal<>();
+
+    private static boolean isLegacyGsfMigratedProvider(
+            GmsBmsCatalogue.Entry e, com.android.server.pm.pkg.AndroidPackage parsedPkg, String authority) {
+        String gsfPin = GmsPackageTrust.corePin(GservicesProviderPolicy.GSF);
+        return android.os.Build.VERSION.SDK_INT >= 35
+                && GservicesProviderPolicy.GSF.equals(e.identity.packageName)
+                && (GservicesProviderPolicy.GSERVICES.equals(authority)
+                    || GservicesProviderPolicy.SETTINGS.equals(authority))
+                && e.versionCode > 0 && e.versionCode < 35
+                && parsedPkg.getTargetSdkVersion() > 0 && parsedPkg.getTargetSdkVersion() < 35
+                && gsfPin != null && gsfPin.equals(e.identity.signerFingerprint);
+    }
 
     /**
      * Pre-resolves a batch of authorities published together in a single
      * {@code publishContentProviders()} call against one atomic BMS catalogue
-     * snapshot ({@code View} + single catalogue scan + {@code requireSnapshotCurrent()}).
-     * Special GServices/Settings authorities always use the direct path.
+     * snapshot ({@code View} + single catalogue scan + {@code requireSnapshotCurrent()}
+     * + live {@code requireOwnCommittedEnabled()}). Callers MUST invoke
+     * {@link #verifyPublishBatchCommit()} after publishing and roll back on failure.
      */
     public static void openPublishBatch(java.util.Collection<String> authorities) {
         PUBLISH_BATCH.remove();
@@ -169,11 +204,13 @@ public final class GmsProviderDirectory {
         if (view.targetUser != view.user) return;
         java.util.Set<String> wanted = new java.util.LinkedHashSet<>();
         for (String a : authorities) {
-            if (a != null && !a.isEmpty()
-                    && !GservicesProviderPolicy.GSERVICES.equals(a)
-                    && !GservicesProviderPolicy.SETTINGS.equals(a)) {
-                wanted.add(a);
+            if (a == null || a.isEmpty()) continue;
+            if (android.os.Build.VERSION.SDK_INT < 35
+                    && (GservicesProviderPolicy.GSERVICES.equals(a)
+                        || GservicesProviderPolicy.SETTINGS.equals(a))) {
+                continue;
             }
+            wanted.add(a);
         }
         if (wanted.size() <= 1) return;
         if (!view.complete) {
@@ -247,7 +284,8 @@ public final class GmsProviderDirectory {
                         cachedApp = app;
                     }
                     info.applicationInfo = new ApplicationInfo(cachedApp);
-                    boolean enabled = e.enabled && AndroidPackageResolver.isEnabledNow(info);
+                    boolean enabled = !isLegacyGsfMigratedProvider(e, parsedPkg, part)
+                            && e.enabled && AndroidPackageResolver.isEnabledNow(info);
                     Resolved record = new Resolved(info, e.identity, enabled, view.m403Enabled);
                     record.catalogueBacked = view.complete;
                     record.foreignCore = foreignCore;
@@ -268,6 +306,29 @@ public final class GmsProviderDirectory {
             }
             if (visibleRecords.isEmpty()) continue;
             Resolved selected = null;
+            if (GservicesProviderPolicy.GSERVICES.equals(auth)
+                    || GservicesProviderPolicy.SETTINGS.equals(auth)) {
+                if (view.foreignCoreUnreadable) continue;
+                List<GservicesProviderPolicy.Provider> policy = new ArrayList<>();
+                for (Resolved r : visibleRecords) {
+                    policy.add(new GservicesProviderPolicy.Provider(
+                            auth, r.info.packageName, r.info.name, r.info.processName,
+                            r.identity.uid, view.targetUser, r.identity.installTime, r.enabled, true));
+                }
+                GservicesProviderPolicy.Resolution decision = GservicesProviderPolicy.resolve(
+                        view.targetUser, auth, Boolean.TRUE, android.os.Build.VERSION.SDK_INT, policy);
+                if (decision.status != GservicesProviderPolicy.Status.RESOLVED) continue;
+                for (Resolved r : visibleRecords) {
+                    if (r.enabled && r.info.name.equals(decision.provider.component)
+                            && r.info.packageName.equals(decision.provider.packageName)) {
+                        selected = r;
+                    }
+                }
+                if (selected != null && selected.enabled) {
+                    resolvedMap.put(auth, selected);
+                }
+                continue;
+            }
             boolean collision = false;
             for (Resolved r : visibleRecords) {
                 if (r.enabled) {
@@ -288,8 +349,17 @@ public final class GmsProviderDirectory {
             }
         }
         view.requireSnapshotCurrent();
+        requireOwnCommittedEnabled(view.self);
         if (!resolvedMap.isEmpty()) {
-            PUBLISH_BATCH.set(resolvedMap);
+            PUBLISH_BATCH.set(new PublishBatch(resolvedMap, view.self));
+        }
+    }
+
+    /** Re-verifies own-process committed enabled state live against BMS at the end of a publish batch. */
+    public static void verifyPublishBatchCommit() {
+        PublishBatch batch = PUBLISH_BATCH.get();
+        if (batch != null) {
+            requireOwnCommittedEnabled(batch.ownIdentity);
         }
     }
 
@@ -297,21 +367,39 @@ public final class GmsProviderDirectory {
         PUBLISH_BATCH.remove();
     }
 
+    private static void requireOwnCommittedEnabled(BmsInstallationIdentity identity) {
+        String json = PackageManagerAdapter.gmsCommittedBundleInfo(identity.packageName);
+        if (json != null && json.contains("\"fingerprint\"") && json.contains("\"installTime\"")) {
+            try {
+                org.json.JSONObject rec = new org.json.JSONObject(json);
+                BmsInstallationIdentity current = new BmsInstallationIdentity(
+                        rec.getString("name"), rec.getInt("uid"), rec.getLong("installTime"),
+                        rec.getLong("updateTime"), rec.getString("codePath"), rec.getString("fingerprint"));
+                identity.requireSame(current);
+                Object enabled = rec.getJSONObject("applicationInfo").get("enabled");
+                if (!(enabled instanceof Boolean)) throw new IllegalStateException("BMS enabled state unknown");
+                if (!(Boolean) enabled) throw new SecurityException("Provider owner disabled");
+                return;
+            } catch (org.json.JSONException invalid) {
+                throw new IllegalStateException("BMS installation metadata incomplete", invalid);
+            }
+        }
+        identity.requireSame(PackageManagerAdapter.d2InstalledIdentity(identity.packageName));
+        if (!PackageManagerAdapter.gmsInstallationEnabled(identity.packageName)) {
+            throw new SecurityException("Provider owner disabled");
+        }
+        identity.requireSame(PackageManagerAdapter.d2InstalledIdentity(identity.packageName));
+    }
+
     /** Observer authorization and publication require an enabled owner with current evidence. */
     public static Resolved requireResolved(String authority) {
-        java.util.Map<String, Resolved> batch = PUBLISH_BATCH.get();
+        PublishBatch batch = PUBLISH_BATCH.get();
         if (batch != null) {
-            Resolved pre = batch.remove(authority);
+            Resolved pre = batch.resolved.remove(authority);
             if (pre != null) {
                 if (!pre.enabled) throw new SecurityException("Provider owner disabled/unproven");
-                String ownPkg = GmsM403Runtime.preparedPackageName();
-                if (ownPkg == null) ownPkg = ActivityThread.currentPackageName();
-                if (pre.identity.uid == android.os.Process.myUid() && pre.identity.packageName.equals(ownPkg)) {
-                    pre.identity.requireSame(PackageManagerAdapter.d2InstalledIdentity(pre.identity.packageName));
-                    if (!PackageManagerAdapter.gmsInstallationEnabled(pre.identity.packageName)) {
-                        throw new SecurityException("Provider owner disabled");
-                    }
-                    pre.identity.requireSame(PackageManagerAdapter.d2InstalledIdentity(pre.identity.packageName));
+                if (pre.identity.uid == android.os.Process.myUid()
+                        && pre.identity.equals(batch.ownIdentity)) {
                     if (!AndroidPackageResolver.isEnabledNow(pre.info)) {
                         throw new SecurityException("Provider component disabled");
                     }

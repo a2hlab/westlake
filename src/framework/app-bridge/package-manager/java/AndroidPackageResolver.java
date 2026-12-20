@@ -288,7 +288,11 @@ public final class AndroidPackageResolver {
             if (record.status() == BmsMinimalPackageRecord.Status.ABSENT) return null;
             if (record.status() != BmsMinimalPackageRecord.Status.PRESENT)
                 throw new SecurityException("Authenticated BMS APK location unavailable: " + record.status());
-            String apk = resolveBaseApkPath(record.identity().codePath, pkgName);
+            String cp = record.identity().codePath;
+            File cpFile = cp != null && !cp.isEmpty() ? new File(cp) : null;
+            File baseApk = (cpFile != null && cpFile.isDirectory()) ? new File(cpFile, "base.apk") : null;
+            String apk = (baseApk != null && baseApk.isFile())
+                    ? baseApk.getAbsolutePath() : resolveBaseApkPath(cp, pkgName);
             if (apk == null || !new File(apk).isFile())
                 throw new IllegalStateException("Installed BMS APK path unreadable");
             return apk;
@@ -296,7 +300,11 @@ public final class AndroidPackageResolver {
         if (GmsPackageQueries.foreignCoreCandidate(pkgName, route)) {
             BmsMinimalPackageRecord record = PackageManagerAdapter.readAdmittedPackageMinimalRecord(pkgName, route);
             if (record.status() != BmsMinimalPackageRecord.Status.PRESENT) return null;
-            String apk = resolveBaseApkPath(record.identity().codePath, pkgName);
+            String cp = record.identity().codePath;
+            File cpFile = cp != null && !cp.isEmpty() ? new File(cp) : null;
+            File baseApk = (cpFile != null && cpFile.isDirectory()) ? new File(cpFile, "base.apk") : null;
+            String apk = (baseApk != null && baseApk.isFile())
+                    ? baseApk.getAbsolutePath() : resolveBaseApkPath(cp, pkgName);
             return apk != null && new File(apk).isFile() ? apk : null;
         }
         if (!route.admitted() && route.visibility()
@@ -1781,10 +1789,24 @@ public final class AndroidPackageResolver {
      * then lib/<abi>/*.so inside the APK itself (extractNativeLibs=false,
      * preinstalled APKs).  null = no native code for this device.
      */
+    private static final ConcurrentHashMap<String, String> sApkZipAbiCache =
+            new ConcurrentHashMap<>();
+    private static final String NO_ZIP_ABI = "";
+
     private static String deriveAbiFromApk(String apkDir, String apkPath) {
         final String[] abis = android.os.Build.SUPPORTED_ABIS;
         for (String abi : abis) {
             if (new File(apkDir + "/lib/" + abi).isDirectory()) return abi;
+        }
+        File apkFile = new File(apkPath);
+        long len = apkFile.length();
+        long mtime = apkFile.lastModified();
+        String cacheKey = (len > 0 && mtime > 0)
+                ? apkPath + "|" + len + "|" + mtime + "|" + java.util.Arrays.toString(abis)
+                : null;
+        if (cacheKey != null) {
+            String cached = sApkZipAbiCache.get(cacheKey);
+            if (cached != null) return cached.isEmpty() ? null : cached;
         }
         java.util.Set<String> inApk = new java.util.TreeSet<>();
         try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(apkPath)) {
@@ -1801,16 +1823,24 @@ public final class AndroidPackageResolver {
             AdapterLog.w(TAG, "deriveAbiFromApk(" + apkPath + "): unreadable: " + e);
             return null;
         }
+        String matched = null;
         for (String abi : abis) {
-            if (inApk.contains(abi)) return abi;
+            if (inApk.contains(abi)) {
+                matched = abi;
+                break;
+            }
         }
-        if (!inApk.isEmpty()) {
+        if (matched == null && !inApk.isEmpty()) {
             // The installer refuses such an APK (INSTALL_FAILED_NO_MATCHING_ABIS);
             // one installed before that check cannot load its libs here.
             AdapterLog.w(TAG, "deriveAbiFromApk(" + apkPath + "): native code only for "
                     + inApk + ", device supports " + java.util.Arrays.toString(abis));
         }
-        return null;
+        if (cacheKey != null) {
+            if (sApkZipAbiCache.size() >= 256) sApkZipAbiCache.clear();
+            sApkZipAbiCache.put(cacheKey, matched != null ? matched : NO_ZIP_ABI);
+        }
+        return matched;
     }
 
     private static DevicePaths devicePathsFor(String pkgName, String apkPath,
@@ -2474,6 +2504,56 @@ public final class AndroidPackageResolver {
     /** Bounded DevicePaths cache for admitted reads, keyed by BMS identity + base APK + cluster stamp. */
     private static final ConcurrentHashMap<String, DevicePaths> sAdmittedDevicePaths =
             new ConcurrentHashMap<>();
+    /**
+     * Bounded isolated-split DAG cache for admitted reads, keyed by parse epoch + canonical dir +
+     * full APK cluster stamp (inode/size/mtime/ctime of every APK). Only successful wirings are
+     * cached, and getAdmittedPackageInfo re-verifies afterCluster + requireAdmittedSplitPathsMatchCluster()
+     * before returning, so any single-file modification misses and fails closed while eliminating
+     * redundant 240 MB cluster lite parses on repeated GMS getApplicationInfo/getPackageInfo calls.
+     */
+    private static final ConcurrentHashMap<String, IsolatedSplits> sAdmittedIsolatedSplits =
+            new ConcurrentHashMap<>();
+
+    private static void applyAdmittedIsolatedSplits(ApplicationInfo ai, String splitDir,
+            long parseEpoch, List<ApkMemberStamp> clusterStamp) {
+        final String canonicalDir = splitDir == null ? null : cachePath(splitDir);
+        final IsolatedSplits s;
+        if (canonicalDir == null || clusterStamp == null || clusterStamp.isEmpty()) {
+            s = splitDir == null ? IsolatedSplits.failed("no install dir")
+                    : deriveIsolatedSplits(new File(splitDir));
+        } else {
+            final long isoEpoch;
+            synchronized (sIsolatedSplitsLock) {
+                isoEpoch = sIsolatedSplitsEpoch;
+            }
+            String key = parseEpoch + "|" + isoEpoch + "|" + canonicalDir + "|" + clusterStamp;
+            IsolatedSplits cached = sAdmittedIsolatedSplits.get(key);
+            if (cached != null) {
+                s = cached;
+            } else {
+                s = deriveIsolatedSplits(new File(canonicalDir));
+                if (s.failure == null) {
+                    synchronized (sIsolatedSplitsLock) {
+                        if (isoEpoch == sIsolatedSplitsEpoch) {
+                            if (sAdmittedIsolatedSplits.size() >= 64) sAdmittedIsolatedSplits.clear();
+                            sAdmittedIsolatedSplits.put(key, s);
+                        }
+                    }
+                }
+            }
+        }
+        if (s.failure != null) {
+            throw new IsolatedSplitsFailure("[B][FAIL-CLOSED] isolatedSplits package " + ai.packageName
+                    + " (" + splitDir + "): " + s.failure);
+        }
+        synchronized (ai) {
+            ai.splitNames = s.names.clone();
+            ai.splitClassLoaderNames = s.classLoaderNames.clone();
+            ai.splitDependencies = s.deps;
+            ai.splitPublicSourceDirs = s.paths.clone();
+            ai.splitSourceDirs = s.paths.clone();
+        }
+    }
 
     /** No resolver cache or legacy OH fallback on the authenticated single-package route. */
     static PackageInfo getAdmittedPackageInfo(String name, int flags, BmsMinimalPackageRecord record,
@@ -2486,7 +2566,13 @@ public final class AndroidPackageResolver {
         String canonicalCode = cachePath(identity.codePath);
         if (canonicalCode == null) throw new IllegalStateException("Invalid admitted codePath");
         File codeFile = new File(canonicalCode);
-        String resolvedBase = codeFile.isDirectory() ? resolveBaseApkPath(canonicalCode, name) : canonicalCode;
+        String resolvedBase;
+        if (codeFile.isDirectory()) {
+            File baseFile = new File(codeFile, "base.apk");
+            resolvedBase = baseFile.isFile() ? baseFile.getAbsolutePath() : resolveBaseApkPath(canonicalCode, name);
+        } else {
+            resolvedBase = canonicalCode;
+        }
         String baseKey = cachePath(resolvedBase != null
                 ? resolvedBase : new File(codeFile, "base.apk").getPath());
         final long startEpoch, startPathEpoch, startBaseEpoch, startPackageEpoch;
@@ -2538,7 +2624,19 @@ public final class AndroidPackageResolver {
                 if (sAdmittedDevicePaths.size() >= 64) sAdmittedDevicePaths.clear();
                 sAdmittedDevicePaths.put(dpKey, admittedPaths);
             }
-            applyDevicePaths(info.applicationInfo, apk, admittedPaths, true, route);
+            if ((info.applicationInfo.privateFlags & ApplicationInfo.PRIVATE_FLAG_ISOLATED_SPLIT_LOADING) != 0
+                    && admittedPaths.splitNames != null) {
+                DevicePaths baseOnly = new DevicePaths();
+                baseOnly.uid = admittedPaths.uid;
+                baseOnly.dataDir = admittedPaths.dataDir;
+                baseOnly.nativeLibraryDir = admittedPaths.nativeLibraryDir;
+                baseOnly.primaryCpuAbi = admittedPaths.primaryCpuAbi;
+                applyDevicePaths(info.applicationInfo, apk, baseOnly, false, route);
+                applyAdmittedIsolatedSplits(info.applicationInfo,
+                        new File(apk).getParent(), startEpoch, beforeCluster);
+            } else {
+                applyDevicePaths(info.applicationInfo, apk, admittedPaths, true, route);
+            }
             finishPackagePaths(info, component -> {
                 if (component == null) return;
                 component.applicationInfo = info.applicationInfo;
