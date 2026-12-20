@@ -15,6 +15,7 @@
  */
 
 #include "oh_media_bridge_common.h"
+#include "oh_avc_encoder.h"
 
 #include <android/native_window.h>
 #include <dlfcn.h>
@@ -45,6 +46,7 @@ namespace {
 // ============================================================================
 
 struct OH_AVCapability;
+struct OH_AVCodec;
 struct OH_AVRange {
     int32_t minVal;
     int32_t maxVal;
@@ -61,6 +63,8 @@ struct OhCapApi {
     int32_t (*GetVideoWidthRange)(OH_AVCapability*, OH_AVRange*) = nullptr;
     int32_t (*GetVideoHeightRange)(OH_AVCapability*, OH_AVRange*) = nullptr;
     int32_t (*GetVideoFrameRateRange)(OH_AVCapability*, OH_AVRange*) = nullptr;
+    OH_AVCodec* (*VideoDecoderCreateByName)(const char* name) = nullptr;
+    int32_t (*VideoDecoderDestroy)(OH_AVCodec* codec) = nullptr;
     bool ok = false;
 };
 
@@ -93,9 +97,37 @@ OhCapApi& ohCapApi() {
             dlsym(h, "OH_AVCapability_GetVideoHeightRange"));
         api.GetVideoFrameRateRange = reinterpret_cast<decltype(api.GetVideoFrameRateRange)>(
             dlsym(h, "OH_AVCapability_GetVideoFrameRateRange"));
+        api.VideoDecoderCreateByName = reinterpret_cast<decltype(api.VideoDecoderCreateByName)>(
+            dlsym(h, "OH_VideoDecoder_CreateByName"));
+        api.VideoDecoderDestroy = reinterpret_cast<decltype(api.VideoDecoderDestroy)>(
+            dlsym(h, "OH_VideoDecoder_Destroy"));
         api.ok = (api.GetCapability != nullptr && api.GetName != nullptr);
     });
     return api;
+}
+
+// Probe each advertised OH hardware video decoder before listing it so phantom
+// vendor HDF entries (e.g. OMX.rk.video_decoder.* on non-Rockchip devices) do
+// not shadow working OH software decoders (OH.Media.Codec.Decoder.Video.*).
+bool probeHardwareDecoderCreatable(const OhCapApi& api, const char* name) {
+    if (!name || !name[0]) return false;
+    if (!api.VideoDecoderCreateByName || !api.VideoDecoderDestroy) {
+        MBLOGW(kTag, "HW decoder probe symbols absent; omitting HW decoder '%s'", name);
+        return false;
+    }
+    OH_AVCodec* probe = api.VideoDecoderCreateByName(name);
+    if (!probe) {
+        probe = api.VideoDecoderCreateByName(name);
+    }
+    if (!probe) {
+        MBLOGW(kTag, "OH hardware decoder '%s' probe failed; omitting so SW fallback wins", name);
+        return false;
+    }
+    int32_t rc = api.VideoDecoderDestroy(probe);
+    if (rc != 0) {
+        MBLOGW(kTag, "OH hardware decoder '%s' probe Destroy rc=%d (keeping listed)", name, rc);
+    }
+    return true;
 }
 
 // Codec entry advertised in MediaCodecList.
@@ -103,6 +135,7 @@ struct CodecEntry {
     std::string name;
     std::string mime;
     bool isAudio = false;
+    bool isEncoder = false;
     bool isHardware = false;
     int32_t minW = 64, maxW = 4096;
     int32_t minH = 64, maxH = 2160;
@@ -119,7 +152,8 @@ void ensureCodecListLocked() {
     if (gCodecListBuilt) return;
     gCodecListBuilt = true;
 
-    // 1. Discover real OH video decoders via OH_AVCodec_GetCapability.
+    // 1. Discover real OH video decoders via OH_AVCodec_GetCapability, probing
+    //    hardware entries before listing and falling back to software category=1.
     auto& capApi = ohCapApi();
     static const char* kVideoMimes[] = {
         "video/avc",
@@ -129,51 +163,71 @@ void ensureCodecListLocked() {
         "video/mp4v-es",
         "video/mpeg2",
     };
+    auto tryAddVideoCap = [&](OH_AVCapability* cap, const char* mime) -> bool {
+        if (!cap) return false;
+        const char* cname = capApi.GetName(cap);
+        if (!cname || !cname[0]) return false;
+        bool isHw = capApi.IsHardware ? capApi.IsHardware(cap) : false;
+        if (isHw && !probeHardwareDecoderCreatable(capApi, cname)) {
+            return false;
+        }
+        for (const auto& existing : gCodecs) {
+            if (!existing.isEncoder && existing.name == cname && existing.mime == mime) {
+                return true;
+            }
+        }
+
+        CodecEntry e;
+        e.name = cname;
+        e.mime = mime;
+        e.isAudio = false;
+        e.isEncoder = false;
+        e.isHardware = isHw;
+        if (capApi.GetMaxSupportedInstances) {
+            int32_t mi = capApi.GetMaxSupportedInstances(cap);
+            if (mi > 0) e.maxInstances = mi;
+        }
+        OH_AVRange r{};
+        if (capApi.GetVideoWidthRange && capApi.GetVideoWidthRange(cap, &r) == 0 && r.maxVal > 0) {
+            e.minW = std::max(16, r.minVal);
+            e.maxW = r.maxVal;
+        }
+        if (capApi.GetVideoHeightRange && capApi.GetVideoHeightRange(cap, &r) == 0 && r.maxVal > 0) {
+            e.minH = std::max(16, r.minVal);
+            e.maxH = r.maxVal;
+        }
+        if (capApi.GetVideoWidthAlignment) {
+            int32_t a = 2;
+            if (capApi.GetVideoWidthAlignment(cap, &a) == 0 && a > 0) e.alignW = a;
+        }
+        if (capApi.GetVideoHeightAlignment) {
+            int32_t a = 2;
+            if (capApi.GetVideoHeightAlignment(cap, &a) == 0 && a > 0) e.alignH = a;
+        }
+        if (capApi.GetVideoFrameRateRange && capApi.GetVideoFrameRateRange(cap, &r) == 0 && r.maxVal > 0) {
+            e.minFps = std::max(1, r.minVal);
+            e.maxFps = r.maxVal;
+        }
+        MBLOGI(kTag, "Listed OH video decoder: %s (%s, %s)",
+               e.name.c_str(), e.mime.c_str(), e.isHardware ? "hw" : "sw");
+        gCodecs.push_back(std::move(e));
+        return true;
+    };
     if (capApi.ok) {
         for (const char* mime : kVideoMimes) {
-            OH_AVCapability* cap = nullptr;
-            // Try hardware first (category 0 = HARDWARE), then default.
+            bool addedAny = false;
             if (capApi.GetCapabilityByCategory) {
-                cap = capApi.GetCapabilityByCategory(mime, false, 0);
+                // Category 0 = HARDWARE, Category 1 = SOFTWARE.
+                if (tryAddVideoCap(capApi.GetCapabilityByCategory(mime, false, 0), mime)) {
+                    addedAny = true;
+                }
+                if (tryAddVideoCap(capApi.GetCapabilityByCategory(mime, false, 1), mime)) {
+                    addedAny = true;
+                }
             }
-            if (!cap) {
-                cap = capApi.GetCapability(mime, false);
+            if (!addedAny) {
+                tryAddVideoCap(capApi.GetCapability(mime, false), mime);
             }
-            if (!cap) continue;
-            const char* cname = capApi.GetName(cap);
-            if (!cname || !cname[0]) continue;
-
-            CodecEntry e;
-            e.name = cname;
-            e.mime = mime;
-            e.isAudio = false;
-            e.isHardware = capApi.IsHardware ? capApi.IsHardware(cap) : true;
-            if (capApi.GetMaxSupportedInstances) {
-                int32_t mi = capApi.GetMaxSupportedInstances(cap);
-                if (mi > 0) e.maxInstances = mi;
-            }
-            OH_AVRange r{};
-            if (capApi.GetVideoWidthRange && capApi.GetVideoWidthRange(cap, &r) == 0 && r.maxVal > 0) {
-                e.minW = std::max(16, r.minVal);
-                e.maxW = r.maxVal;
-            }
-            if (capApi.GetVideoHeightRange && capApi.GetVideoHeightRange(cap, &r) == 0 && r.maxVal > 0) {
-                e.minH = std::max(16, r.minVal);
-                e.maxH = r.maxVal;
-            }
-            if (capApi.GetVideoWidthAlignment) {
-                int32_t a = 2;
-                if (capApi.GetVideoWidthAlignment(cap, &a) == 0 && a > 0) e.alignW = a;
-            }
-            if (capApi.GetVideoHeightAlignment) {
-                int32_t a = 2;
-                if (capApi.GetVideoHeightAlignment(cap, &a) == 0 && a > 0) e.alignH = a;
-            }
-            if (capApi.GetVideoFrameRateRange && capApi.GetVideoFrameRateRange(cap, &r) == 0 && r.maxVal > 0) {
-                e.minFps = std::max(1, r.minVal);
-                e.maxFps = r.maxVal;
-            }
-            gCodecs.push_back(std::move(e));
         }
     }
 
@@ -194,9 +248,26 @@ void ensureCodecListLocked() {
             e.name = ad.name;
             e.mime = ad.mime;
             e.isAudio = true;
+            e.isEncoder = false;
             e.isHardware = false;
             gCodecs.push_back(std::move(e));
         }
+    }
+
+    // 3. Append our real software H.264 encoder (AOSP Ittiam libavcenc).
+    {
+        CodecEntry e;
+        e.name = "c2.oh.avc.encoder";
+        e.mime = "video/avc";
+        e.isAudio = false;
+        e.isEncoder = true;
+        e.isHardware = false;
+        e.minW = 64;   e.maxW = 1920;
+        e.minH = 64;   e.maxH = 1080;
+        e.alignW = 2;  e.alignH = 2;
+        e.minFps = 1;  e.maxFps = 60;
+        e.maxInstances = 8;
+        gCodecs.push_back(std::move(e));
     }
 
     MBLOGI(kTag, "MediaCodecList built: %zu total codecs", gCodecs.size());
@@ -287,15 +358,25 @@ jobject makeCodecCapabilities(JNIEnv* env, const CodecEntry& e, const std::strin
         mapPutString(env, infoMap, "block-size", "16x16");
         snprintf(buf, sizeof(buf), "%d-%d", e.minFps, e.maxFps);
         mapPutString(env, infoMap, "frame-rate-range", buf);
-        mapPutString(env, infoMap, "bitrate-range", "1-100000000");
-
-        static const jint kVideoCols[] = {
-            0x7f420888,  // COLOR_FormatYUV420Flexible
-            21,          // COLOR_FormatYUV420SemiPlanar (NV12)
-            0x7f000789,  // COLOR_FormatSurface
-        };
-        colFmts = env->NewIntArray(3);
-        env->SetIntArrayRegion(colFmts, 0, 3, kVideoCols);
+        if (e.isEncoder) {
+            mapPutString(env, infoMap, "bitrate-range", "1-20000000");
+            static const jint kEncCols[] = {
+                0x7f420888,  // COLOR_FormatYUV420Flexible
+                19,          // COLOR_FormatYUV420Planar (I420)
+                21,          // COLOR_FormatYUV420SemiPlanar (NV12)
+            };
+            colFmts = env->NewIntArray(3);
+            env->SetIntArrayRegion(colFmts, 0, 3, kEncCols);
+        } else {
+            mapPutString(env, infoMap, "bitrate-range", "1-100000000");
+            static const jint kVideoCols[] = {
+                0x7f420888,  // COLOR_FormatYUV420Flexible
+                21,          // COLOR_FormatYUV420SemiPlanar (NV12)
+                0x7f000789,  // COLOR_FormatSurface
+            };
+            colFmts = env->NewIntArray(3);
+            env->SetIntArrayRegion(colFmts, 0, 3, kVideoCols);
+        }
 
         if (mime == "video/avc") {
             static const int kAvcProfs[] = {1, 2, 8};  // Baseline, Main, High
@@ -323,7 +404,9 @@ jobject makeCodecCapabilities(JNIEnv* env, const CodecEntry& e, const std::strin
     }
 
     jobject legacyImpl = env->NewObject(gMc.legacyImplCls, gMc.legacyImplInit,
-                                        profLevs, colFmts, JNI_FALSE, defMap, infoMap);
+                                        profLevs, colFmts,
+                                        e.isEncoder ? JNI_TRUE : JNI_FALSE,
+                                        defMap, infoMap);
     jobject caps = nullptr;
     if (legacyImpl && !env->ExceptionCheck()) {
         caps = env->NewObject(gMc.capsCls, gMc.capsInit, legacyImpl);
@@ -368,7 +451,9 @@ jint MclGetAttributes(JNIEnv*, jclass, jint idx) {
     ensureCodecListLocked();
     if (idx < 0 || static_cast<size_t>(idx) >= gCodecs.size()) return 0;
     // FLAG_IS_ENCODER=1, FLAG_IS_VENDOR=2, FLAG_IS_SOFTWARE_ONLY=4, FLAG_IS_HARDWARE_ACCELERATED=8
-    return gCodecs[idx].isHardware ? (2 | 8) : 4;
+    jint flags = gCodecs[idx].isHardware ? (2 | 8) : 4;
+    if (gCodecs[idx].isEncoder) flags |= 1;
+    return flags;
 }
 
 jobjectArray MclGetSupportedTypes(JNIEnv* env, jclass, jint idx) {
@@ -421,6 +506,7 @@ jobject MclGetGlobalSettings(JNIEnv* env, jclass) {
 
 constexpr jint kInfoTryAgainLater        = -1;
 constexpr jint kInfoOutputFormatChanged  = -2;
+constexpr jint kBufferFlagKeyFrame       = 1;
 constexpr jint kBufferFlagCodecConfig    = 2;
 constexpr jint kBufferFlagEndOfStream    = 4;
 
@@ -554,15 +640,29 @@ struct CodecCtx {
 
     jobject javaCodecRef = nullptr;  // GlobalRef to MediaCodec (for async callbacks)
     bool isAudio = false;
+    bool isSwVideoEnc = false;
     bool createdByType = false;
     bool isEncoder = false;
     std::string initArg;
     std::string codecName;
     std::string mime;
 
-    // --- Backend B: AMediaCodec (OH hardware video) ---
+    // --- Backend B: AMediaCodec (OH video decoder) ---
     AMediaCodec* amc = nullptr;
     bool asyncEnabled = false;
+
+    // --- Backend C: In-process Software H.264 Encoder (AOSP Ittiam libavcenc) ---
+    AvcSoftEncoder avcEnc;
+    int encW = 320;
+    int encH = 240;
+    int encBitrate = 500000;
+    int encFps = 30;
+    int encIFrameInt = 1;
+    int encColorFmt = 0x7f420888;
+    int encStride = 0;
+    int encSliceHeight = 0;
+
+    bool isSwCodec() const { return isAudio || isSwVideoEnc; }
 
     // --- Backend A: FFmpeg Audio Decoder ---
     AVCodecID audioCodecId = AV_CODEC_ID_NONE;
@@ -616,6 +716,7 @@ struct CodecCtx {
     void closeAudioLocked() {
         if (swr) { swr_free(&swr); swr = nullptr; }
         if (avDec) { avcodec_free_context(&avDec); avDec = nullptr; }
+        avcEnc.release();
         audioStarted = false;
         formatChangedSent = false;
         formatChangedPending = false;
@@ -770,10 +871,24 @@ struct CodecCtx {
             }
             if (whatCb == kCbOutputFormatChanged) {
                 jobject map = createHashMap(env);
-                mapPutString(env, map, "mime", "audio/raw");
-                mapPutInt(env, map, "sample-rate", outSr);
-                mapPutInt(env, map, "channel-count", outCh);
-                mapPutInt(env, map, "pcm-encoding", 2);
+                if (isSwVideoEnc) {
+                    mapPutString(env, map, "mime", "video/avc");
+                    mapPutInt(env, map, "width", avcEnc.width());
+                    mapPutInt(env, map, "height", avcEnc.height());
+                    if (!avcEnc.csd0().empty()) {
+                        mapPutByteBuffer(env, map, "csd-0",
+                                         avcEnc.csd0().data(), avcEnc.csd0().size());
+                    }
+                    if (!avcEnc.csd1().empty()) {
+                        mapPutByteBuffer(env, map, "csd-1",
+                                         avcEnc.csd1().data(), avcEnc.csd1().size());
+                    }
+                } else {
+                    mapPutString(env, map, "mime", "audio/raw");
+                    mapPutInt(env, map, "sample-rate", outSr);
+                    mapPutInt(env, map, "channel-count", outCh);
+                    mapPutInt(env, map, "pcm-encoding", 2);
+                }
                 env->CallVoidMethod(javaCodecRef, gMc.codecPostEvent,
                                     kEventCallback, kCbOutputFormatChanged, 0, map);
                 env->DeleteLocalRef(map);
@@ -894,6 +1009,17 @@ bool matchAudioCodec(const std::string& arg, bool nameIsType, bool encoder,
     return false;
 }
 
+bool matchSwVideoEncoder(const std::string& arg, bool nameIsType, bool encoder,
+                         std::string& outName, std::string& outMime) {
+    if ((nameIsType && encoder && arg == "video/avc") ||
+        (!nameIsType && arg == "c2.oh.avc.encoder")) {
+        outName = "c2.oh.avc.encoder";
+        outMime = "video/avc";
+        return true;
+    }
+    return false;
+}
+
 // --- MediaCodec JNI methods ---
 
 void McNativeInit(JNIEnv*, jclass) {}
@@ -921,6 +1047,18 @@ void McNativeSetup(JNIEnv* env, jobject thiz, jstring jname,
         ctx->audioCodecId = aId;
         setMcCtx(env, thiz, ctx);
         MBLOGI(kTag, "MediaCodec setup (FFmpeg audio): %s (%s)", aName.c_str(), aMime.c_str());
+        return;
+    }
+
+    std::string encName, encMime;
+    if (matchSwVideoEncoder(arg, ctx->createdByType, ctx->isEncoder, encName, encMime)) {
+        ctx->isSwVideoEnc = true;
+        ctx->isEncoder = true;
+        ctx->codecName = encName;
+        ctx->mime = encMime;
+        setMcCtx(env, thiz, ctx);
+        MBLOGI(kTag, "MediaCodec setup (libavcenc H.264 sw encoder): %s (%s)",
+               encName.c_str(), encMime.c_str());
         return;
     }
 
@@ -987,6 +1125,55 @@ void McNativeConfigure(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArra
         return;
     }
 
+    if (ctx->isSwVideoEnc) {
+        std::lock_guard<std::mutex> lk(ctx->mu);
+        ctx->encW = 320;
+        ctx->encH = 240;
+        ctx->encBitrate = 500000;
+        ctx->encFps = 30;
+        ctx->encIFrameInt = 1;
+        ctx->encColorFmt = 0x7f420888;
+        ctx->encStride = 0;
+        ctx->encSliceHeight = 0;
+        if (keys && vals) {
+            jsize n = env->GetArrayLength(keys);
+            for (jsize i = 0; i < n; ++i) {
+                auto jk = static_cast<jstring>(env->GetObjectArrayElement(keys, i));
+                jobject jv = env->GetObjectArrayElement(vals, i);
+                if (jk && jv) {
+                    std::string k = jstringToString(env, jk);
+                    auto readIntOrFloat = [&](int& dst) {
+                        if (env->IsInstanceOf(jv, gMc.integerCls)) {
+                            dst = env->CallIntMethod(jv, gMc.intValue);
+                        } else if (env->IsInstanceOf(jv, gMc.floatCls)) {
+                            dst = static_cast<int>(env->CallFloatMethod(jv, gMc.floatValue));
+                        }
+                    };
+                    if (k == "width") readIntOrFloat(ctx->encW);
+                    else if (k == "height") readIntOrFloat(ctx->encH);
+                    else if (k == "bitrate") readIntOrFloat(ctx->encBitrate);
+                    else if (k == "frame-rate") readIntOrFloat(ctx->encFps);
+                    else if (k == "i-frame-interval") readIntOrFloat(ctx->encIFrameInt);
+                    else if (k == "color-format") readIntOrFloat(ctx->encColorFmt);
+                    else if (k == "stride") readIntOrFloat(ctx->encStride);
+                    else if (k == "slice-height") readIntOrFloat(ctx->encSliceHeight);
+                }
+                if (jk) env->DeleteLocalRef(jk);
+                if (jv) env->DeleteLocalRef(jv);
+            }
+        }
+        if (!ctx->avcEnc.init(ctx->encW, ctx->encH, ctx->encBitrate, ctx->encFps,
+                              ctx->encIFrameInt, ctx->encColorFmt,
+                              ctx->encStride, ctx->encSliceHeight)) {
+            throwIllegalState(env, "Failed to initialize software H.264 encoder");
+            return;
+        }
+        MBLOGI(kTag, "SW H.264 encoder configured: %dx%d bitrate=%d fps=%d fmt=0x%x sps=%zu pps=%zu",
+               ctx->avcEnc.width(), ctx->avcEnc.height(), ctx->encBitrate, ctx->encFps,
+               ctx->encColorFmt, ctx->avcEnc.csd0().size(), ctx->avcEnc.csd1().size());
+        return;
+    }
+
     if (!ctx->amc) { throwIllegalState(env, "AMediaCodec null"); return; }
     AMediaFormat* amf = keysValuesToAMediaFormat(env, keys, vals);
     ANativeWindow* anw = acquireSurfaceNativeWindow(env, surface);
@@ -1005,19 +1192,34 @@ void McNativeStart(JNIEnv* env, jobject thiz) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx) { throwIllegalState(env, "MediaCodec released"); return; }
 
-    if (ctx->isAudio) {
+    if (ctx->isSwCodec()) {
         {
             std::lock_guard<std::mutex> lk(ctx->mu);
-            ctx->inBufs.assign(CodecCtx::kNumInBufs, std::vector<uint8_t>(CodecCtx::kBufCap));
-            ctx->outBufs.assign(CodecCtx::kNumOutBufs, std::vector<uint8_t>(CodecCtx::kBufCap));
+            size_t inCap = CodecCtx::kBufCap;
+            size_t outCap = CodecCtx::kBufCap;
+            if (ctx->isSwVideoEnc) {
+                size_t yuvBytes = static_cast<size_t>(std::max(16, ctx->avcEnc.stride())) *
+                                  static_cast<size_t>(std::max(16, ctx->avcEnc.sliceHeight())) * 3 / 2;
+                inCap = std::max<size_t>(CodecCtx::kBufCap, yuvBytes + 4096);
+                outCap = std::max<size_t>(CodecCtx::kBufCap, yuvBytes);
+            }
+            ctx->inBufs.assign(CodecCtx::kNumInBufs, std::vector<uint8_t>(inCap));
+            ctx->outBufs.assign(CodecCtx::kNumOutBufs, std::vector<uint8_t>(outCap));
             ctx->outBufSizes.assign(CodecCtx::kNumOutBufs, 0);
             ctx->freeIn.clear();
             ctx->freeOut.clear();
             ctx->readyOut.clear();
             for (int i = 0; i < CodecCtx::kNumInBufs; ++i) ctx->freeIn.push_back(i);
             for (int i = 0; i < CodecCtx::kNumOutBufs; ++i) ctx->freeOut.push_back(i);
-            ctx->formatChangedSent = false;
-            ctx->formatChangedPending = false;
+            ctx->formatChangedSent = ctx->isSwVideoEnc;
+            ctx->formatChangedPending = ctx->isSwVideoEnc;
+            if (ctx->isSwVideoEnc && !ctx->avcEnc.headerAnnexB().empty()) {
+                PendingAudioOut csdItem;
+                csdItem.pcm = ctx->avcEnc.headerAnnexB();
+                csdItem.ptsUs = 0;
+                csdItem.flags = kBufferFlagCodecConfig;
+                ctx->readyOut.push_back(std::move(csdItem));
+            }
             ctx->audioStarted = true;
         }
         ctx->postAsyncAudioEvents(env);
@@ -1035,7 +1237,7 @@ void McNativeStart(JNIEnv* env, jobject thiz) {
 void McNativeStop(JNIEnv* env, jobject thiz) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx) return;
-    if (ctx->isAudio) {
+    if (ctx->isSwCodec()) {
         std::lock_guard<std::mutex> lk(ctx->mu);
         ctx->audioStarted = false;
         ctx->readyOut.clear();
@@ -1047,10 +1249,11 @@ void McNativeStop(JNIEnv* env, jobject thiz) {
 void McNativeFlush(JNIEnv* env, jobject thiz) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx) return;
-    if (ctx->isAudio) {
+    if (ctx->isSwCodec()) {
         {
             std::lock_guard<std::mutex> lk(ctx->mu);
             if (ctx->avDec) avcodec_flush_buffers(ctx->avDec);
+            if (ctx->isSwVideoEnc) ctx->avcEnc.requestSyncFrame();
             ctx->readyOut.clear();
             ctx->freeIn.clear();
             ctx->freeOut.clear();
@@ -1066,7 +1269,7 @@ void McNativeFlush(JNIEnv* env, jobject thiz) {
 void McNativeReset(JNIEnv* env, jobject thiz) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx) return;
-    if (ctx->isAudio) {
+    if (ctx->isSwCodec()) {
         std::lock_guard<std::mutex> lk(ctx->mu);
         ctx->closeAudioLocked();
         return;
@@ -1095,7 +1298,7 @@ void McNativeFinalize(JNIEnv* env, jobject thiz) {
 jint McDequeueInputBuffer(JNIEnv* env, jobject thiz, jlong timeoutUs) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx) return kInfoTryAgainLater;
-    if (ctx->isAudio) {
+    if (ctx->isSwCodec()) {
         std::unique_lock<std::mutex> lk(ctx->mu);
         if (!ctx->audioStarted) return kInfoTryAgainLater;
         if (ctx->freeIn.empty() && timeoutUs > 0) {
@@ -1115,6 +1318,45 @@ void McQueueInputBuffer(JNIEnv* env, jobject thiz, jint index, jint offset, jint
                         jlong ptsUs, jint flags) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx) return;
+    if (ctx->isSwVideoEnc) {
+        {
+            std::lock_guard<std::mutex> lk(ctx->mu);
+            if (index < 0 || index >= static_cast<int>(ctx->inBufs.size())) return;
+            const uint8_t* data = ctx->inBufs[index].data() + std::max(0, offset);
+            size_t avail = (offset >= 0 && static_cast<size_t>(offset) < ctx->inBufs[index].size())
+                ? (ctx->inBufs[index].size() - offset) : 0;
+            size_t len = std::min<size_t>(std::max(0, size), avail);
+
+            std::vector<AvcEncodedPacket> pkts;
+            if (len > 0 && ctx->avcEnc.isInitialized()) {
+                ctx->avcEnc.encodeFrame(data, len, ptsUs, pkts);
+            }
+            if (flags & kBufferFlagEndOfStream) {
+                if (ctx->avcEnc.isInitialized()) {
+                    ctx->avcEnc.flushEos(pkts);
+                }
+            }
+            for (auto& p : pkts) {
+                PendingAudioOut item;
+                item.pcm = std::move(p.data);
+                item.ptsUs = p.ptsUs;
+                item.flags = 0;
+                if (p.isKeyFrame) item.flags |= kBufferFlagKeyFrame;
+                if (p.isCodecConfig) item.flags |= kBufferFlagCodecConfig;
+                ctx->readyOut.push_back(std::move(item));
+            }
+            if (flags & kBufferFlagEndOfStream) {
+                PendingAudioOut eosItem;
+                eosItem.ptsUs = ptsUs;
+                eosItem.flags = kBufferFlagEndOfStream;
+                ctx->readyOut.push_back(std::move(eosItem));
+            }
+            ctx->freeIn.push_back(index);
+        }
+        ctx->cv.notify_all();
+        ctx->postAsyncAudioEvents(env);
+        return;
+    }
     if (ctx->isAudio) {
         {
             std::lock_guard<std::mutex> lk(ctx->mu);
@@ -1173,7 +1415,7 @@ void McQueueInputBuffer(JNIEnv* env, jobject thiz, jint index, jint offset, jint
 jint McDequeueOutputBuffer(JNIEnv* env, jobject thiz, jobject bufferInfo, jlong timeoutUs) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx) return kInfoTryAgainLater;
-    if (ctx->isAudio) {
+    if (ctx->isSwCodec()) {
         std::unique_lock<std::mutex> lk(ctx->mu);
         if (!ctx->audioStarted) return kInfoTryAgainLater;
         if (ctx->formatChangedPending) {
@@ -1229,7 +1471,7 @@ jint McDequeueOutputBuffer(JNIEnv* env, jobject thiz, jobject bufferInfo, jlong 
 jobject McGetBuffer(JNIEnv* env, jobject thiz, jboolean isInput, jint index) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx || index < 0) return nullptr;
-    if (ctx->isAudio) {
+    if (ctx->isSwCodec()) {
         std::lock_guard<std::mutex> lk(ctx->mu);
         if (isInput) {
             if (index >= static_cast<int>(ctx->inBufs.size())) return nullptr;
@@ -1252,7 +1494,7 @@ jobject McGetBuffer(JNIEnv* env, jobject thiz, jboolean isInput, jint index) {
 jobjectArray McGetBuffers(JNIEnv* env, jobject thiz, jboolean isInput) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx) return nullptr;
-    if (ctx->isAudio) {
+    if (ctx->isSwCodec()) {
         std::lock_guard<std::mutex> lk(ctx->mu);
         auto& pool = isInput ? ctx->inBufs : ctx->outBufs;
         jobjectArray arr = env->NewObjectArray(static_cast<jsize>(pool.size()),
@@ -1272,7 +1514,7 @@ void McReleaseOutputBuffer(JNIEnv* env, jobject thiz, jint index, jboolean rende
                            jboolean updatePts, jlong renderPtsNs) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx || index < 0) return;
-    if (ctx->isAudio) {
+    if (ctx->isSwCodec()) {
         {
             std::lock_guard<std::mutex> lk(ctx->mu);
             if (index < static_cast<int>(ctx->outBufs.size())) {
@@ -1294,6 +1536,30 @@ void McReleaseOutputBuffer(JNIEnv* env, jobject thiz, jint index, jboolean rende
 jobject McGetFormatNative(JNIEnv* env, jobject thiz, jboolean isInput) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx) return createHashMap(env);
+    if (ctx->isSwVideoEnc) {
+        std::lock_guard<std::mutex> lk(ctx->mu);
+        jobject map = createHashMap(env);
+        mapPutString(env, map, "mime", "video/avc");
+        mapPutInt(env, map, "width", ctx->avcEnc.width());
+        mapPutInt(env, map, "height", ctx->avcEnc.height());
+        if (isInput) {
+            mapPutInt(env, map, "stride", ctx->avcEnc.stride());
+            mapPutInt(env, map, "slice-height", ctx->avcEnc.sliceHeight());
+            mapPutInt(env, map, "color-format", ctx->encColorFmt);
+            mapPutInt(env, map, "bitrate", ctx->encBitrate);
+            mapPutInt(env, map, "frame-rate", ctx->encFps);
+        } else {
+            if (!ctx->avcEnc.csd0().empty()) {
+                mapPutByteBuffer(env, map, "csd-0",
+                                 ctx->avcEnc.csd0().data(), ctx->avcEnc.csd0().size());
+            }
+            if (!ctx->avcEnc.csd1().empty()) {
+                mapPutByteBuffer(env, map, "csd-1",
+                                 ctx->avcEnc.csd1().data(), ctx->avcEnc.csd1().size());
+            }
+        }
+        return map;
+    }
     if (ctx->isAudio) {
         std::lock_guard<std::mutex> lk(ctx->mu);
         jobject map = createHashMap(env);
@@ -1320,7 +1586,7 @@ jobject McGetFormatNative(JNIEnv* env, jobject thiz, jboolean isInput) {
 jobject McGetOutputFormatNative(JNIEnv* env, jobject thiz, jint index) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx) return createHashMap(env);
-    if (ctx->isAudio) {
+    if (ctx->isSwCodec()) {
         return McGetFormatNative(env, thiz, JNI_FALSE);
     }
     if (!ctx->amc) return createHashMap(env);
@@ -1357,7 +1623,8 @@ jobject McGetOwnCodecInfo(JNIEnv* env, jobject thiz) {
         entry.name = ctx->codecName;
         entry.mime = ctx->mime.empty() ? "video/avc" : ctx->mime;
         entry.isAudio = ctx->isAudio;
-        entry.isHardware = !ctx->isAudio;
+        entry.isEncoder = ctx->isEncoder;
+        entry.isHardware = !ctx->isSwCodec();
     }
     jobject caps = makeCodecCapabilities(env, entry, entry.mime);
     if (!caps) return nullptr;
@@ -1365,6 +1632,7 @@ jobject McGetOwnCodecInfo(JNIEnv* env, jobject thiz) {
     env->DeleteLocalRef(caps);
     jstring jname = env->NewStringUTF(entry.name.c_str());
     jint flags = entry.isHardware ? (2 | 8) : 4;
+    if (entry.isEncoder) flags |= 1;
     jobject info = env->NewObject(gMc.codecInfoCls, gMc.codecInfoInit,
                                   jname, jname, flags, capsArr);
     env->DeleteLocalRef(jname);
@@ -1378,7 +1646,7 @@ jobject McGetOwnCodecInfo(JNIEnv* env, jobject thiz) {
 
 void McNativeSetSurface(JNIEnv* env, jobject thiz, jobject surface) {
     CodecCtx* ctx = getMcCtx(env, thiz);
-    if (!ctx || ctx->isAudio || !ctx->amc) return;
+    if (!ctx || ctx->isSwCodec() || !ctx->amc) return;
     ANativeWindow* anw = acquireSurfaceNativeWindow(env, surface);
     if (anw) {
         AMediaCodec_setOutputSurface(ctx->amc, anw);
@@ -1390,7 +1658,7 @@ void McNativeSetCallback(JNIEnv* env, jobject thiz, jobject callback) {
     CodecCtx* ctx = getMcCtx(env, thiz);
     if (!ctx) return;
     ctx->asyncEnabled = (callback != nullptr);
-    if (!ctx->isAudio && ctx->amc) {
+    if (!ctx->isSwCodec() && ctx->amc) {
         AMediaCodecOnAsyncNotifyCallback cb{};
         if (callback) {
             cb.onAsyncInputAvailable = onAmcInputAvailable;
@@ -1404,7 +1672,31 @@ void McNativeSetCallback(JNIEnv* env, jobject thiz, jobject callback) {
 
 void McSetParameters(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray vals) {
     CodecCtx* ctx = getMcCtx(env, thiz);
-    if (!ctx || ctx->isAudio || !ctx->amc) return;
+    if (!ctx) return;
+    if (ctx->isSwVideoEnc) {
+        std::lock_guard<std::mutex> lk(ctx->mu);
+        if (keys && vals) {
+            jsize n = env->GetArrayLength(keys);
+            for (jsize i = 0; i < n; ++i) {
+                auto jk = static_cast<jstring>(env->GetObjectArrayElement(keys, i));
+                jobject jv = env->GetObjectArrayElement(vals, i);
+                if (jk && jv) {
+                    std::string k = jstringToString(env, jk);
+                    if (k == "request-sync") {
+                        ctx->avcEnc.requestSyncFrame();
+                    } else if (k == "video-bitrate" && env->IsInstanceOf(jv, gMc.integerCls)) {
+                        int br = env->CallIntMethod(jv, gMc.intValue);
+                        ctx->encBitrate = br;
+                        ctx->avcEnc.setBitrate(br);
+                    }
+                }
+                if (jk) env->DeleteLocalRef(jk);
+                if (jv) env->DeleteLocalRef(jv);
+            }
+        }
+        return;
+    }
+    if (ctx->isAudio || !ctx->amc) return;
     AMediaFormat* amf = keysValuesToAMediaFormat(env, keys, vals);
     AMediaCodec_setParameters(ctx->amc, amf);
     AMediaFormat_delete(amf);
@@ -1412,7 +1704,33 @@ void McSetParameters(JNIEnv* env, jobject thiz, jobjectArray keys, jobjectArray 
 
 void McSignalEndOfInputStream(JNIEnv* env, jobject thiz) {
     CodecCtx* ctx = getMcCtx(env, thiz);
-    if (!ctx || ctx->isAudio || !ctx->amc) return;
+    if (!ctx) return;
+    if (ctx->isSwVideoEnc) {
+        {
+            std::lock_guard<std::mutex> lk(ctx->mu);
+            std::vector<AvcEncodedPacket> pkts;
+            if (ctx->avcEnc.isInitialized()) {
+                ctx->avcEnc.flushEos(pkts);
+            }
+            for (auto& p : pkts) {
+                PendingAudioOut item;
+                item.pcm = std::move(p.data);
+                item.ptsUs = p.ptsUs;
+                item.flags = 0;
+                if (p.isKeyFrame) item.flags |= kBufferFlagKeyFrame;
+                if (p.isCodecConfig) item.flags |= kBufferFlagCodecConfig;
+                ctx->readyOut.push_back(std::move(item));
+            }
+            PendingAudioOut eosItem;
+            eosItem.ptsUs = 0;
+            eosItem.flags = kBufferFlagEndOfStream;
+            ctx->readyOut.push_back(std::move(eosItem));
+        }
+        ctx->cv.notify_all();
+        ctx->postAsyncAudioEvents(env);
+        return;
+    }
+    if (ctx->isAudio || !ctx->amc) return;
     AMediaCodec_signalEndOfInputStream(ctx->amc);
 }
 

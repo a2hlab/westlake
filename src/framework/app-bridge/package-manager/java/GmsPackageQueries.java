@@ -373,8 +373,60 @@ final class GmsPackageQueries {
                 || !route.m403() || !route.d2() || !route.visibility()) {
             return;
         }
+        // Pre-warm foreign core APK signature verifications in parallel across CPU cores into
+        // GmsModernMetadata.FOREIGN_CACHE before running the authoritative serial view.visible() loop.
+        List<GmsBmsCatalogue.Entry> prewarmTargets = new ArrayList<>(CORE_PACKAGES.length);
         for (String pkg : CORE_PACKAGES) {
             if (view.self.packageName.equals(pkg) || view.entries.containsKey(pkg)) continue;
+            try {
+                GmsBmsCatalogue.Entry cand = view.knownTarget(pkg);
+                if (cand != null && GmsModernMetadata.cachedVerifiedForeignSignerBytes(cand.identity, cand.versionCode) == null) {
+                    prewarmTargets.add(cand);
+                }
+            } catch (IllegalStateException | SecurityException ignored) {
+                // Authoritative loop below records foreignCoreUnreadable / absence identically.
+            }
+        }
+        Set<String> failedPrewarm = new HashSet<>();
+        if (prewarmTargets.size() > 1) {
+            final boolean[] failed = new boolean[prewarmTargets.size()];
+            Thread[] workers = new Thread[prewarmTargets.size()];
+            for (int i = 0; i < prewarmTargets.size(); i++) {
+                final int idx = i;
+                final GmsBmsCatalogue.Entry target = prewarmTargets.get(i);
+                workers[i] = new Thread(() -> {
+                    try {
+                        GmsModernMetadata.readPinnedForeign(target.identity, target.versionCode,
+                                () -> view.requireEntryCurrent(target));
+                    } catch (Throwable unverified) {
+                        // Fail closed: never retry after a verification or TOCTOU cluster-mutation failure.
+                        failed[idx] = true;
+                    }
+                }, "gms-d2-core-prewarm-" + i);
+                workers[i].setDaemon(true);
+                workers[i].start();
+            }
+            for (Thread w : workers) {
+                try {
+                    w.join();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+            for (int i = 0; i < prewarmTargets.size(); i++) {
+                if (failed[i]) {
+                    failedPrewarm.add(prewarmTargets.get(i).identity.packageName);
+                }
+            }
+        }
+        for (String pkg : CORE_PACKAGES) {
+            if (view.self.packageName.equals(pkg) || view.entries.containsKey(pkg)) continue;
+            if (failedPrewarm.contains(pkg)) {
+                view.entries.remove(pkg);
+                view.foreignCoreUnreadable = true;
+                continue;
+            }
             try {
                 if (!view.visible(pkg)) view.entries.remove(pkg);
             } catch (ForeignCoreAbsentException absent) {

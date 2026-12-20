@@ -145,6 +145,7 @@ extern "C" void oh_rs_set_layer_visible(int32_t sessionId, int32_t visible);
 extern "C" void oh_rs_flush_transaction();
 extern "C" int32_t oh_wm_get_last_session();
 extern "C" void oh_wm_detach_layer_surface_async(int32_t alias);
+extern "C" int32_t oh_wm_attach_layer_surface(int32_t owner, const char* name, int32_t w, int32_t h, int32_t subLayer);
 extern "C" int32_t oh_wm_set_layer_state(int32_t alias, uint64_t version, uint32_t mask, float x, float y, float w,
                                          float h, float containerAlpha, int32_t containerVisible, int32_t subLayer,
                                          float alpha, int32_t visible);
@@ -173,11 +174,16 @@ namespace {
         + block(sc, r'^void SC_nativeSetWindowCrop\(') \
         + block(sc, r'^void SC_nativeSetAlpha\(') + block(sc, r'^void SC_nativeSetFlags\(') \
         + block(sc, r'^void SC_nativeSetLayer\(') + block(sc, r'^void SC_nativeSetRelativeLayer\(') \
-        + block(sc, r'^void SC_nativeSetMatrix\(') \
+        + block(sc, r'^void SC_nativeSetMatrix\(') + block(sc, r'^void SC_nativeReparent\(') \
+        + block(sc, r'^void SC_nativeSetDestinationFrame\(') \
         + ''.join(line(sc, r'^constexpr uint32_t %s = .*$' % k) for k in LAYER_BITS) \
         + block(sc, r'^struct LayerStateUpdate \{') + block(sc, r'^void KeepLayerStateLocked\(') \
-        + block(sc, r'^const OhSurfaceControl\* StampedChildLocked\(') + block(sc, r'^LayerStateUpdate LayerStateLocked\(') \
+        + block(sc, r'^OhSurfaceControl\* FindLiveByIdentityLocked\(') \
+        + block(sc, r'^const OhSurfaceControl\* StampedChildLocked\(') \
+        + block(sc, r'^void CollectStampedDescendantsLocked\(') \
+        + block(sc, r'^LayerStateUpdate LayerStateLocked\(') \
         + block(sc, r'^void SendLayerState\(') \
+        + block(sc, r'^void SC_nativeSetDefaultBufferSize\(') \
         + block(sc, r'^void ApplyTransaction\(') + r'''
 }  // namespace
 }  // namespace oh_adapter
@@ -195,6 +201,7 @@ using namespace oh_adapter;
         + block(sc, r'^(extern "C" __attribute__\(\(visibility\("default"\)\)\)\n)?uint64_t oh_sc_identity\(') \
         + block(sc, r'^(extern "C" __attribute__\(\(visibility\("default"\)\)\)\n)?int32_t oh_sc_layer_sublayer\(') \
         + block(sc, r'^(extern "C" __attribute__\(\(visibility\("default"\)\)\)\n)?int oh_sc_window_target\(') \
+        + block(sc, r'^(extern "C" __attribute__\(\(visibility\("default"\)\)\)\n)?int oh_sc_ensure_standalone_blast\(') \
         + block(sc, r'^extern "C" int oh_sc_is_ours\(') + r'''
 extern "C" long long test_sc_create(const char* name, long long parent) {
     JNIEnv env; return SC_nativeCreate(&env, nullptr, nullptr, name, 100, 100, 1, 0, parent, nullptr);
@@ -226,6 +233,10 @@ extern "C" void test_tx_layer(long long tx, long long sc, int z) { SC_nativeSetL
 extern "C" void test_tx_relative(long long tx, long long sc, long long rel, int z) { SC_nativeSetRelativeLayer(nullptr, nullptr, tx, sc, rel, z); }
 extern "C" void test_tx_matrix(long long tx, long long sc, float dsdx, float dtdx, float dtdy, float dsdy) {
     SC_nativeSetMatrix(nullptr, nullptr, tx, sc, dsdx, dtdx, dtdy, dsdy); }
+extern "C" void test_tx_reparent(long long tx, long long sc, long long newParent) {
+    SC_nativeReparent(nullptr, nullptr, tx, sc, newParent); }
+extern "C" void test_sc_set_default_buf_size(long long sc, int w, int h) {
+    SC_nativeSetDefaultBufferSize(nullptr, nullptr, sc, w, h); }
 extern "C" unsigned long test_tx_pending(long long tx) { return reinterpret_cast<OhTransaction*>(tx)->pending.size(); }
 extern "C" unsigned long test_sc_size() { return sizeof(OhSurfaceControl); }
 // An entry for layer `identity` whose hint is `sc`: a freed layer's entry whose hint address another object now
@@ -282,7 +293,7 @@ extern "C" void* test_bbq_get_surface(long long q) {
 #define ALOGI(...) LOGI(__VA_ARGS__)
 #define ALOGW(...) LOGW(__VA_ARGS__)
 #define ALOGE(...) LOGE(__VA_ARGS__)
-''' + ''.join(l + '\n' for l in re.findall(r'^extern "C" (?:int32_t|int|void\*) +oh_(?:sc_session_id|sc_is_unbacked_child|sc_layer_alias|sc_window_target|wm_get_native_window)\(.*$', anw, re.M)) \
+''' + ''.join(l + '\n' for l in re.findall(r'^extern "C" (?:int32_t|int|void\*) +oh_(?:sc_session_id|sc_is_unbacked_child|sc_layer_alias|sc_window_target|sc_ensure_standalone_blast|wm_get_native_window)\(.*$', anw, re.M)) \
         + block(anw, r'^extern "C" void\* oh_anw_from_surface_control\(')
     return sc_tu, bbq_tu, anw_tu
 
@@ -400,6 +411,8 @@ extern "C" void test_tx_stale_entry(long long, long long, unsigned long long);
 extern "C" void test_tx_pos(long long, long long);
 extern "C" void test_tx_alpha_v(long long, long long, float);
 extern "C" void test_tx_crop_at(long long, long long, int, int, int, int);
+extern "C" void test_tx_reparent(long long, long long, long long);
+extern "C" void test_sc_set_default_buf_size(long long, int, int);
 extern "C" unsigned long test_sc_size();
 static bool rs_has(const char* r) { for (auto& x : g_rs) if (x == r) return true; return false; }
 static bool rsf(const char* r) { for (auto& x : g_rsFull) if (x == r) return true; return false; }
@@ -425,6 +438,8 @@ extern "C" uint64_t oh_sc_identity(long long);
 extern "C" int32_t oh_sc_layer_alias(long long);
 extern "C" void test_tx_alpha_v(long long, long long, float);
 extern "C" void test_tx_crop_at(long long, long long, int, int, int, int);
+extern "C" void test_tx_reparent(long long, long long, long long);
+extern "C" void test_sc_set_default_buf_size(long long, int, int);
 std::vector<int32_t> g_detached;   // B-4 Part 4: oh_wm_detach_layer_surface_async calls
 // B-4 Part 3: the trigger's attach (its answer set by the test: an alias, or -1 = refused, e.g. the D-4 switch off)
 struct AttachCall { int32_t owner; std::string name; int32_t w, h, subLayer; };
@@ -1252,6 +1267,49 @@ int main() {
     }
     g_quiet = false;
     check("R-ADP-066: apply racing a free on another thread reads no freed layer", raceOk);
+
+    // Standalone FX_SURFACE_BLAST + Transaction.reparent() + nativeSetDefaultBufferSize (TikTok/ExoPlayer path)
+    {
+        g_lastSession = 7;
+        long long svWin = test_sc_create("VRI[TikTok]", 0);
+        oh_sc_attach_session(svWin, 7);
+        long long svContainer = test_sc_create_flags("SurfaceView[TikTok]", svWin, 0x00080000 /* CONTAINER */);
+        long long svOwnBlast = test_sc_create_sized("SurfaceView[TikTok](BLAST)", svContainer, kBlast, 1080, 1920);
+        long long txInit = oh_tx_new();
+        test_tx_pos(txInit, svContainer);
+        test_tx_crop_at(txInit, svContainer, 0, 0, 1080, 1920);
+        test_tx_relative(txInit, svContainer, svWin, -2);
+        oh_tx_apply(txInit);
+        // Unparented standalone BLAST created by player before reparent
+        g_attachAnswer = 75;
+        long long videoSc = test_sc_create_sized("ttmn_video", 0, kBlast, 576, 1024);
+        void* videoAnw = oh_anw_from_surface_control(videoSc);
+        check("standalone BLAST: gets its own dedicated B-4 layer window, never main window",
+              videoAnw == &g_windows[75] && videoAnw != oh_wm_get_native_window(7));
+        check("standalone BLAST: auto-hidden before reparent",
+              !g_layers[75].visible);
+        // Now reparent videoSc onto SurfaceView's BLAST layer (2-hop ancestor -> svContainer)
+        long long txRep = oh_tx_new();
+        test_tx_reparent(txRep, videoSc, svOwnBlast);
+        oh_tx_apply(txRep);
+        check("standalone BLAST reparent: resolves owner window and becomes visible with SurfaceView rect",
+              oh_sc_owner_window(videoSc) == 7 && g_layers[75].visible && g_layers[75].w == 1080.0f
+              && g_layers[75].h == 1920.0f && g_layers[75].z == -2);
+        // Default buffer size update keeps layer valid and updates size
+        test_sc_set_default_buf_size(videoSc, 720, 1280);
+        // Reparent to null hides the detached video layer
+        long long txDetach = oh_tx_new();
+        test_tx_reparent(txDetach, videoSc, 0);
+        oh_tx_apply(txDetach);
+        check("standalone BLAST reparent(null): hides detached layer and clears owner",
+              oh_sc_owner_window(videoSc) == -1 && !g_layers[75].visible);
+        g_attachAnswer = -1;
+        test_sc_release(videoSc);
+        test_sc_release(svOwnBlast);
+        test_sc_release(svContainer);
+        test_sc_release(svWin);
+    }
+
     printf("passed=%d failed=%d\n", passes, fails);
     return fails ? 1 : 0;
 }

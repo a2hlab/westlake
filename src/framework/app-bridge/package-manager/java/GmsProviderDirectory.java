@@ -104,6 +104,14 @@ public final class GmsProviderDirectory {
         }
     }
 
+    private static boolean authorityMatches(String rawAuthority, String target) {
+        if (rawAuthority == null || target == null) return false;
+        for (String part : rawAuthority.split(";")) {
+            if (target.equals(part.trim())) return true;
+        }
+        return false;
+    }
+
     private static List<Resolved> records(GmsPackageQueries.View view,String authority,PackageManagerAdapter.PackageReadRoute route){
         prewarmCompleteView(view);
         List<Resolved> result=new ArrayList<>();
@@ -117,7 +125,7 @@ public final class GmsProviderDirectory {
                 parsedPkg=view.parsed(e.identity.packageName);
             }
             for(ParsedProvider declaration:parsedPkg.getProviders()){
-                if(declaration.getAuthority()==null||!java.util.Arrays.asList(declaration.getAuthority().split(";")).contains(authority))continue;
+                if(!authorityMatches(declaration.getAuthority(),authority))continue;
                 ProviderInfo info=new ProviderInfo();
                 info.name=declaration.getName();info.packageName=e.identity.packageName;info.authority=declaration.getAuthority();
                 info.splitName=declaration.getSplitName();
@@ -158,7 +166,7 @@ public final class GmsProviderDirectory {
         if (authorities == null || authorities.size() <= 1) return;
         PackageManagerAdapter.PackageReadRoute route = PackageManagerAdapter.packageReadRoute();
         GmsPackageQueries.View view = new GmsPackageQueries.View(null, route.m403(), route.d2(), route.targetUser());
-        if (!view.complete || view.targetUser != view.user) return;
+        if (view.targetUser != view.user) return;
         java.util.Set<String> wanted = new java.util.LinkedHashSet<>();
         for (String a : authorities) {
             if (a != null && !a.isEmpty()
@@ -168,15 +176,32 @@ public final class GmsProviderDirectory {
             }
         }
         if (wanted.size() <= 1) return;
-        prewarmCompleteView(view);
+        if (!view.complete) {
+            GmsPackageQueries.populateAdmittedCoreEntries(view, route);
+        } else {
+            prewarmCompleteView(view);
+        }
         java.util.Map<String, List<Resolved>> byAuth = new java.util.HashMap<>(wanted.size());
         for (GmsBmsCatalogue.Entry e : view.entries.values()) {
-            com.android.server.pm.pkg.AndroidPackage parsedPkg = view.parsed(e.identity.packageName);
+            boolean foreignCore = !view.complete && GmsPackageQueries.foreignCoreCandidate(e.identity.packageName, route);
+            com.android.server.pm.pkg.AndroidPackage parsedPkg;
+            if (foreignCore) {
+                try {
+                    parsedPkg = view.parsed(e.identity.packageName);
+                } catch (IllegalStateException | SecurityException unreadable) {
+                    view.foreignCoreUnreadable = true;
+                    continue;
+                }
+            } else {
+                parsedPkg = view.parsed(e.identity.packageName);
+            }
+            ApplicationInfo cachedApp = null;
             for (ParsedProvider declaration : parsedPkg.getProviders()) {
                 String rawAuth = declaration.getAuthority();
                 if (rawAuth == null || rawAuth.isEmpty()) continue;
-                for (String part : rawAuth.split(";")) {
-                    if (!wanted.contains(part)) continue;
+                for (String rawPart : rawAuth.split(";")) {
+                    String part = rawPart.trim();
+                    if (part.isEmpty() || !wanted.contains(part)) continue;
                     ProviderInfo info = new ProviderInfo();
                     info.name = declaration.getName();
                     info.packageName = e.identity.packageName;
@@ -196,15 +221,36 @@ public final class GmsProviderDirectory {
                     info.pathPermissions = declaration.getPathPermissions().toArray(new android.content.pm.PathPermission[0]);
                     info.uriPermissionPatterns = declaration.getUriPermissionPatterns().toArray(new android.os.PatternMatcher[0]);
                     info.metaData = new android.os.Bundle(declaration.getMetaData());
-                    ApplicationInfo app = new ApplicationInfo(
-                            ((com.android.internal.pm.parsing.pkg.AndroidPackageHidden) parsedPkg).toAppInfoWithoutState());
-                    app.uid = e.identity.uid;
-                    app.enabled = e.enabled && app.enabled;
-                    info.applicationInfo = app;
+                    if (cachedApp == null) {
+                        ApplicationInfo app;
+                        if (view.complete) {
+                            app = new ApplicationInfo(
+                                    ((com.android.internal.pm.parsing.pkg.AndroidPackageHidden) parsedPkg).toAppInfoWithoutState());
+                        } else if (foreignCore && e.enabled) {
+                            app = new ApplicationInfo(
+                                    ((com.android.internal.pm.parsing.pkg.AndroidPackageHidden) parsedPkg).toAppInfoWithoutState());
+                            app.sourceDir = GmsModernMetadata.committedBase(e.identity).getAbsolutePath();
+                        } else if (e.enabled) {
+                            app = AndroidPackageResolver.getApplicationInfo(
+                                    info.packageName, android.content.pm.PackageManager.GET_META_DATA, route);
+                            if (app == null) throw new IllegalStateException("Provider application metadata unavailable");
+                        } else {
+                            app = new ApplicationInfo();
+                            app.packageName = info.packageName;
+                            app.sourceDir = GmsModernMetadata.committedBase(e.identity).getAbsolutePath();
+                        }
+                        app.uid = e.identity.uid;
+                        app.enabled = e.enabled && app.enabled;
+                        if (foreignCore) {
+                            app = PackageManagerAdapter.redactApplicationInfoForRoute(app, route);
+                        }
+                        cachedApp = app;
+                    }
+                    info.applicationInfo = new ApplicationInfo(cachedApp);
                     boolean enabled = e.enabled && AndroidPackageResolver.isEnabledNow(info);
                     Resolved record = new Resolved(info, e.identity, enabled, view.m403Enabled);
-                    record.catalogueBacked = true;
-                    record.foreignCore = false;
+                    record.catalogueBacked = view.complete;
+                    record.foreignCore = foreignCore;
                     record.versionCode = e.versionCode;
                     record.matchedAuthority = part;
                     record.route = route;
@@ -236,7 +282,8 @@ public final class GmsProviderDirectory {
                     selected = r;
                 }
             }
-            if (!collision && selected != null && selected.enabled) {
+            if (!collision && selected != null && selected.enabled
+                    && !(view.foreignCoreUnreadable && selected.foreignCore)) {
                 resolvedMap.put(auth, selected);
             }
         }

@@ -422,14 +422,55 @@ class CameraDeviceUserAdapter extends ICameraDeviceUser.Stub {
         return true;
     }
 
-    /** [NO-EQUIV] configureStreams - shared-mode session path only (refused at connect). */
+    /**
+     * [BRIDGED] configureStreams - AOSP 17 CameraDeviceImpl.configureStreamsChecked()
+     * uses this single atomic RPC for normal sessions as well as shared-mode sessions.
+     * Shared mode is refused; regular sessions delegate to beginConfigure / deleteStream /
+     * createStream / endConfigure on this adapter.
+     */
     @Override
     public android.hardware.camera2.utils.OutputAndInputStreamIds configureStreams(
             android.hardware.camera2.utils.SessionConfigurationAndStreamIds config)
             throws RemoteException {
-        AdapterLog.noEquiv(TAG, "configureStreams -> ERROR_INVALID_OPERATION (no shared mode)");
-        throw new ServiceSpecificException(ICameraService.ERROR_INVALID_OPERATION,
-                "shared camera mode not supported");
+        requireOpen();
+        if (config == null || config.sessionConfigurationDelta == null) {
+            throw new ServiceSpecificException(ICameraService.ERROR_ILLEGAL_ARGUMENT,
+                    "null SessionConfigurationAndStreamIds");
+        }
+        SessionConfiguration delta = config.sessionConfigurationDelta;
+        int sessionType = delta.getSessionType();
+        if (sessionType == SessionConfiguration.SESSION_SHARED) {
+            AdapterLog.noEquiv(TAG, "configureStreams(SHARED) -> ERROR_INVALID_OPERATION");
+            throw new ServiceSpecificException(ICameraService.ERROR_INVALID_OPERATION,
+                    "shared camera mode not supported");
+        }
+        if (delta.getInputConfiguration() != null) {
+            throw new ServiceSpecificException(ICameraService.ERROR_ILLEGAL_ARGUMENT,
+                    "reprocessing has no OH counterpart");
+        }
+        beginConfigure();
+        if (config.deletedStreamIds != null) {
+            for (int deletedId : config.deletedStreamIds) {
+                deleteStream(deletedId);
+            }
+        }
+        List<OutputConfiguration> outputs = delta.getOutputConfigurations();
+        int nOut = outputs != null ? outputs.size() : 0;
+        int[] outputIds = new int[nOut];
+        for (int i = 0; i < nOut; i++) {
+            outputIds[i] = createStream(outputs.get(i));
+        }
+        CaptureRequest sessionParamsReq = delta.getSessionParameters();
+        CameraMetadataNative sessionParams =
+                sessionParamsReq != null ? sessionParamsReq.getNativeCopy() : null;
+        int[] offlineIds = endConfigure(sessionType, sessionParams, config.createSessionTime);
+        android.hardware.camera2.utils.OutputAndInputStreamIds res =
+                new android.hardware.camera2.utils.OutputAndInputStreamIds();
+        res.outputStreamIds = outputIds;
+        res.inputStreamId = -1;
+        res.offlineStreamIds = offlineIds != null ? offlineIds : new int[0];
+        AdapterLog.bridged(TAG, "configureStreams -> " + nOut + " stream(s)");
+        return res;
     }
 
     /** [NO-EQUIV] startStreaming - shared-mode session path only (refused at connect). */
@@ -602,14 +643,42 @@ class CameraDeviceUserAdapter extends ICameraDeviceUser.Stub {
         }
     }
 
+    private static final Field sMultiResStartInfoField;
+    private static final Object sEmptyMultiResStartInfo;
+    static {
+        Field f = null;
+        Object empty = null;
+        try {
+            f = CaptureResultExtras.class.getDeclaredField("multiResConcurrentReadersStartInfo");
+            f.setAccessible(true);
+            Class<?> comp = f.getType().getComponentType();
+            if (comp != null) {
+                empty = java.lang.reflect.Array.newInstance(comp, 0);
+            }
+        } catch (Throwable ignored) {
+            f = null;
+            empty = null;
+        }
+        sMultiResStartInfoField = f;
+        sEmptyMultiResStartInfo = empty;
+    }
+
     private CaptureResultExtras extras(long frameNumber) {
         // partialResultCount = 1: REQUEST_PARTIAL_RESULT_COUNT says so, and OH
         // only ever hands over a whole result.
-        return new CaptureResultExtras(mRepeatingRequestId, /*subsequenceId=*/0,
+        CaptureResultExtras ex = new CaptureResultExtras(mRepeatingRequestId, /*subsequenceId=*/0,
                 /*afTriggerId=*/0, /*precaptureTriggerId=*/0, frameNumber,
                 /*partialResultCount=*/1, /*errorStreamId=*/-1,
                 /*errorPhysicalCameraId=*/null, frameNumber, /*reprocess=*/-1L,
                 /*zsl=*/-1L, /*hasReadoutTimestamp=*/false, /*readoutTimestamp=*/0L);
+        if (sMultiResStartInfoField != null && sEmptyMultiResStartInfo != null) {
+            try {
+                sMultiResStartInfoField.set(ex, sEmptyMultiResStartInfo);
+            } catch (Throwable ignored) {
+                // Best effort for AOSP 17 sendOnMultiResolutionOutputStarted null-array guard.
+            }
+        }
+        return ex;
     }
 
     // ========================================================================

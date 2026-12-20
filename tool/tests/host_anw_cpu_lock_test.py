@@ -293,6 +293,33 @@ int main() {
     rc = lock(&A, &W1, 0, &o, dirty);
     check("BGRA: SET_FORMAT 20, reported BGRA", rc == 0 && curFormat == 20 && o.format == 5);
     unlockAndPost(&A, &W1);
+    // YV12 (0x32315659): allocated as RGBA_8888, served with 16-aligned Y/V/U scratch, converted on unlock.
+    fresh(&W1); setRequestedFormat(&W1, 0x32315659);
+    for (int i = 0; i < 160; i += 4) *(uint32_t*)(mem.data() + i) = 0x11223344u;
+    rc = lock(&A, &W1, 0, &o, dirty);
+    check("YV12: lock ok, 16-aligned stride, format YV12", rc == 0 && curFormat == 12 && o.format == 0x32315659 && o.stride == 16 && o.bits != nullptr && o.bits != mem.data());
+    {
+        // Fill Y=81, V=240, U=90 (BT.601 red) in Android YV12 layout: Y [16*4], V [16*2], U [16*2].
+        uint8_t* yv = static_cast<uint8_t*>(o.bits);
+        memset(yv, 81, 16 * 4);
+        memset(yv + 16 * 4, 240, 16 * 2);
+        memset(yv + 16 * 4 + 16 * 2, 90, 16 * 2);
+    }
+    unlockAndPost(&A, &W1);
+    {
+        bool yvRedOk = true, yvPadOk = true;
+        for (int y = 0; y < 4; y++) for (int x = 0; x < 10; x++) {
+            uint32_t px = *((uint32_t*)(mem.data() + y * 40) + x);
+            if (x < 8) {
+                uint8_t r = px & 0xFFu, g = (px >> 8) & 0xFFu, b = (px >> 16) & 0xFFu, a = (px >> 24) & 0xFFu;
+                if (r < 220 || g > 30 || b > 30 || a != 0xFFu) yvRedOk = false;
+            } else if (px != 0x11223344u) {
+                yvPadOk = false;
+            }
+        }
+        check("YV12: converted BT.601 red into RGBA pixels with alpha 0xFF", yvRedOk);
+        check("YV12: row padding untouched", yvPadOk);
+    }
     fresh(&W1); setRequestedFormat(&W1, 4);   // RGB_565
     rc = lock(&A, &W1, 0, &o, dirty);
     check("RGB_565 refused before any request", rc == -EINVAL && count("request") == 0 && zeroOut(o));

@@ -32,12 +32,14 @@ FF_WORK="$OUT_DIR/ffmpeg-work"
 FF_SRC="$FF_WORK/src"
 FF_BUILD="$FF_WORK/build"
 FF_INST="$FF_WORK/install"
+AVC_WORK="$OUT_DIR/avcenc-work"
+AVC_LIB="$AVC_WORK/libavcenc.a"
 OUT_SO="$OUT_DIR/liboh_media_bridge.so"
 MEDIA_DIR="$ADAPTER_ROOT/src/framework/app-bridge/media"
 FF_PATCH="$MEDIA_DIR/patches/0001-ffmpeg-ff-seek-frame-binary-init-pos-min-max.patch"
 
-[ "$CLEAN" = "1" ] && rm -rf "$OBJ_DIR" "$FF_WORK" "$OUT_SO"
-mkdir -p "$OBJ_DIR" "$OUT_DIR"
+[ "$CLEAN" = "1" ] && rm -rf "$OBJ_DIR" "$FF_WORK" "$AVC_WORK" "$OUT_SO"
+mkdir -p "$OBJ_DIR" "$OUT_DIR" "$AVC_WORK"
 
 [ -f "$OUT_DIR/liboh_adapter_bridge.so" ] || {
     log_error "liboh_adapter_bridge.so missing — build --target=liboh_adapter_bridge.so first"
@@ -137,12 +139,128 @@ if [ ! -f "$FF_INST/lib/libavformat.a" ] || [ ! -f "$FF_INST/lib/libavcodec.a" ]
 fi
 
 # ----------------------------------------------------------------------------
-# Step 2: Compile the 7 media JNI bridge TUs
+# Step 1b: Build static Bionic arm64 Ittiam libavcenc from $AOSP_ROOT/external/libavc
+# ----------------------------------------------------------------------------
+AVC_ROOT="$AOSP_ROOT/external/libavc"
+if [ ! -f "$AVC_LIB" ]; then
+    [ -d "$AVC_ROOT/encoder" ] || {
+        log_error "AOSP libavc source missing at $AVC_ROOT"
+        exit 1
+    }
+    log_info "media_bridge: building static Bionic arm64 libavcenc from $AVC_ROOT"
+    rm -rf "$AVC_WORK"
+    mkdir -p "$AVC_WORK/obj"
+    AVC_SRCS=(
+        common/ih264_buf_mgr.c
+        common/ih264_cabac_tables.c
+        common/ih264_cavlc_tables.c
+        common/ih264_chroma_intra_pred_filters.c
+        common/ih264_common_tables.c
+        common/ih264_deblk_edge_filters.c
+        common/ih264_deblk_tables.c
+        common/ih264_dpb_mgr.c
+        common/ih264_ihadamard_scaling.c
+        common/ih264_inter_pred_filters.c
+        common/ih264_iquant_itrans_recon.c
+        common/ih264_list.c
+        common/ih264_luma_intra_pred_filters.c
+        common/ih264_mem_fns.c
+        common/ih264_padding.c
+        common/ih264_resi_trans_quant.c
+        common/ih264_trans_data.c
+        common/ithread.c
+        encoder/ih264e_api.c
+        encoder/ih264e_bitstream.c
+        encoder/ih264e_cabac.c
+        encoder/ih264e_cabac_encode.c
+        encoder/ih264e_cabac_init.c
+        encoder/ih264e_cavlc.c
+        encoder/ih264e_core_coding.c
+        encoder/ih264e_deblk.c
+        encoder/ih264e_encode.c
+        encoder/ih264e_encode_header.c
+        encoder/ih264e_fmt_conv.c
+        encoder/ih264e_function_selector_generic.c
+        encoder/ih264e_globals.c
+        encoder/ih264e_half_pel.c
+        encoder/ih264e_intra_modes_eval.c
+        encoder/ih264e_mc.c
+        encoder/ih264e_me.c
+        encoder/ih264e_modify_frm_rate.c
+        encoder/ih264e_process.c
+        encoder/ih264e_rate_control.c
+        encoder/ih264e_rc_mem_interface.c
+        encoder/ih264e_sei.c
+        encoder/ih264e_time_stamp.c
+        encoder/ih264e_utils.c
+        encoder/ih264e_version.c
+        encoder/ime.c
+        encoder/ime_distortion_metrics.c
+        encoder/irc_bit_allocation.c
+        encoder/irc_cbr_buffer_control.c
+        encoder/irc_est_sad.c
+        encoder/irc_fixed_point_error_bits.c
+        encoder/irc_frame_info_collector.c
+        encoder/irc_mb_model_based.c
+        encoder/irc_picture_type.c
+        encoder/irc_rate_control_api.c
+        encoder/irc_rd_model.c
+        encoder/irc_vbr_storage_vbv.c
+        encoder/irc_vbr_str_prms.c
+        encoder/psnr.c
+        encoder/arm/ih264e_function_selector.c
+        encoder/arm/ih264e_function_selector_av8.c
+        common/armv8/ih264_deblk_chroma_av8.s
+        common/armv8/ih264_deblk_luma_av8.s
+        common/armv8/ih264_ihadamard_scaling_av8.s
+        common/armv8/ih264_inter_pred_chroma_av8.s
+        common/armv8/ih264_inter_pred_filters_luma_horz_av8.s
+        common/armv8/ih264_inter_pred_filters_luma_vert_av8.s
+        common/armv8/ih264_inter_pred_luma_copy_av8.s
+        common/armv8/ih264_intra_pred_chroma_av8.s
+        common/armv8/ih264_intra_pred_luma_16x16_av8.s
+        common/armv8/ih264_intra_pred_luma_4x4_av8.s
+        common/armv8/ih264_intra_pred_luma_8x8_av8.s
+        common/armv8/ih264_iquant_itrans_recon_av8.s
+        common/armv8/ih264_iquant_itrans_recon_dc_av8.s
+        common/armv8/ih264_mem_fns_neon_av8.s
+        common/armv8/ih264_padding_neon_av8.s
+        common/armv8/ih264_resi_trans_quant_av8.s
+        encoder/armv8/ih264e_evaluate_intra16x16_modes_av8.s
+        encoder/armv8/ih264e_evaluate_intra_chroma_modes_av8.s
+        encoder/armv8/ih264e_half_pel_av8.s
+        encoder/armv8/ime_distortion_metrics_av8.s
+    )
+    AVC_CFLAGS=(
+        "${SHIM_CFLAGS_BASE[@]}"
+        -fPIC -O3 -DNDEBUG -UHP_PL -DN_MB_ENABLE -DARMV8 -DARM
+        -Wno-constant-conversion -Wno-unused-variable -Wno-unused-function
+        -I"$AVC_ROOT/common"
+        -I"$AVC_ROOT/encoder"
+        -I"$AVC_ROOT/common/arm"
+        -I"$AVC_ROOT/common/armv8"
+        -I"$AVC_ROOT/encoder/arm"
+        -I"$AVC_ROOT/encoder/armv8"
+    )
+    AVC_OBJS=()
+    for rel in "${AVC_SRCS[@]}"; do
+        obj="$AVC_WORK/obj/$(echo "$rel" | tr '/' '_').o"
+        "$SHIM_CC" "${AVC_CFLAGS[@]}" -c "$AVC_ROOT/$rel" -o "$obj" &
+        AVC_OBJS+=("$obj")
+    done
+    wait
+    "$SHIM_CLANGBIN/llvm-ar" rcs "$AVC_LIB" "${AVC_OBJS[@]}"
+    log_ok "media_bridge: static libavcenc built at $AVC_LIB"
+fi
+
+# ----------------------------------------------------------------------------
+# Step 2: Compile the 8 media JNI bridge TUs
 # ----------------------------------------------------------------------------
 SRCS=(
     "$MEDIA_DIR/jni/oh_media_bridge_common.cpp"
     "$MEDIA_DIR/jni/oh_media_extractor.cpp"
     "$MEDIA_DIR/jni/oh_media_metadata_retriever.cpp"
+    "$MEDIA_DIR/jni/oh_avc_encoder.cpp"
     "$MEDIA_DIR/jni/oh_media_codec.cpp"
     "$MEDIA_DIR/jni/oh_media_player.cpp"
     "$MEDIA_DIR/jni/oh_image_reader.cpp"
@@ -156,6 +274,8 @@ AVS="$SHIM_OUT/src-avcodec"
 INC_FLAGS=(
     -I"$MEDIA_DIR/jni"
     -I"$FF_INST/include"
+    -I"$AVC_ROOT/common"
+    -I"$AVC_ROOT/encoder"
     -I"$AOSP_ROOT/libnativehelper/include_jni"
     -I"$AOSP_ROOT/system/logging/liblog/include"
     -I"$AOSP_ROOT/frameworks/native/libs/nativewindow/include"
@@ -218,6 +338,7 @@ log_info "media_bridge: linking liboh_media_bridge.so"
     "$FF_INST/lib/libswscale.a" \
     "$FF_INST/lib/libswresample.a" \
     "$FF_INST/lib/libavutil.a" \
+    "$AVC_LIB" \
     -loh_kit_avcodec -loh_kit_surface -loh_kit_native_image \
     -loh_kit_hilog -loh_kit_utils -loh_adapter_bridge \
     -landroid_runtime -landroid -lmediandk -lnativewindow \
@@ -228,7 +349,8 @@ log_info "media_bridge: linking liboh_media_bridge.so"
 
 "$SHIM_STRIP" --strip-unneeded "$OUT_SO"
 
-"$SHIM_NM" -D --defined-only "$OUT_SO" | grep -q ' T JNI_OnLoad$' || {
+nm_out=$("$SHIM_NM" -D --defined-only "$OUT_SO")
+printf '%s\n' "$nm_out" | grep -q ' T JNI_OnLoad$' || {
     log_error "media_bridge: JNI_OnLoad not exported!"
     exit 1
 }

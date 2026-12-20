@@ -99,13 +99,15 @@ NO_OUT_OPS = sorted(k for k, (_, out) in OPS.items() if not out)
 QUERY = {
     'NATIVE_WINDOW_WIDTH': 0, 'NATIVE_WINDOW_HEIGHT': 1, 'NATIVE_WINDOW_FORMAT': 2, 'NATIVE_WINDOW_MIN_UNDEQUEUED_BUFFERS': 3,
     'NATIVE_WINDOW_QUEUES_TO_WINDOW_COMPOSER': 4, 'NATIVE_WINDOW_CONCRETE_TYPE': 5, 'NATIVE_WINDOW_DEFAULT_WIDTH': 6,
-    'NATIVE_WINDOW_DEFAULT_HEIGHT': 7, 'NATIVE_WINDOW_TRANSFORM_HINT': 8, 'NATIVE_WINDOW_BUFFER_AGE': 13,
+    'NATIVE_WINDOW_DEFAULT_HEIGHT': 7, 'NATIVE_WINDOW_TRANSFORM_HINT': 8, 'NATIVE_WINDOW_CONSUMER_USAGE_BITS': 10,
+    'NATIVE_WINDOW_DEFAULT_DATASPACE': 12, 'NATIVE_WINDOW_BUFFER_AGE': 13,
     'NATIVE_WINDOW_LAYER_COUNT': 16, 'NATIVE_WINDOW_IS_VALID': 17, 'NATIVE_WINDOW_DATASPACE': 20,
     'NATIVE_WINDOW_MAX_BUFFER_COUNT': 21,
 }
 REMOVED = ('kNativeWindowGetWideColorSupportRemoved', 'kNativeWindowGetHdrSupportRemoved')   # 28 / 29, bool*
 ANSWERED_BEFORE = ('NATIVE_WINDOW_GET_NEXT_FRAME_ID', 'NATIVE_WINDOW_GET_LAST_DEQUEUE_START',
-                   'NATIVE_WINDOW_GET_LAST_QUEUE_DURATION', 'NATIVE_WINDOW_GET_FRAME_TIMESTAMPS', 'NATIVE_WINDOW_LOCK')
+                   'NATIVE_WINDOW_GET_LAST_QUEUE_DURATION', 'NATIVE_WINDOW_GET_FRAME_TIMESTAMPS',
+                   'NATIVE_WINDOW_GET_CONSUMER_USAGE64', 'NATIVE_WINDOW_LOCK')
 
 PRE = r'''
 #include <atomic>
@@ -165,7 +167,10 @@ void releaseEgl(void*) {}
 // window.h's connect API value the T25 connect / disconnect branches read (AOSP 17: NATIVE_WINDOW_API_EGL = 1)
 constexpr int NATIVE_WINDOW_API_EGL = 1;
 namespace oh_adapter {
+constexpr uint64_t ANDROID_USAGE_HW_TEXTURE = 0x00000100ULL;
+constexpr uint64_t ANDROID_USAGE_HW_COMPOSER = 0x00000800ULL;
 uint64_t androidToOHUsage(uint64_t u) { return u; }
+uint64_t ohToAndroidUsage(uint64_t u) { return u; }
 int32_t androidToOHPixelFormat(int32_t f) { return f; }
 int32_t androidToOHTransform(int32_t t) { return t; }
 int32_t ohToAndroidPixelFormat(int32_t f) { return f; }
@@ -239,7 +244,7 @@ static void allOps(ANativeWindow* w, int want, bool answered, const char* path) 
         CHECK(rc == want && d.v == 0 && i.v == 0 && l.v == 0 && d.intact() && i.intact() && l.intact(),
               M("%s COMPOSITOR_TIMING: all three 0 (poisoned 0x5a..), canaries", path));
     }
-    const int u64[] = { NATIVE_WINDOW_GET_CONSUMER_USAGE64, NATIVE_WINDOW_GET_LAST_REPLACED_FRAME_ID };
+    const int u64[] = { NATIVE_WINDOW_GET_LAST_REPLACED_FRAME_ID };
     for (int op : u64) {
         G<uint64_t> v; int rc = aanw_perform(w, op, &v.v);
         CHECK(rc == want && v.v == 0 && v.intact(), M("%s op %d (uint64_t*): 0, canaries", path, op));
@@ -261,18 +266,20 @@ static void allOps(ANativeWindow* w, int want, bool answered, const char* path) 
         CHECK(dirty.v.left == 1 && dirty.v.top == 2 && dirty.v.right == 3 && dirty.v.bottom == 4 && dirty.intact(), M("%s LOCK: dirty bounds as given", path));
     }
     {   // the ops aanw_perform answers itself
-        G<uint64_t> f; G<int64_t> s, q;
+        G<uint64_t> f, cu; G<int64_t> s, q;
         int r1 = aanw_perform(w, NATIVE_WINDOW_GET_NEXT_FRAME_ID, &f.v);
         int r2 = aanw_perform(w, NATIVE_WINDOW_GET_LAST_DEQUEUE_START, &s.v);
         int r3 = aanw_perform(w, NATIVE_WINDOW_GET_LAST_QUEUE_DURATION, &q.v);
+        int r5 = aanw_perform(w, NATIVE_WINDOW_GET_CONSUMER_USAGE64, &cu.v);
         G<int64_t> t[9];
         int r4 = aanw_perform(w, NATIVE_WINDOW_GET_FRAME_TIMESTAMPS, (uint64_t)1, &t[0].v, &t[1].v, &t[2].v, &t[3].v, &t[4].v, &t[5].v, &t[6].v, &t[7].v, &t[8].v);
         bool pend = true; for (auto& x : t) pend = pend && x.v == -2 && x.intact();
         if (answered) {
             CHECK(r1 == 0 && f.v == 7 && r2 == 0 && s.v == 11 && r3 == 0 && q.v == 13, M("%s NEXT_FRAME_ID / LAST_DEQUEUE_START / LAST_QUEUE_DURATION unchanged", path));
+            CHECK(r5 == 0 && cu.v == (oh_adapter::ANDROID_USAGE_HW_TEXTURE | oh_adapter::ANDROID_USAGE_HW_COMPOSER) && cu.intact(), M("%s GET_CONSUMER_USAGE64 answered with mapped usage", path));
         } else {
-            CHECK(r1 == want && f.v == 0 && r2 == want && s.v == 0 && r3 == want && q.v == 0 && f.intact() && s.intact() && q.intact(),
-                  M("%s NEXT_FRAME_ID / LAST_DEQUEUE_START / LAST_QUEUE_DURATION: 0, rc %d", path, want));
+            CHECK(r1 == want && f.v == 0 && r2 == want && s.v == 0 && r3 == want && q.v == 0 && r5 == want && cu.v == 0 && f.intact() && s.intact() && q.intact() && cu.intact(),
+                  M("%s NEXT_FRAME_ID / LAST_DEQUEUE_START / LAST_QUEUE_DURATION / CONSUMER_USAGE64: 0, rc %d", path, want));
         }
         CHECK(r4 == (answered ? 0 : want) && pend, M("%s FRAME_TIMESTAMPS: every value PENDING", path));
     }
@@ -333,9 +340,9 @@ int main() {
     // (1) the normal path
     int before = g_alogd;
     allOps(w, -ENOSYS, true, "live");
-    // the moved ops log the op once per call (the gap list): BUFFER2, BUFFER, 2 x int64, COMPOSITOR, 2 x uint64, THROTTLING, 28, 29
-    // and the null-pointer calls of BUFFER2, BUFFER, COMPOSITOR, THROTTLING -> 14; LOCK has its own W line
-    CHECK(g_alogd - before == 14, M("live: one DEBUG line per call of a moved op (%d, want 14)", g_alogd - before));
+    // the moved ops log the op once per call (the gap list): BUFFER2, BUFFER, 2 x int64, COMPOSITOR, 1 x uint64, THROTTLING, 28, 29
+    // and the null-pointer calls of BUFFER2, BUFFER, COMPOSITOR, THROTTLING -> 13; LOCK has its own W line
+    CHECK(g_alogd - before == 13, M("live: one DEBUG line per call of a moved op (%d, want 13)", g_alogd - before));
     CHECK(aanw_perform(w, NATIVE_WINDOW_UNLOCK_AND_POST) == -ENOSYS, "live UNLOCK_AND_POST: -ENOSYS");
     CHECK(aanw_perform(w, 1000) == -ENOSYS, "live: an unknown op -ENOSYS");
     // (2) early exits: not ours, abandoned
@@ -567,8 +574,8 @@ MUTATIONS = [
     ('moved ops reported supported (rc 0)', ANW,
      '            anw_write_nothing(op, ap);\n            rc = -ENOSYS;', '            anw_write_nothing(op, ap);\n            rc = 0;'),
     ('BUFFER2: no case in perform (falls to the default branch)', ANW,
-     '        case NATIVE_WINDOW_GET_LAST_QUEUED_BUFFER2:\n        case NATIVE_WINDOW_GET_REFRESH_CYCLE_DURATION:\n        case NATIVE_WINDOW_GET_LAST_DEQUEUE_DURATION:\n        case NATIVE_WINDOW_GET_COMPOSITOR_TIMING:\n        case NATIVE_WINDOW_GET_CONSUMER_USAGE64:',
-     '        case NATIVE_WINDOW_GET_REFRESH_CYCLE_DURATION:\n        case NATIVE_WINDOW_GET_LAST_DEQUEUE_DURATION:\n        case NATIVE_WINDOW_GET_COMPOSITOR_TIMING:\n        case NATIVE_WINDOW_GET_CONSUMER_USAGE64:'),
+     '        case NATIVE_WINDOW_GET_LAST_QUEUED_BUFFER2:\n        case NATIVE_WINDOW_GET_REFRESH_CYCLE_DURATION:\n        case NATIVE_WINDOW_GET_LAST_DEQUEUE_DURATION:\n        case NATIVE_WINDOW_GET_COMPOSITOR_TIMING:\n        case NATIVE_WINDOW_GET_LAST_REPLACED_FRAME_ID:',
+     '        case NATIVE_WINDOW_GET_REFRESH_CYCLE_DURATION:\n        case NATIVE_WINDOW_GET_LAST_DEQUEUE_DURATION:\n        case NATIVE_WINDOW_GET_COMPOSITOR_TIMING:\n        case NATIVE_WINDOW_GET_LAST_REPLACED_FRAME_ID:'),
     ('BUFFER: the matrix zeroed instead of the identity (review N2)', ANW,
      'matrix[i] = (i % 5 == 0) ? 1.0f : 0.0f;', 'matrix[i] = 0.0f;'),
     ('BUFFER: the fence not written', ANW,
