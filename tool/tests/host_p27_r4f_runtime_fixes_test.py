@@ -577,7 +577,36 @@ def test_r4n_media_codec_sw_avc_encoder_and_hw_probe():
     assert "class AvcSoftEncoder" in enc_h
     assert "ih264e_api_function" in enc_cpp
     assert "libavcenc.a" in build_sh
-    print("  [19/19] MediaCodec HW decoder probe/SW fallback + c2.oh.avc.encoder (libavcenc): PASS")
+    print("  [19/20] MediaCodec HW decoder probe/SW fallback + c2.oh.avc.encoder (libavcenc): PASS")
+
+
+def test_r4o_same_app_multiprocess_binder_wiring():
+    jni_cpp = (ROOT / "src/framework/app-bridge/activity/jni/same_app_subprocess_jni.cpp").read_text()
+    bridge_cpp = (ROOT / "src/framework/app-bridge/core/jni/adapter_bridge.cpp").read_text()
+    mgr_java = (ROOT / "src/framework/app-bridge/activity/java/SameAppSubProcessManager.java").read_text()
+    ch_java = (ROOT / "src/framework/app-bridge/activity/java/SameAppBinderChannel.java").read_text()
+    main_java = (ROOT / "src/framework/app-bridge/activity/java/SameAppSubProcessMain.java").read_text()
+    am_java = (ROOT / "src/framework/app-bridge/activity/java/ActivityManagerAdapter.java").read_text()
+    asb_java = (ROOT / "src/framework/app-bridge/activity/java/AppSchedulerBridge.java").read_text()
+    cpr_java = (ROOT / "src/framework/app-bridge/contentprovider/java/ContentProviderRegistry.java").read_text()
+    pci_cpp = (ROOT / "src/framework/app-bridge/package-manager/jni/package_cache_invalidator.cpp").read_text()
+    assert "posix_spawn(" in jni_cpp
+    assert "POSIX_SPAWN_SETSIGDEF" not in jni_cpp or "never POSIX_SPAWN_SETSIGDEF" in jni_cpp
+    assert "PR_SET_PDEATHSIG" in jni_cpp
+    assert 'std::getenv("WESTLAKE_SUBPROCESS") != nullptr' in pci_cpp
+    assert "register_SameAppSubProcessManager" in bridge_cpp
+    assert "static boolean admits(" in mgr_java
+    assert "peer.uid == myUid && peer.pid == childPid" in mgr_java
+    assert "FLAG_ISOLATED_PROCESS" in mgr_java
+    assert "SameAppBinderProxy extends Binder" in ch_java
+    assert "AppSchedulerBridge.bindSubProcessApplication(" in main_java
+    assert "SameAppSubProcessManager.tryStartRemoteService(" in am_java
+    assert "SameAppSubProcessManager.tryBindRemoteService(" in am_java
+    assert "SameAppSubProcessManager.unbindRemoteService(" in am_java
+    assert "SameAppSubProcessManager.appendPeerRunningAppProcesses(" in am_java
+    assert "public static void bindSubProcessApplication(" in asb_java
+    assert "public interface RemoteSameAppResolver" in cpr_java
+    print("  [20/20] Same-APK multi-process spawn, SO_PEERCRED binder & provider wiring: PASS")
 
 
 def main():
@@ -606,6 +635,7 @@ def main():
     test_r4n_camera2_configure_streams_and_dataspace()
     test_r4n_gms_d2_foreign_cache_and_provider_trim()
     test_r4n_media_codec_sw_avc_encoder_and_hw_probe()
+    test_r4o_same_app_multiprocess_binder_wiring()
     print(f"{NAME}: PASS")
     return 0
 

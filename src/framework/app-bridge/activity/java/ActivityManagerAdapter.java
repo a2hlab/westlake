@@ -482,14 +482,20 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
                         /*callerOhTokenAddr=*/0L);
                 return target.component;
             }
-            case REMOTE_ANDROID:
-                // Needs a second app process; blocked on the cross-process binder
-                // stack (app_internal_binder_design_v2.html).  AOSP's observable
+            case REMOTE_ANDROID: {
+                ComponentName started = SameAppSubProcessManager.tryStartRemoteService(
+                        service, target, userId);
+                if (started != null) {
+                    logBridged("startService", "same-app sub-process " + target);
+                    return started;
+                }
+                // Cross-package or refused remote service; AOSP's observable
                 // behaviour when the target process cannot start is "no service",
                 // which is what we report - never a false success.
                 AdapterLog.w(TAG, "startService: cross-process Android service not supported yet: "
                         + target);
                 return null;
+            }
             default:
                 AdapterLog.w(TAG, "startService: no such service: " + target);
                 return null;
@@ -512,6 +518,13 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
             IntentWantConverter.WantParams want = IntentWantConverter.intentToWant(service);
             nativeStopServiceAbility(want.bundleName, want.abilityName);
             return 1;
+        }
+        if (target.kind == ServiceTargetClassifier.Kind.REMOTE_ANDROID) {
+            int stopped = SameAppSubProcessManager.tryStopRemoteService(service, target, userId);
+            if (stopped >= 0) {
+                logBridged("stopService", "same-app sub-process " + target);
+                return stopped;
+            }
         }
         AdapterLog.w(TAG, "stopService: no such service: " + target);
         return 0;
@@ -583,7 +596,13 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
                 }
                 return 1;
             }
-            case REMOTE_ANDROID:
+            case REMOTE_ANDROID: {
+                int sameApp = SameAppSubProcessManager.tryBindRemoteService(
+                        service, target, connection, flags, instance, user);
+                if (sameApp != 0) {
+                    logBridged(api, "same-app sub-process " + target);
+                    return sameApp;
+                }
                 if (adapter.core.GmsD2Feature.enabled()
                         && D2PeerIdentity.appliesToServiceBind(
                                 android.app.ActivityThread.currentPackageName(),
@@ -592,6 +611,7 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
                 }
                 AdapterLog.w(TAG, api + ": cross-process Android service not supported yet: " + target);
                 return 0;
+            }
             default:
                 AdapterLog.w(TAG, api + ": no such service: " + target);
                 return 0;
@@ -611,6 +631,7 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         if (connection == null) return true;
         boolean d2 = adapter.core.GmsD2Feature.enabled();
         boolean remote = d2 && D2RemoteServiceBindings.unbind(connection);
+        boolean sameApp = SameAppSubProcessManager.unbindRemoteService(connection);
         List<Integer> connIds = ServiceConnectionRegistry.getInstance()
                 .unregisterConnections(connection);
         for (int connId : connIds) {
@@ -621,7 +642,7 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
                 nativeDisconnectAbility(connId);
             }
         }
-        return !d2 || remote || !connIds.isEmpty();
+        return !d2 || remote || sameApp || !connIds.isEmpty();
     }
 
     // [BRIDGED] publishService: hand the onBind() IBinder back to the connections
@@ -762,6 +783,12 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
             long startSeq) throws RemoteException {
         int pid = android.os.Process.myPid();
         int uid = android.os.Process.myUid();
+        if (SameAppSubProcessManager.isSubProcess()) {
+            AdapterLog.i(TAG, "attachApplication: same-app sub-process pid=" + pid
+                    + " proc=" + SameAppSubProcessManager.subProcessName()
+                    + " (skipping OH IAppMgr.AttachApplication)");
+            return;
+        }
         // Best-effort process / package name. ActivityThread holds the actual
         // bound process name via mBoundApplication.processName once
         // handleBindApplication has run, but at attach-time that's not yet
@@ -848,6 +875,8 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
                 self.importance =
                         ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
                 out.add(self);
+                SameAppSubProcessManager.appendPeerRunningAppProcesses(
+                        out, pkg, android.os.Process.myUid());
             }
             logBridged("getRunningAppProcesses",
                     "[PARTIAL] own-process entry: " + proc);

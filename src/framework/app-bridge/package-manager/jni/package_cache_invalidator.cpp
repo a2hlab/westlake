@@ -9,6 +9,7 @@
 #include "oh_bundle_mgr_client.h"
 #include "parameters.h"  // OHOS::system::GetParameter (time zone)
 
+#include <cstdlib>
 #include <dlfcn.h>
 #include <inttypes.h>
 #include <stdio.h>
@@ -82,6 +83,14 @@ bool g_nonceSymbolsResolved = false;
 bool ResolveNonceSymbols() {
     if (g_nonceSymbolsResolved) return g_propFind && g_propUpdate && g_propGet;
     g_nonceSymbolsResolved = true;
+    // A freshly exec'd same-APK sub-process maps /dev/__properties__ read-only
+    // (only zygote-forked processes inherit the RW MAP_SHARED mapping). Calling
+    // __system_property_update there faults with SIGSEGV (SEGV_ACCERR); the
+    // parent process already drives shared property area updates.
+    if (std::getenv("WESTLAKE_SUBPROCESS") != nullptr) {
+        LOGI("nonce: read-only property area in same-app sub-process; skipping __system_property_update");
+        return false;
+    }
     g_propFind = reinterpret_cast<SysPropFindFn>(dlsym(RTLD_DEFAULT, "__system_property_find"));
     g_propUpdate = reinterpret_cast<SysPropUpdateFn>(dlsym(RTLD_DEFAULT, "__system_property_update"));
     g_propGet = reinterpret_cast<SysPropGetFn>(dlsym(RTLD_DEFAULT, "__system_property_get"));

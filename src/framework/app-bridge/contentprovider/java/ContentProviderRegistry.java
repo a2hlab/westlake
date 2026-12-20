@@ -76,6 +76,17 @@ public class ContentProviderRegistry {
         AdapterLog.d(TAG, "Registered " + providers.size() + " own-app manifest providers");
     }
 
+    /** Optional same-APK cross-process provider resolver installed by SameAppSubProcessManager. */
+    public interface RemoteSameAppResolver {
+        ContentProviderHolder acquire(String authority, ProviderInfo info);
+    }
+
+    private static volatile RemoteSameAppResolver sRemoteSameAppResolver;
+
+    public static void setRemoteSameAppResolver(RemoteSameAppResolver resolver) {
+        sRemoteSameAppResolver = resolver;
+    }
+
     private ContentProviderRegistry() {}
 
     // ========================================================================
@@ -233,6 +244,14 @@ public class ContentProviderRegistry {
             if (knownAndroidOwner) return null;
             if (GservicesProviderPolicy.GSERVICES.equals(authority)
                     || GservicesProviderPolicy.SETTINGS.equals(authority)) return null;
+        }
+        RemoteSameAppResolver remoteSameApp = sRemoteSameAppResolver;
+        if (remoteSameApp != null && local == null && own == null
+                && declared != null && Boolean.TRUE.equals(declaredEnabled)) {
+            ContentProviderHolder remoteHolder = remoteSameApp.acquire(authority, declared);
+            if (remoteHolder != null) {
+                return remoteHolder;
+            }
         }
         switch (ProviderAcquireDecision.decide(local != null && local.provider != null, own != null, declaredEnabled)) {
             case LOCAL:
