@@ -30,15 +30,17 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 namespace oh_cpu {
 
 namespace {
 
-// Android / OH pixel formats LOCK serves (design §2.4a, probe rows 1-4, 7).
+// Android / OH pixel formats LOCK serves (design §2.4a, probe rows 1-4, 7; plus YV12 video blit).
 constexpr int32_t kAndroidRgba = 1;
 constexpr int32_t kAndroidRgbx = 2;
 constexpr int32_t kAndroidBgra = 5;
+constexpr int32_t kAndroidYv12 = 0x32315659;   // HAL_PIXEL_FORMAT_YV12 (842094169)
 constexpr int32_t kOhRgba = 12;
 constexpr int32_t kOhBgra = 20;
 
@@ -55,6 +57,8 @@ struct Held {
     bool                syncStarted = false;
     int32_t             width = 0, height = 0, stride = 0;   // stride in bytes
     bool                forceAlpha = false;
+    bool                isYv12 = false;
+    int32_t             yv12Stride = 0;
     uint64_t            lockUs = 0;     // RequestBuffer .. mapped (cost line)
     uint64_t            lockedAt = 0;   // when LOCK handed the buffer out: the app's redraw runs from here to UNLOCK
 };
@@ -83,6 +87,7 @@ struct Entry {
     bool       hasHeld = false;
     Held       held;
     Cost       cost;
+    std::vector<uint8_t> yv12Scratch;
     // A departing holder's buffer taken out of the entry and not yet aborted (dropHolder undoes it outside the locks):
     // the window stays busy and the entry is not erased until the abort completed (r3 Codex 1).  LOCK and producer
     // ops answer -EBUSY (a software lockCanvas skips the frame and draws the next); an EGL claim waits for it, bounded
@@ -150,7 +155,40 @@ int32_t ohFormatFor(int32_t android, bool* forceAlpha) {
         case kAndroidRgba: return kOhRgba;
         case kAndroidRgbx: *forceAlpha = true; return kOhRgba;
         case kAndroidBgra: return kOhBgra;
+        case kAndroidYv12: return kOhRgba;
         default:           return -1;
+    }
+}
+
+// Convert Android HAL_PIXEL_FORMAT_YV12 (16-byte-aligned Y, V, U planes) into
+// OH RGBA_8888 (little-endian R,G,B,0xFF) row by row, touching only [0..width).
+void convertYv12ToRgba(const uint8_t* src, int32_t yStride, void* dstVa,
+                       int32_t width, int32_t height, int32_t dstStrideBytes) {
+    const int32_t cStride = ((yStride / 2) + 15) & ~15;
+    const int32_t cHeight = (height + 1) / 2;
+    const uint8_t* yPlane = src;
+    const uint8_t* vPlane = yPlane + static_cast<size_t>(yStride) * static_cast<size_t>(height);
+    const uint8_t* uPlane = vPlane + static_cast<size_t>(cStride) * static_cast<size_t>(cHeight);
+    uint8_t* dstRow = static_cast<uint8_t*>(dstVa);
+    for (int32_t y = 0; y < height; ++y, dstRow += dstStrideBytes) {
+        const uint8_t* yRow = yPlane + static_cast<size_t>(y) * static_cast<size_t>(yStride);
+        const uint8_t* vRow = vPlane + static_cast<size_t>(y >> 1) * static_cast<size_t>(cStride);
+        const uint8_t* uRow = uPlane + static_cast<size_t>(y >> 1) * static_cast<size_t>(cStride);
+        uint32_t* px = reinterpret_cast<uint32_t*>(dstRow);
+        for (int32_t x = 0; x < width; ++x) {
+            const int c = static_cast<int>(yRow[x]) - 16;
+            const int d = static_cast<int>(uRow[x >> 1]) - 128;
+            const int e = static_cast<int>(vRow[x >> 1]) - 128;
+            const int y298 = 298 * c + 128;
+            int r = (y298 + 409 * e) >> 8;
+            int g = (y298 - 100 * d - 208 * e) >> 8;
+            int b = (y298 + 516 * d) >> 8;
+            if (r < 0) r = 0; else if (r > 255) r = 255;
+            if (g < 0) g = 0; else if (g > 255) g = 255;
+            if (b < 0) b = 0; else if (b > 255) b = 255;
+            px[x] = 0xFF000000u | (static_cast<uint32_t>(b) << 16) |
+                    (static_cast<uint32_t>(g) << 8) | static_cast<uint32_t>(r);
+        }
     }
 }
 
@@ -438,6 +476,18 @@ int lock(const void* who, void* w, int32_t outstanding, Out* out, int32_t* dirty
     out->stride = hi.stride / bpp;
     out->format = req;
     out->bits = h.va;
+    if (req == kAndroidYv12) {
+        const int32_t yStride = (hi.width + 15) & ~15;
+        const int32_t cStride = ((yStride / 2) + 15) & ~15;
+        const int32_t cHeight = (hi.height + 1) / 2;
+        const size_t need = static_cast<size_t>(yStride) * static_cast<size_t>(hi.height) +
+                            static_cast<size_t>(cStride) * static_cast<size_t>(cHeight) * 2u;
+        if (e->yv12Scratch.size() < need) e->yv12Scratch.resize(need);
+        h.isYv12 = true;
+        h.yv12Stride = yStride;
+        out->stride = yStride;
+        out->bits = e->yv12Scratch.data();
+    }
     if (dirty) { dirty[0] = 0; dirty[1] = 0; dirty[2] = hi.width; dirty[3] = hi.height; }
     e->held = h;
     e->hasHeld = true;
@@ -478,6 +528,10 @@ int unlockAndPost(const void* who, void* w) {
     if (h.forceAlpha) {
         forceOpaque(h.va, h.width, h.height, h.stride);
         alphaUs = g_ops.nowUs() - u0;
+    } else if (h.isYv12 && !e->yv12Scratch.empty()) {
+        convertYv12ToRgba(e->yv12Scratch.data(), h.yv12Stride,
+                          h.va, h.width, h.height, h.stride);
+        alphaUs = (g_ops.nowUs() - u0);
     }
     if (h.path == PATH_DMABUF) {
         int erc = g_ops.dmaSync(h.fd, kSyncEnd | kSyncRw);

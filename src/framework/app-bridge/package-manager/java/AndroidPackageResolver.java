@@ -1418,15 +1418,27 @@ public final class AndroidPackageResolver {
                     return null;
                 }
             }
-            PackageParser.Package parsed = readManifest(identity.packageName, identity.codePath,
-                    before.versionCode(), true, false);
-            if (parsed == null || parsed.mSigningDetails.signatures == null
-                    || parsed.mSigningDetails.signatures.length != 1) {
-                return null;
+            byte[] preVerifiedSig = GmsModernMetadata.cachedVerifiedForeignSignerBytes(
+                    identity, before.versionCode());
+            PackageParser.Package parsed;
+            byte[] sigBytes;
+            if (preVerifiedSig != null) {
+                parsed = d2ReadManifest(identity.packageName, identity.codePath,
+                        before.versionCode(), false, identity.signerFingerprint);
+                if (parsed == null) return null;
+                sigBytes = preVerifiedSig;
+            } else {
+                parsed = d2ReadManifest(identity.packageName, identity.codePath,
+                        before.versionCode(), true, identity.signerFingerprint);
+                if (parsed == null || parsed.mSigningDetails.signatures == null
+                        || parsed.mSigningDetails.signatures.length != 1) {
+                    return null;
+                }
+                sigBytes = parsed.mSigningDetails.signatures[0].toByteArray();
             }
             if (!beforeCluster.equals(admittedApkStamp(canonicalCode))) return null;
             byte[] digest = java.security.MessageDigest.getInstance("SHA-256")
-                    .digest(parsed.mSigningDetails.signatures[0].toByteArray());
+                    .digest(sigBytes);
             StringBuilder signerHex = new StringBuilder();
             for (byte b : digest) signerHex.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
             if (!signerHex.toString().equals(identity.signerFingerprint)) return null;

@@ -422,6 +422,7 @@ OVERRIDES = {
  return i.packageName.equals("com.android.vending")&&!foreignSettings
      ?new com.android.server.pm.pkg.AndroidPackage(false):APK;}
  static com.android.server.pm.pkg.AndroidPackage readPinnedForeign(BmsInstallationIdentity i,long v,Runnable recheck){return read(i,recheck);}
+ static byte[] cachedVerifiedForeignSignerBytes(BmsInstallationIdentity i,long v){return null;}
  static boolean foreignSettings;
  static com.android.server.pm.pkg.AndroidPackage ownSettingsCandidate;
  static java.io.File committedBase(BmsInstallationIdentity i){

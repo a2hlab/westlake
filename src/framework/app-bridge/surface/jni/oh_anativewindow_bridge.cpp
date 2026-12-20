@@ -633,6 +633,9 @@ int aanw_query(const struct ANativeWindow* w, int what, int* value) {
         case NATIVE_WINDOW_DATASPACE:
             *value = 142671872; // ADATASPACE_SRGB (matches §7.9 ADisplay shim)
             return 0;
+        case 12 /* NATIVE_WINDOW_DEFAULT_DATASPACE */:
+            *value = 0;         // HAL_DATASPACE_UNKNOWN (lets Camera2 SurfaceUtils detect dataspace cleanly)
+            return 0;
         case NATIVE_WINDOW_MAX_BUFFER_COUNT:
             *value = 3;     // OH BufferQueue triple-buffer
             return 0;
@@ -1475,6 +1478,7 @@ extern "C" int32_t oh_sc_session_id(long long handle);          // surfacecontro
 extern "C" int     oh_sc_is_unbacked_child(long long handle);   // surfacecontrol_bridge.cpp
 extern "C" void*   oh_wm_get_native_window(int32_t sessionId);  // oh_scene_session_client.cpp
 extern "C" int     oh_sc_window_target(long long handle, int32_t* session, int32_t* alias);  // surfacecontrol_bridge.cpp
+extern "C" int     oh_sc_ensure_standalone_blast(long long handle, int32_t* outAlias);       // surfacecontrol_bridge.cpp
 
 // SurfaceControl -> the session's hwui-facing window, or a stamped layer's own
 // window.  A counted (B-4 layer) window comes with one reference for the caller
@@ -1504,8 +1508,19 @@ extern "C" void* oh_anw_from_surface_control(long long surfaceControlHandle) {
     }
     // A child layer (SurfaceView) carries only a guessed session -- the window's.
     // Its "window" would be the activity window's AdapterAnw: a second producer
-    // on it.  It has no OH surface of its own yet (graphics design X3, B-4).
+    // on it.  For standalone/reparented FX_SURFACE_BLAST layers (e.g. TikTok/ExoPlayer
+    // `new Surface(sc)`), lazily attach a dedicated B-4 layer surface so decoded frames
+    // render into their own OH surface and never hijack the main Activity window.
     if (kind == 2) {
+        int32_t standaloneAlias = 0;
+        if (oh_sc_ensure_standalone_blast(surfaceControlHandle, &standaloneAlias) == 1 && standaloneAlias > 0) {
+            void* lw = oh_wm_get_native_window(standaloneAlias);
+            if (lw) {
+                ALOGI("oh_anw_from_surface_control: sc=0x%{public}llx standalone BLAST -> alias=%{public}d anw=%{public}p",
+                      (unsigned long long)surfaceControlHandle, standaloneAlias, lw);
+                return lw;
+            }
+        }
         ALOGW("oh_anw_from_surface_control: sc=0x%{public}llx is a child layer without an OH surface "
               "(session %{public}d is the window's) - no window", (unsigned long long)surfaceControlHandle, session);
         return nullptr;

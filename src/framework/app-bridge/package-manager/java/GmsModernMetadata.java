@@ -205,6 +205,50 @@ final class GmsModernMetadata {
         }
         return result;
     }
+    /**
+     * Returns the single verified signing-certificate bytes for an already-verified foreign core
+     * cluster in FOREIGN_CACHE when the live APK cluster stamp still matches byte-for-byte.
+     * Avoids a redundant second 200+ MB SHA-256 pass in AndroidPackageResolver.parseAdmittedForeignCandidate
+     * within the same process after readPinnedForeign(..., skipVerify=false) has just verified it.
+     */
+    static byte[] cachedVerifiedForeignSignerBytes(BmsInstallationIdentity identity, long expectedVersionCode) {
+        if (identity == null || identity.codePath == null) return null;
+        String pin = GmsPackageTrust.corePin(identity.packageName);
+        if (pin == null || !pin.equals(identity.signerFingerprint)) return null;
+        File committed;
+        try {
+            committed = new File(identity.codePath).getCanonicalFile();
+        } catch (java.io.IOException unknown) {
+            return null;
+        }
+        File base = committedBase(identity);
+        File parseTarget = committed.isDirectory() ? committed : base;
+        String path = parseTarget.getAbsolutePath();
+        List<String> currentStamp;
+        try {
+            currentStamp = apkClusterStamp(parseTarget);
+        } catch (RuntimeException unreadable) {
+            return null;
+        }
+        String prefix = identity.leaseIdentity() + ":" + expectedVersionCode + ":" + path + ":";
+        synchronized (FOREIGN_CACHE) {
+            for (java.util.Map.Entry<String, CachedForeignPackage> ent : FOREIGN_CACHE.entrySet()) {
+                if (ent.getKey().startsWith(prefix)) {
+                    CachedForeignPackage cached = ent.getValue();
+                    if (currentStamp.equals(cached.apkStamp())) {
+                        android.content.pm.SigningDetails sd = cached.pkg().getSigningDetails();
+                        if (sd != null && sd.hasSignatures()) {
+                            android.content.pm.Signature[] sigs = sd.getSignatures();
+                            if (sigs != null && sigs.length == 1) {
+                                return sigs[0].toByteArray();
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return null;
+    }
     static AndroidPackage read(BmsInstallationIdentity identity,Runnable requireCurrent) {
         final Context context=parsingContext();
         File base=committedBase(identity);

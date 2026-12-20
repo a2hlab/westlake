@@ -520,7 +520,64 @@ def test_r4m_anw_consumer_usage_for_camera2():
     assert "case 10 /* NATIVE_WINDOW_CONSUMER_USAGE_BITS */:" in anw_cpp
     assert "case NATIVE_WINDOW_GET_CONSUMER_USAGE64: {" in anw_cpp
     assert "OH_OP_GET_USAGE" in anw_cpp
-    print("  [15/15] ANativeWindow CONSUMER_USAGE64 + CONSUMER_USAGE_BITS for Camera2 SurfaceUtils: PASS")
+    print("  [15/19] ANativeWindow CONSUMER_USAGE64 + CONSUMER_USAGE_BITS for Camera2 SurfaceUtils: PASS")
+
+
+def test_r4n_surfacecontrol_reparent_and_standalone_blast():
+    sc_cpp = (ROOT / "src/framework/app-bridge/surface/jni/surfacecontrol_bridge.cpp").read_text()
+    anw_cpp = (ROOT / "src/framework/app-bridge/surface/jni/oh_anativewindow_bridge.cpp").read_text()
+    owner_cpp = (ROOT / "src/framework/app-bridge/surface/jni/oh_window_owner.cpp").read_text()
+    assert '{ "nativeReparent", "(JJJ)V"' in sc_cpp
+    assert '{ "nativeSetDefaultBufferSize", "(JII)V"' in sc_cpp
+    assert '{ "nativeSetDestinationFrame", "(JJIIII)V"' in sc_cpp
+    assert "int oh_sc_ensure_standalone_blast(" in sc_cpp
+    assert "oh_sc_ensure_standalone_blast(" in anw_cpp
+    assert "kAndroidYv12 = 0x32315659" in owner_cpp
+    assert "convertYv12ToRgba(" in owner_cpp
+    print("  [16/19] SurfaceControl reparent/standalone BLAST + OH_AnwCpu YV12 video blit: PASS")
+
+
+def test_r4n_camera2_configure_streams_and_dataspace():
+    cam_java = (ROOT / "src/framework/app-bridge/camera/java/CameraDeviceUserAdapter.java").read_text()
+    anw_cpp = (ROOT / "src/framework/app-bridge/surface/jni/oh_anativewindow_bridge.cpp").read_text()
+    assert "public android.hardware.camera2.utils.OutputAndInputStreamIds configureStreams(" in cam_java
+    assert "beginConfigure();" in cam_java
+    assert "multiResConcurrentReadersStartInfo" in cam_java
+    assert "case 12 /* NATIVE_WINDOW_DEFAULT_DATASPACE */:" in anw_cpp
+    print("  [17/19] CameraDeviceUserAdapter.configureStreams/CaptureResultExtras + ANW DEFAULT_DATASPACE: PASS")
+
+
+def test_r4n_gms_d2_foreign_cache_and_provider_trim():
+    apr = (ROOT / "src/framework/app-bridge/package-manager/java/AndroidPackageResolver.java").read_text()
+    gpd = (ROOT / "src/framework/app-bridge/package-manager/java/GmsProviderDirectory.java").read_text()
+    gmm = (ROOT / "src/framework/app-bridge/package-manager/java/GmsModernMetadata.java").read_text()
+    gpq = (ROOT / "src/framework/app-bridge/package-manager/java/GmsPackageQueries.java").read_text()
+    m_fc = re.search(r"private static ForeignCandidate parseAdmittedForeignCandidate\(.*?\n    \}", apr, re.S)
+    assert m_fc is not None, "parseAdmittedForeignCandidate not found"
+    fc_flat = " ".join(m_fc.group(0).split())
+    assert "d2ReadManifest(identity.packageName, identity.codePath, before.versionCode(), true, identity.signerFingerprint)" in fc_flat
+    assert "GmsModernMetadata.cachedVerifiedForeignSignerBytes(" in fc_flat
+    assert "static byte[] cachedVerifiedForeignSignerBytes(" in gmm
+    assert "gms-d2-core-prewarm-" in gpq
+    assert "private static boolean authorityMatches(String rawAuthority, String target)" in gpd
+    assert "part.trim()" in gpd
+    assert "populateAdmittedCoreEntries(" in gpd
+    print("  [18/19] GMS D2 parallel core prewarm + cachedVerifiedForeignSignerBytes + provider trim/batch: PASS")
+
+
+def test_r4n_media_codec_sw_avc_encoder_and_hw_probe():
+    mc_cpp = (ROOT / "src/framework/app-bridge/media/jni/oh_media_codec.cpp").read_text()
+    enc_h = (ROOT / "src/framework/app-bridge/media/jni/oh_avc_encoder.h").read_text()
+    enc_cpp = (ROOT / "src/framework/app-bridge/media/jni/oh_avc_encoder.cpp").read_text()
+    build_sh = (ROOT / "build/inner/app-bridge/compile_oh_media_bridge.sh").read_text()
+    assert "probeHardwareDecoderCreatable(" in mc_cpp
+    assert 'GetCapabilityByCategory(mime, false, 1)' in mc_cpp
+    assert '"c2.oh.avc.encoder"' in mc_cpp
+    assert "matchSwVideoEncoder(" in mc_cpp
+    assert "class AvcSoftEncoder" in enc_h
+    assert "ih264e_api_function" in enc_cpp
+    assert "libavcenc.a" in build_sh
+    print("  [19/19] MediaCodec HW decoder probe/SW fallback + c2.oh.avc.encoder (libavcenc): PASS")
 
 
 def main():
@@ -545,6 +602,10 @@ def main():
     test_r4m_activity_manager_null_receiver_guards()
     test_r4m_surfacecontrol_no_main_window_hijack()
     test_r4m_anw_consumer_usage_for_camera2()
+    test_r4n_surfacecontrol_reparent_and_standalone_blast()
+    test_r4n_camera2_configure_streams_and_dataspace()
+    test_r4n_gms_d2_foreign_cache_and_provider_trim()
+    test_r4n_media_codec_sw_avc_encoder_and_hw_probe()
     print(f"{NAME}: PASS")
     return 0
 

@@ -63,6 +63,7 @@ extern "C" void oh_wm_detach_layer_surface_async(int32_t alias);
 // B-4: a layer surface's whole state -- its container's place, size, z (D-2) and alpha / visibility (the container
 // factors, composed with the BLAST layer's own and the owner window's) -- as one ordered, versioned update
 // (oh_scene_session_client.cpp setLayerState; PR-B review B3 / B4).  0 applied, 1 stale (dropped), -1 no layer.
+extern "C" int32_t oh_wm_attach_layer_surface(int32_t owner, const char* name, int32_t w, int32_t h, int32_t subLayer);
 extern "C" int32_t oh_wm_set_layer_state(int32_t alias, uint64_t version, uint32_t mask, float x, float y, float w,
                                          float h, float containerAlpha, int32_t containerVisible, int32_t subLayer,
                                          float alpha, int32_t visible);
@@ -196,6 +197,7 @@ struct LayerPlace {
     float alpha = 1.0f;
     bool hasVisible = false;
     bool visible = true;
+    bool autoHidden = false;   // hidden solely because standalone BLAST was unparented / reparented to null
     float sx = 1.0f, sy = 1.0f;
 };
 std::unordered_map<uint64_t, LayerPlace> g_layerPlace;
@@ -472,6 +474,10 @@ struct PendingGeometry {
     // PR-B review B5: Transaction.setMatrix's scale (dsdx, dsdy) -- a container's display-to-buffer scale.
     bool  hasMatrix = false;
     float sx = 1.0f, sy = 1.0f;
+    // Transaction.reparent(sc, newParent) -- moves a layer to a new parent (or detaches when reparentToNull).
+    bool     hasReparent = false;
+    bool     reparentToNull = false;
+    uint64_t newParentIdentity = 0;
 };
 
 struct OhTransaction {
@@ -596,6 +602,11 @@ void SC_nativeMergeTransaction(JNIEnv* /*env*/, jclass /*clazz*/, jlong txH, jlo
         if (src.hasMatrix) {
             dst.hasMatrix = true;
             dst.sx = src.sx; dst.sy = src.sy;
+        }
+        if (src.hasReparent) {
+            dst.hasReparent = true;
+            dst.reparentToNull = src.reparentToNull;
+            dst.newParentIdentity = src.newParentIdentity;
         }
     }
     other->pending.clear();
@@ -836,6 +847,56 @@ void SC_nativeSetFlags(JNIEnv* /*env*/, jclass /*clazz*/, jlong txH, jlong scH,
     }
 }
 
+void SC_nativeReparent(JNIEnv* /*env*/, jclass /*clazz*/, jlong txH, jlong scH, jlong newParentH)
+{
+    NoteAdaptedCall("nativeReparent");
+    auto* tx = AsTx(txH);
+    std::lock_guard<std::mutex> lock(g_liveLock);
+    auto* sc = LiveScLocked(scH);
+    if (tx == nullptr || sc == nullptr || sc->sessionAttached) return;
+    if (newParentH == 0) {
+        auto& g = PendingFor(tx, sc);
+        g.hasReparent = true;
+        g.reparentToNull = true;
+        g.newParentIdentity = 0;
+        return;
+    }
+    const OhSurfaceControl* parent = LiveScLocked(newParentH);
+    if (parent == nullptr || parent->identity == sc->identity) return;
+    auto& g = PendingFor(tx, sc);
+    g.hasReparent = true;
+    g.reparentToNull = false;
+    g.newParentIdentity = parent->identity;
+}
+
+void SC_nativeSetDestinationFrame(JNIEnv* /*env*/, jclass /*clazz*/, jlong txH, jlong scH,
+                                  jint l, jint t, jint r, jint b)
+{
+    NoteAdaptedCall("nativeSetDestinationFrame");
+    auto* tx = AsTx(txH);
+    std::lock_guard<std::mutex> lock(g_liveLock);
+    auto* sc = LiveScLocked(scH);
+    if (tx == nullptr || sc == nullptr || r <= l || b <= t) return;
+    const float fx = static_cast<float>(l);
+    const float fy = static_cast<float>(t);
+    auto& g = PendingFor(tx, sc);
+    g.hasRect = true;
+    g.x = fx;
+    g.y = fy;
+    g.w = static_cast<float>(r - l);
+    g.h = static_cast<float>(b - t);
+    g.hasPos = true;
+    g.px = fx;
+    g.py = fy;
+    g.clearCrop = false;
+    g.floatCrop = false;
+    g.hasCrop = true;
+    g.cl = 0.0f;
+    g.ct = 0.0f;
+    g.cw = g.w;
+    g.ch = g.h;
+}
+
 // The setLayerState mask bits (oh_scene_session_client.h OhSceneSessionClient::kLayer*; the C face carries ints).
 constexpr uint32_t kLayerRect = 1u << 0;
 constexpr uint32_t kLayerContainerAlpha = 1u << 1;
@@ -870,7 +931,22 @@ void KeepLayerStateLocked(uint64_t identity, const PendingGeometry& g)
     if (g.hasMatrix) { p.sx = g.sx; p.sy = g.sy; }
     if (g.hasLayer) { p.hasZ = true; p.z = g.z; }
     if (g.hasAlpha) { p.hasAlpha = true; p.alpha = g.alpha; }
-    if (g.hasVisible) { p.hasVisible = true; p.visible = g.visible; }
+    if (g.hasVisible) { p.hasVisible = true; p.visible = g.visible; p.autoHidden = false; }
+}
+
+// Under g_liveLock: find a live copy of `identity`, preferring a resolved/attached one.
+OhSurfaceControl* FindLiveByIdentityLocked(uint64_t identity)
+{
+    if (identity == 0) return nullptr;
+    OhSurfaceControl* found = nullptr;
+    for (OhSurfaceControl* o : g_live) {
+        if (o->magic != kScMagic || o->identity != identity) continue;
+        if (found == nullptr || (o->sessionAttached && !found->sessionAttached)
+                || (o->ownerResolved && !found->ownerResolved)) {
+            found = o;
+        }
+    }
+    return found;
 }
 
 // Under g_liveLock: the stamped BLAST child of a container identity, or nullptr.
@@ -882,9 +958,36 @@ const OhSurfaceControl* StampedChildLocked(uint64_t containerIdentity)
     return nullptr;
 }
 
+// Under g_liveLock: every stamped BLAST descendant of `containerIdentity` (children and grandchildren,
+// deduplicated by layerAlias) so a SurfaceView geometry update reaches both its own BLAST layer and
+// any player BLAST SurfaceControl reparented under the SurfaceView or its BLAST layer.
+void CollectStampedDescendantsLocked(uint64_t containerIdentity, std::vector<const OhSurfaceControl*>& out)
+{
+    if (containerIdentity == 0) return;
+    auto pushUnique = [&](const OhSurfaceControl* o) {
+        for (const OhSurfaceControl* existing : out) {
+            if (existing->layerAlias == o->layerAlias) return;
+        }
+        out.push_back(o);
+    };
+    std::vector<uint64_t> directChildIds;
+    for (const OhSurfaceControl* o : g_live) {
+        if (o->magic != kScMagic || o->parentIdentity != containerIdentity) continue;
+        if (o->layerAlias > 0) pushUnique(o);
+        directChildIds.push_back(o->identity);
+    }
+    for (uint64_t cid : directChildIds) {
+        for (const OhSurfaceControl* o : g_live) {
+            if (o->magic == kScMagic && o->layerAlias > 0 && o->parentIdentity == cid) {
+                pushUnique(o);
+            }
+        }
+    }
+}
+
 // Under g_liveLock: a stamped BLAST layer's surface state under the next version -- its container's place, its size
-// (the crop, the buffer size) times the container's scale, z and factors (by the parent's identity), and its own
-// alpha / visibility.  SurfaceView places the BLAST layer at (0, 0) of its container, so its own rect is not used.
+// (the crop, the buffer size) times the container's scale, z and factors (by the parent's identity, walking up
+// ancestors when reparented onto a SurfaceView's BLAST/child layer), and its own alpha / visibility.
 LayerStateUpdate LayerStateLocked(const OhSurfaceControl* layer)
 {
     LayerStateUpdate u;
@@ -896,6 +999,14 @@ LayerStateUpdate LayerStateLocked(const OhSurfaceControl* layer)
         if (own->second.hasVisible) { u.mask |= kLayerVisible; u.visible = own->second.visible; }
     }
     auto box = layer->parentIdentity != 0 ? g_layerPlace.find(layer->parentIdentity) : g_layerPlace.end();
+    if (box == g_layerPlace.end() && layer->parentIdentity != 0) {
+        const OhSurfaceControl* anc = FindLiveByIdentityLocked(layer->parentIdentity);
+        for (int hop = 0; hop < 2 && anc != nullptr && !anc->sessionAttached && anc->parentIdentity != 0; ++hop) {
+            box = g_layerPlace.find(anc->parentIdentity);
+            if (box != g_layerPlace.end()) break;
+            anc = FindLiveByIdentityLocked(anc->parentIdentity);
+        }
+    }
     if (box != g_layerPlace.end()) {
         const LayerPlace& p = box->second;
         float effW = (p.hasCrop && p.w > 0.0f) ? p.w : static_cast<float>(layer->width);
@@ -910,6 +1021,17 @@ LayerStateUpdate LayerStateLocked(const OhSurfaceControl* layer)
         if (p.hasAlpha) { u.mask |= kLayerContainerAlpha; u.containerAlpha = p.alpha; }
         if (p.hasVisible) { u.mask |= kLayerContainerVisible; u.containerVisible = p.visible; }
         if (p.hasZ) { u.mask |= kLayerSubLayer; u.subLayer = p.z; }
+    } else if (own != g_layerPlace.end() && (own->second.hasCrop || own->second.hasPos)) {
+        const LayerPlace& q = own->second;
+        float ow = (q.hasCrop && q.w > 0.0f) ? q.w : static_cast<float>(layer->width);
+        float oh = (q.hasCrop && q.h > 0.0f) ? q.h : static_cast<float>(layer->height);
+        if (ow > 0.0f && oh > 0.0f) {
+            u.mask |= kLayerRect;
+            u.x = q.x + (q.hasCrop ? q.cl * q.sx : 0.0f);
+            u.y = q.y + (q.hasCrop ? q.ct * q.sy : 0.0f);
+            u.w = ow * q.sx;
+            u.h = oh * q.sy;
+        }
     }
     return u;
 }
@@ -919,6 +1041,34 @@ void SendLayerState(const LayerStateUpdate& u)
 {
     oh_wm_set_layer_state(u.alias, u.version, u.mask, u.x, u.y, u.w, u.h, u.containerAlpha,
                           u.containerVisible ? 1 : 0, u.subLayer, u.alpha, u.visible ? 1 : 0);
+}
+
+void SC_nativeSetDefaultBufferSize(JNIEnv* /*env*/, jclass /*clazz*/, jlong scH, jint width, jint height)
+{
+    NoteAdaptedCall("nativeSetDefaultBufferSize");
+    if (width <= 0 || height <= 0) return;
+    LayerStateUpdate replay;
+    bool hasReplay = false;
+    {
+        std::lock_guard<std::mutex> lock(g_liveLock);
+        auto* sc = LiveScLocked(scH);
+        if (sc == nullptr) return;
+        const uint64_t identity = sc->identity;
+        for (OhSurfaceControl* o : g_live) {
+            if (o->magic == kScMagic && o->identity == identity) {
+                o->width = width;
+                o->height = height;
+            }
+        }
+        if (sc->layerAlias > 0) {
+            replay = LayerStateLocked(sc);
+            hasReplay = (replay.mask != 0);
+        }
+    }
+    if (hasReplay) {
+        SendLayerState(replay);
+        oh_rs_flush_transaction();
+    }
 }
 
 // AOSP 17 added the oneWay flag: SurfaceControl.nativeApplyTransaction(long,
@@ -952,7 +1102,8 @@ void ApplyTransaction(OhTransaction* tx)
         for (auto& entry : tx->pending) {
             const uint64_t identity = entry.first;
             PendingGeometry& g = entry.second;
-            if (!g.hasRect && !g.clearCrop && !g.hasAlpha && !g.hasVisible && !g.hasLayer && !g.hasMatrix) continue;
+            if (!g.hasRect && !g.clearCrop && !g.hasAlpha && !g.hasVisible && !g.hasLayer && !g.hasMatrix
+                    && !g.hasReparent) continue;
             OhSurfaceControl* key = g.hint;
             OhSurfaceControl* sc = nullptr;
             if (key != nullptr && g_live.count(key) != 0 && key->magic == kScMagic && key->identity == identity) {
@@ -972,25 +1123,76 @@ void ApplyTransaction(OhTransaction* tx)
                     continue;
                 }
             }
+            // Handle reparent(sc, newParent) before keeping/computing layer state so the new parent's
+            // geometry, z-order and visibility take effect in the same apply().
+            if (g.hasReparent && !sc->sessionAttached) {
+                if (g.reparentToNull) {
+                    for (auto* o : g_live) {
+                        if (o->magic == kScMagic && o->identity == identity) {
+                            o->hasParent = false;
+                            o->parentIdentity = 0;
+                            o->ownerResolved = false;
+                            o->ownerIdentity = 0;
+                        }
+                    }
+                    if (sc->layerAlias > 0 && !g.hasVisible) {
+                        LayerPlace& p = g_layerPlace[identity];
+                        p.hasVisible = true;
+                        p.visible = false;
+                        p.autoHidden = true;
+                    }
+                } else if (g.newParentIdentity != 0) {
+                    const OhSurfaceControl* newParent = FindLiveByIdentityLocked(g.newParentIdentity);
+                    if (newParent != nullptr) {
+                        for (auto* o : g_live) {
+                            if (o->magic == kScMagic && o->identity == identity) {
+                                o->hasParent = true;
+                                o->parentIdentity = newParent->identity;
+                                if (newParent->ownerResolved) {
+                                    o->ownerWindow = newParent->ownerWindow;
+                                    o->ownerResolved = true;
+                                    o->ownerIdentity = newParent->ownerIdentity;
+                                }
+                            }
+                        }
+                        if (sc->layerAlias > 0 && !g.hasVisible) {
+                            auto itOwn = g_layerPlace.find(identity);
+                            if (itOwn != g_layerPlace.end() && itOwn->second.autoHidden) {
+                                itOwn->second.visible = true;
+                                itOwn->second.autoHidden = false;
+                            }
+                        }
+                    }
+                }
+            }
             // B-4: a child layer's state is kept by identity whether or not its layer surface exists yet: the
             // stamp replays it (PR-B review B4).  A stamped BLAST layer is its layer surface's node, and a SurfaceView
-            // container with a stamped BLAST child carries that node's place, size, z and container factors; either
-            // way the layer surface gets its whole state, at the next version (one update per layer surface and
+            // container with stamped BLAST descendants carries their place, size, z and container factors; either
+            // way each layer surface gets its whole state, at the next version (one update per layer surface and
             // apply: the last one, which holds everything).
             if (sc->hasParent && !sc->sessionAttached) KeepLayerStateLocked(sc->identity, g);
+            else if ((sc->layerAlias > 0 || sc->layerKind == kLayerBlast) && !sc->sessionAttached) KeepLayerStateLocked(sc->identity, g);
             const OhSurfaceControl* layer = sc->layerAlias > 0 ? sc
                     : (IsUnbackedChild(sc) ? StampedChildLocked(sc->identity) : nullptr);
+            std::vector<const OhSurfaceControl*> layers;
             if (layer != nullptr) {
-                Commit lc{ layer->layerAlias, PendingGeometry{} };
-                lc.layer = true;
-                lc.ls = LayerStateLocked(layer);
-                bool merged = false;
-                for (Commit& c : commits) {
-                    if (c.layer && c.sessionId == lc.sessionId) { c.ls = lc.ls; merged = true; }
+                layers.push_back(layer);
+                if (!sc->sessionAttached) CollectStampedDescendantsLocked(sc->identity, layers);
+            }
+            if (!layers.empty()) {
+                for (const OhSurfaceControl* targetLayer : layers) {
+                    Commit lc{ targetLayer->layerAlias, PendingGeometry{} };
+                    lc.layer = true;
+                    lc.ls = LayerStateLocked(targetLayer);
+                    bool merged = false;
+                    for (Commit& c : commits) {
+                        if (c.layer && c.sessionId == lc.sessionId) { c.ls = lc.ls; merged = true; }
+                    }
+                    if (!merged) commits.push_back(lc);
                 }
-                if (!merged) commits.push_back(lc);
                 continue;
             }
+            if (g.hasReparent && !g.hasRect && !g.clearCrop && !g.hasAlpha && !g.hasVisible) continue;
             if (sc->sessionId <= 0) continue;
             if (g.clearCrop) {
                 g.hasRect = g.hasPos && sc->width > 0 && sc->height > 0;
@@ -1160,6 +1362,12 @@ const JNINativeMethod kMethods[] = {
       reinterpret_cast<void*>(SC_nativeSetMatrix) },
     { "nativeSetFlags", "(JJII)V",
       reinterpret_cast<void*>(SC_nativeSetFlags) },
+    { "nativeReparent", "(JJJ)V",
+      reinterpret_cast<void*>(SC_nativeReparent) },
+    { "nativeSetDefaultBufferSize", "(JII)V",
+      reinterpret_cast<void*>(SC_nativeSetDefaultBufferSize) },
+    { "nativeSetDestinationFrame", "(JJIIII)V",
+      reinterpret_cast<void*>(SC_nativeSetDestinationFrame) },
 };
 
 } // namespace
@@ -1404,7 +1612,81 @@ int oh_sc_window_target(long long handle, int32_t* session, int32_t* alias)
     return 0;
 }
 
-// B-4 phase 0.  The window session that owns the layer, resolved through an attached ancestor (see
+// Standalone / reparented FX_SURFACE_BLAST lazy B-4 layer-surface attach (used by
+// oh_anw_from_surface_control when apps like TikTok/ExoPlayer call `new Surface(sc)` directly on
+// an FX_SURFACE_BLAST SurfaceControl without going through BLASTBufferQueue).
+// Returns 1 with *outAlias > 0 if the layer now has its own B-4 layer surface, else 0.
+// Never hands back the main Activity window.
+extern "C" __attribute__((visibility("default")))
+int oh_sc_ensure_standalone_blast(long long handle, int32_t* outAlias)
+{
+    if (outAlias != nullptr) *outAlias = 0;
+    if (handle == 0) return 0;
+    auto* sc = reinterpret_cast<OhSurfaceControl*>(static_cast<jlong>(handle));
+    int32_t owner = -1;
+    int32_t w = 0;
+    int32_t h = 0;
+    int32_t subLayer = -2;
+    uint64_t identity = 0;
+    std::string name;
+    bool unparented = false;
+    {
+        std::lock_guard<std::mutex> lock(g_liveLock);
+        if (g_live.count(sc) == 0 || sc->magic != kScMagic) return 0;
+        if (sc->layerAlias > 0) {
+            if (outAlias != nullptr) *outAlias = sc->layerAlias;
+            return 1;
+        }
+        if (sc->sessionAttached || sc->layerKind != kLayerBlast) return 0;
+        if (sc->hasParent && !sc->ownerResolved) return 0;
+        owner = sc->ownerResolved ? sc->ownerWindow : sc->sessionId;
+        unparented = !sc->hasParent;
+        w = sc->width > 0 ? sc->width : 1080;
+        h = sc->height > 0 ? sc->height : 1920;
+        identity = sc->identity;
+        name = sc->name.empty() ? "StandaloneBLAST" : sc->name;
+        if (sc->parentIdentity != 0) {
+            uint64_t pid = sc->parentIdentity;
+            for (int hop = 0; hop < 3 && pid != 0; ++hop) {
+                auto it = g_layerPlace.find(pid);
+                if (it != g_layerPlace.end() && it->second.hasZ) {
+                    subLayer = it->second.z;
+                    break;
+                }
+                const OhSurfaceControl* anc = FindLiveByIdentityLocked(pid);
+                if (anc == nullptr || anc->sessionAttached || anc->parentIdentity == pid) break;
+                pid = anc->parentIdentity;
+            }
+        }
+        if (unparented) {
+            auto& p = g_layerPlace[identity];
+            if (!p.hasVisible) {
+                p.hasVisible = true;
+                p.visible = false;
+                p.autoHidden = true;
+            }
+        }
+    }
+    if (owner <= 0) owner = oh_wm_get_last_session();
+    if (owner <= 0) return 0;
+    const int32_t alias = oh_wm_attach_layer_surface(owner, name.c_str(), w, h, subLayer);
+    if (alias <= 0) return 0;
+    const int rc = oh_sc_attach_layer(handle, identity, alias);
+    if (rc != 0) {
+        oh_wm_detach_layer_surface_async(alias);
+        const int32_t existing = oh_sc_layer_alias_for(handle, identity);
+        if (existing > 0) {
+            if (outAlias != nullptr) *outAlias = existing;
+            return 1;
+        }
+        return 0;
+    }
+    SCB_LOGI(SCB_TAG ": standalone BLAST '%{public}s' attached layer alias=%{public}d owner=%{public}d "
+             "%{public}dx%{public}d subLayer=%{public}d%{public}s",
+             name.c_str(), alias, owner, w, h, subLayer, unparented ? " (auto-hidden until reparent)" : "");
+    if (outAlias != nullptr) *outAlias = alias;
+    return 1;
+}
 // OhSurfaceControl::ownerResolved), or -1 when it is unresolved (only a guess) or the handle is not one of
 // ours -- fail closed.  Quiet on a foreign handle.
 extern "C" __attribute__((visibility("default")))

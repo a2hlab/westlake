@@ -1738,6 +1738,9 @@ def build_resolver_harness(res_src: str) -> str:
         "        if (!f.isFile()) throw new IllegalStateException(\"missing apk \" + codePath);\n"
         "        return Collections.singletonList(new ApkMemberStamp(codePath + \":\" + f.length() + \":\" + f.lastModified()));\n"
         "    }\n"
+        "    private static PackageParser.Package d2ReadManifest(String bundle, String path, long version, boolean verifySigning, String bmsFingerprint) {\n"
+        "        return readManifest(bundle, path, version, verifySigning, false);\n"
+        "    }\n"
         "    private static PackageParser.Package readManifest(String bundle, String path, long version, boolean verifySigning, boolean fullVersion) {\n"
         "        PackageParser.Package p = apkFixtures.get(path);\n"
         "        if (p == null || !bundle.equals(p.packageName)) return null;\n"
@@ -1833,6 +1836,10 @@ def build_modern_metadata_harness(modern_src: str) -> str:
         modern_src,
         "static AndroidPackage readPinnedForeign(BmsInstallationIdentity identity, long expectedVersionCode, Runnable requireCurrent)",
     )
+    cached_sig = extract_method(
+        modern_src,
+        "static byte[] cachedVerifiedForeignSignerBytes(BmsInstallationIdentity identity, long expectedVersionCode)",
+    )
     return (
         "package adapter.packagemanager;\n"
         "import android.content.Context;\n"
@@ -1873,6 +1880,8 @@ def build_modern_metadata_harness(modern_src: str) -> str:
         + cluster_stamp
         + "\n"
         + read_pinned
+        + "\n"
+        + cached_sig
         + "\n}\n"
     )
 
@@ -2029,6 +2038,7 @@ public class ParsedPackage extends AndroidPackageHidden {
     public android.content.pm.SigningDetails signingDetails;
     public String getPackageName() { return packageName; }
     public void setSigningDetails(android.content.pm.SigningDetails s) { this.signingDetails = s; }
+    @Override public android.content.pm.SigningDetails getSigningDetails() { return signingDetails; }
     public void hideAsFinal() {}
 }
 """,
@@ -2376,6 +2386,7 @@ public class AndroidPackage {
     public boolean forceQueryable = false;
     public int targetSdk = 35;
     public long getLongVersionCode() { return longVersionCode; }
+    public android.content.pm.SigningDetails getSigningDetails() { return null; }
     public Set<String> getQueriesPackages() { return queries; }
     public Set<String> getRequestedPermissions() { return permissions; }
     public Set<String> getProtectedBroadcasts() { return protectedBroadcasts; }
