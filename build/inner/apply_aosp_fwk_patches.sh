@@ -89,11 +89,11 @@ apply_aosp_fwk_patches() {
     sig=$( { for rel in "${FWK_PATCHES[@]}"; do cat "$ADAPTER_ROOT/src/aosp_patches/$rel" 2>/dev/null; done
              for rel in "${FWK_COPIES[@]}"; do cat "$ADAPTER_ROOT/${rel%%|*}" 2>/dev/null; done
            } | md5sum | awk '{print $1}')
-    local targets_manifest="$ADAPTER_ROOT/build/inner/aosp_fwk/aosp-fwk-fb6bbb9e.sha256"
+    local targets_manifest="$ADAPTER_ROOT/build/inner/aosp_fwk/aosp-fwk-32b53a81.sha256"
     local activity_thread="frameworks/base/core/java/android/app/ActivityThread.java"
     local patch_targets manifest_content manifest_identity
     local -r manifest_count=19
-    if [ "$sig" != "fb6bbb9e6c1d3b99685afa24cba91a7e" ]; then
+    if [ "$sig" != "32b53a818c8313f5553c3be01b3bc26b" ]; then
         log_warn "fwk-java FAIL: patch inputs do not match the pinned target manifest"
         return 1
     fi
@@ -192,6 +192,8 @@ apply_aosp_fwk_patches() {
                         "$activity_thread:38b1a1cf9b44fc33c2ec76127fc79f91c670eb3f11690603a13ec5fd49642efb")
                             [ "$prior_marker" = "d64a94dbb58c01943b47e29f5d255feb" ] || return 1
                             migration=ActivityThread-m403-gate-migration.patch ;;
+                        frameworks/base/core/java/android/app/ContextImpl.java:fc097ebd825e5a9df7f956b225aa28839a98c6dd6ef76ae37feac9b43ad5a448)
+                            migration=ContextImpl-d2-redacted-placeholder-migration.patch ;;
                         frameworks/base/core/java/android/app/ContextImpl.java:0bd60b9c070b35a3dd773cac17ddd49e7fe7864a01dc5181d6bc392b58a3a1ac)
                             migration=ContextImpl-d2-enablement-migration.patch ;;
                         frameworks/base/core/java/android/app/ContextImpl.java:bf6decf7370161fcca619edaba2732b96b06d22a8200b802b07fd6323ee46ff5)
@@ -215,7 +217,12 @@ apply_aosp_fwk_patches() {
                     case "$migration" in
                         ContextImpl-d2-recovery-migration.patch)
                             patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
-                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-enablement-migration.patch" || return 1 ;;
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-enablement-migration.patch" || return 1
+                            patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-placeholder-migration.patch" || return 1 ;;
+                        ContextImpl-d2-enablement-migration.patch)
+                            patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-placeholder-migration.patch" || return 1 ;;
                         PermissionManager-d2-frame-migration.patch|PermissionManager-d2-frame-r1-migration.patch)
                             patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
                                 < "$ADAPTER_ROOT/build/inner/aosp_fwk/PermissionManager-d2-r3-poison.patch" || return 1 ;;

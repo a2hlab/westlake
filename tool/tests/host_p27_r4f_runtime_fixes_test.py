@@ -606,7 +606,132 @@ def test_r4o_same_app_multiprocess_binder_wiring():
     assert "SameAppSubProcessManager.appendPeerRunningAppProcesses(" in am_java
     assert "public static void bindSubProcessApplication(" in asb_java
     assert "public interface RemoteSameAppResolver" in cpr_java
-    print("  [20/20] Same-APK multi-process spawn, SO_PEERCRED binder & provider wiring: PASS")
+    print("  [20/21] Same-APK multi-process spawn, SO_PEERCRED binder & provider wiring: PASS")
+
+
+def test_r4p_gms_d2_startup_and_cache_fixes(javac: str, java: str):
+    apr = (ROOT / "src/framework/app-bridge/package-manager/java/AndroidPackageResolver.java").read_text()
+    gmm = (ROOT / "src/framework/app-bridge/package-manager/java/GmsModernMetadata.java").read_text()
+    gpq = (ROOT / "src/framework/app-bridge/package-manager/java/GmsPackageQueries.java").read_text()
+    gpd = (ROOT / "src/framework/app-bridge/package-manager/java/GmsProviderDirectory.java").read_text()
+
+    # 1. AndroidPackageResolver caches admitted isolated splits keyed by epochs + canonicalDir + full cluster stamp
+    assert "sAdmittedIsolatedSplits" in apr
+    assert "applyAdmittedIsolatedSplits(" in apr
+    assert 'String key = parseEpoch + "|" + isoEpoch + "|" + canonicalDir + "|" + clusterStamp;' in apr
+    assert "if (s.failure == null)" in apr
+
+    # 2. GmsPackageQueries uses PREWARMED_FOREIGN_CORES for opportunistic prewarm Loop 1 and visibleEntry() in loops
+    assert "PREWARMED_FOREIGN_CORES" in gpq
+    assert "private boolean visibleEntry(String name)" in gpq
+    assert "for(String name:entries.keySet())if(visibleEntry(name))result.add(name);" in gpq
+
+    # 3. GmsProviderDirectory + GmsM403Runtime verify own committed identity+enabled atomically
+    #    before and after publishContentProviders batch with fail-closed rollback on failure
+    gmr = (ROOT / "src/framework/app-bridge/core/java/GmsM403Runtime.java").read_text()
+    ama = (ROOT / "src/framework/app-bridge/activity/java/ActivityManagerAdapter.java").read_text()
+    assert "private static void requireOwnCommittedEnabled(BmsInstallationIdentity identity)" in gpd
+    assert "requireOwnCommittedEnabled(view.self);" in gpd
+    assert "public static void verifyPublishBatchCommit()" in gpd
+    assert "requireOwnCommittedEnabled(batch.ownIdentity);" in gpd
+    assert "boolean visibleInSnapshot(String name)" in gpq
+    assert "public static void beginPublishBatch()" in gmr
+    assert "public static void endPublishBatch(boolean verifyCurrent)" in gmr
+    assert "GmsM403Runtime.beginPublishBatch();" in ama
+    assert "GmsM403Runtime.endPublishBatch(true);" in ama
+    assert "GmsProviderDirectory.verifyPublishBatchCommit();" in ama
+    assert "ContentProviderRegistry.getInstance().removeProvider(a);" in ama
+
+    # 3b. Pure file-stamp ZIP ABI cache in deriveAbiFromApk + legacy pre-SDK-35 GSF migrated provider handling
+    assert "private static final ConcurrentHashMap<String, String> sApkZipAbiCache =" in apr
+    assert 'apkPath + "|" + len + "|" + mtime + "|" + java.util.Arrays.toString(abis)' in apr
+    assert "boolean legacyGsfMigratedProvider = android.os.Build.VERSION.SDK_INT >= 35" in gpd
+    assert "gsfPin != null && gsfPin.equals(e.identity.signerFingerprint)" in gpd
+
+    # 3c. BMS ReadStoredBundle fast linear top-level map stripper + live SQLite SHA-256 + DB/WAL/SHM stamp memo
+    bds_patch = (
+        ROOT
+        / "src/ohos_patches/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_storage.gms-m403-gsf-self.h.patch"
+    ).read_text()
+    assert "rdbDataManager_->QueryData(name, value)" in bds_patch
+    assert "SHA256(reinterpret_cast<const unsigned char *>(value.data()), value.size(), digest.data())" in bds_patch
+    assert "it->second.rawSize == value.size() && it->second.sha256 == digest" in bds_patch
+    assert "std::memcmp(out.shmHdr.data(), out.shmHdr.data() + 48, 48) != 0" in bds_patch
+    assert 'dbPath + ".adapter-restore-bound"' in bds_patch
+    assert "if (!closedRoot) return false;" in bds_patch
+    assert 'k == "baseAbilityInfos"' in bds_patch
+    assert "json.is_discarded() || info.FromJson(json) != ERR_OK || info.GetBundleName() != name" in bds_patch
+
+    # 3d. GmsManifestDirectory targetPkg filter + own-package action prefilter
+    gmd = (ROOT / "src/framework/app-bridge/package-manager/java/GmsManifestDirectory.java").read_text()
+    assert "if(targetPkg==null&&intent.getComponent()!=null)targetPkg=intent.getComponent().getPackageName();" in gmd
+    assert 'throw new SecurityException("Receiver declaration/action not present");' in gmd
+
+    # 4. Behavioral javac/java check of GmsModernMetadata Configuration cache-key sanitizer
+    m_san = re.search(
+        r'String cfgKey = String\.valueOf\(context\.getResources\(\)\.getConfiguration\(\)\);.*?cfgKey = cfgKey\.replaceAll\(" s\\\\\.\\\\d\+", ""\);',
+        gmm,
+        re.S,
+    )
+    assert m_san is not None, "GmsModernMetadata Configuration sanitizer not found"
+    assert gmm.count('cfgKey.indexOf(" winConfig={")') == 2, (
+        "Both readPinnedForeign() and read() must normalize volatile winConfig/seq fields"
+    )
+    snippet = m_san.group(0).replace("context.getResources().getConfiguration()", "cfg")
+    driver = f"""
+public class CfgKeyTest {{
+    static String norm(Object cfg) {{
+        {snippet}
+        return cfgKey;
+    }}
+    public static void main(String[] args) {{
+        String sys = "{{1.0 ?mcc?mnc [en_US] ldltr sw360dp w360dp h740dp 450dpi nrml long port finger -keyb/v/h -nav/h winConfig={{ mBounds=Rect(0, 0 - 0, 0) mAppBounds=null mMaxBounds=Rect(0, 0 - 0, 0) mWindowingMode=fullscreen}} as.2 s.1}}";
+        String app = "{{1.0 ?mcc?mnc [en_US] ldltr sw360dp w360dp h740dp 450dpi nrml long port finger -keyb/v/h -nav/h winConfig={{ mBounds=Rect(0, 0 - 1080, 2340) mAppBounds=Rect(0, 80 - 1080, 2260) mMaxBounds=Rect(0, 0 - 1080, 2340) mWindowingMode=fullscreen}} as.2 s.7}}";
+        String zh  = "{{1.0 ?mcc?mnc [zh_HK] ldltr sw360dp w360dp h740dp 450dpi nrml long port finger -keyb/v/h -nav/h winConfig={{ mBounds=Rect(0, 0 - 1080, 2340)}} as.2 s.7}}";
+        String dpi = "{{1.0 ?mcc?mnc [en_US] ldltr sw360dp w360dp h740dp 420dpi nrml long port finger -keyb/v/h -nav/h winConfig={{ mBounds=Rect(0, 0 - 1080, 2340)}} as.2 s.7}}";
+        if (!norm(sys).equals(norm(app))) throw new AssertionError("sys vs app mismatch: " + norm(sys) + " != " + norm(app));
+        if (norm(sys).contains("winConfig") || norm(sys).contains("mBounds")) throw new AssertionError("winConfig leaked");
+        if (norm(sys).equals(norm(zh))) throw new AssertionError("locale change collapsed");
+        if (norm(sys).equals(norm(dpi))) throw new AssertionError("density change collapsed");
+        if (!"cfg0".equals(norm("cfg0"))) throw new AssertionError("host test stub altered");
+        System.out.println("CFG_KEY_PASS");
+    }}
+}}
+"""
+    with tempfile.TemporaryDirectory(prefix="cfg-key-") as td:
+        p = Path(td) / "CfgKeyTest.java"
+        p.write_text(driver)
+        c = subprocess.run([javac, "--release", "17", str(p)], capture_output=True, text=True)
+        assert c.returncode == 0, f"javac failed:\n{c.stderr}"
+        r = subprocess.run([java, "-cp", td, "CfgKeyTest"], capture_output=True, text=True)
+        assert r.returncode == 0 and "CFG_KEY_PASS" in r.stdout, f"run failed:\n{r.stderr}"
+    # 5. ContextImpl redacted GMS placeholder fail-closed contract + GmsModernMetadata stamp-bound SigningDetails reuse
+    ctx_patch = (
+        ROOT / "src/aosp_patches/frameworks/base/core/java/android/app/ContextImpl.java.patch"
+    ).read_text()
+    for required in (
+        "private boolean isRedactedGmsPlaceholder()",
+        '|| !"com.google.android.gms".equals(ai.packageName)',
+        'final String placeholder = "/nonexistent/redacted/com.google.android.gms";',
+        '&& !new File("/nonexistent").exists();',
+        "final boolean redactedPlaceholder = d2 && isRedactedGmsPlaceholder();",
+        "if (d2 && !redactedPlaceholder) checkD2StorageOwner();",
+        '&& !"/nonexistent/redacted/com.google.android.gms".equals(res.getPath())',
+        "if (d2StorageEnabled() && isRedactedGmsPlaceholder()) {",
+    ):
+        assert required in ctx_patch, f"ContextImpl.java.patch missing {required}"
+    # Verify checkD2StorageOwner() & checkD2StoragePath() remain completely unchanged for all real storage APIs
+    assert "+    private void checkD2StorageOwner() {\n+        if (mPackageInfo != null && mPackageInfo.getApplicationInfo().uid != Process.myUid()) {" in ctx_patch
+    assert "+            checkD2StoragePath(mPreferencesDir);" in ctx_patch
+    assert "+            checkD2StoragePath(mFilesDir);" in ctx_patch
+    assert "+            checkD2StoragePath(mCacheDir);" in ctx_patch
+    assert "+            checkD2StoragePath(mDatabasesDir);" in ctx_patch
+    # Verify GmsModernMetadata reuses cachedSigning ONLY on prefix+beforeStamp match and still runs verifySigningMatchesIdentity + post-parse stamp check
+    assert "if (ent.getKey().startsWith(prefix) && beforeStamp.equals(ent.getValue().apkStamp())) {" in gmm
+    assert "verifySigningMatchesIdentity(verifiedSigning, identity);" in gmm
+    assert 'if (!beforeStamp.equals(apkClusterStamp(parseTarget))) throw new SecurityException("APK cluster changed during parse");' in gmm
+
+    print("  [21/21] GMS D2 startup, ContextImpl redacted GMS placeholder, stamp-bound SigningDetails reuse & prewarm: PASS")
 
 
 def main():
@@ -636,6 +761,7 @@ def main():
     test_r4n_gms_d2_foreign_cache_and_provider_trim()
     test_r4n_media_codec_sw_avc_encoder_and_hw_probe()
     test_r4o_same_app_multiprocess_binder_wiring()
+    test_r4p_gms_d2_startup_and_cache_fixes(javac, java)
     print(f"{NAME}: PASS")
     return 0
 

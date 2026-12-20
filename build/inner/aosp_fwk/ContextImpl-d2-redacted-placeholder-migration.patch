@@ -1,0 +1,53 @@
+--- a/frameworks/base/core/java/android/app/ContextImpl.java
++++ b/frameworks/base/core/java/android/app/ContextImpl.java
+@@ -3908,12 +3908,28 @@
+         }
+     }
+ 
++    @RavenwoodKeep
++    private boolean isRedactedGmsPlaceholder() {
++        if (mPackageInfo == null) return false;
++        final ApplicationInfo ai = mPackageInfo.getApplicationInfo();
++        if (ai == null || ai.uid == Process.myUid()
++                || !"com.google.android.gms".equals(ai.packageName)) {
++            return false;
++        }
++        final String placeholder = "/nonexistent/redacted/com.google.android.gms";
++        return placeholder.equals(ai.dataDir)
++                && placeholder.equals(ai.credentialProtectedDataDir)
++                && placeholder.equals(ai.deviceProtectedDataDir)
++                && !new File("/nonexistent").exists();
++    }
++
+     @Override
+     @RavenwoodKeep
+     public File getDataDir() {
+         if (mPackageInfo != null) {
+             final boolean d2 = d2StorageEnabled();
+-            if (d2) checkD2StorageOwner();
++            final boolean redactedPlaceholder = d2 && isRedactedGmsPlaceholder();
++            if (d2 && !redactedPlaceholder) checkD2StorageOwner();
+             File res = null;
+             if (isCredentialProtectedStorage()) {
+                 res = mPackageInfo.getCredentialProtectedDataDirFile();
+@@ -3924,6 +3940,10 @@
+             }
+ 
+             if (res != null) {
++                if (redactedPlaceholder
++                        && !"/nonexistent/redacted/com.google.android.gms".equals(res.getPath())) {
++                    checkD2StorageOwner();
++                }
+                 if (d2 && isDeviceProtectedStorage() && ".device_protected".equals(res.getName())) {
+                     final File base = mPackageInfo.getCredentialProtectedDataDirFile();
+                     if (base == null || !canonicalStoragePath(res).equals(
+@@ -3955,6 +3975,9 @@
+         checkMode(mode);
+         name = "app_" + name;
+         File file = makeFilename(getDataDir(), name);
++        if (d2StorageEnabled() && isRedactedGmsPlaceholder()) {
++            return file;
++        }
+         checkD2StoragePath(file);
+         if (!file.exists()) {
+             file.mkdir();

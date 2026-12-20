@@ -11,19 +11,276 @@
  }  // namespace AppExecFwk
 --- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_storage_rdb.h
 +++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_storage_rdb.h
-@@ -38,6 +38,17 @@
+@@ -16,6 +16,16 @@
+ #ifndef FOUNDATION_APPEXECFWK_SERVICES_BUNDLEMGR_INCLUDE_BUNDLE_DATA_STORAGE_RDB_H
+ #define FOUNDATION_APPEXECFWK_SERVICES_BUNDLEMGR_INCLUDE_BUNDLE_DATA_STORAGE_RDB_H
+ 
++#include <array>
++#include <cstring>
++#include <fcntl.h>
++#include <mutex>
++#include <string_view>
++#include <sys/stat.h>
++#include <unistd.h>
++#include <unordered_map>
++#include <openssl/sha.h>
++
+ #include "bundle_constants.h"
+ #include "bundle_data_storage_interface.h"
+ #include "inner_bundle_info.h"
+@@ -38,6 +48,257 @@
      bool ReadAccountBundleInventory(int32_t userId, AccountBundleInventory &inventory) override;
  #endif
      virtual bool ResetKvStore() override;
 +#ifdef OH_ADAPTER_ANDROID
 +    bool ReadStoredBundle(const std::string &name, InnerBundleInfo &info) override
 +    {
-+        std::string value;
-+        if (rdbDataManager_ == nullptr || !rdbDataManager_->QueryData(name, value)) {
++        if (rdbDataManager_ == nullptr) {
 +            return false;
 +        }
-+        auto json = nlohmann::json::parse(value, nullptr, false, true);
-+        return !json.is_discarded() && info.FromJson(json) == ERR_OK && info.GetBundleName() == name;
++        // Fail-closed live DB/WAL/SHM/restore-bound stamp: verifies inode, size, nanosecond
++        // mtime/ctime, SQLite 100-byte DB header (file_change_counter), both 48-byte copies of
++        // the SQLite WAL-index header (iChange/mxFrame/salts/checksums/nBackfill), and P27's
++        // adapter-restore-bound file. Any 1-bit commit, checkpoint, replace, restore, symlink,
++        // or in-flight write misses and executes full live QueryData + SHA-256 + FromJson.
++        struct FileStatStamp {
++            uint64_t dev = 0, ino = 0, size = 0;
++            int64_t mSec = 0, mNsec = 0, cSec = 0, cNsec = 0;
++            bool operator==(const FileStatStamp &o) const
++            {
++                return dev == o.dev && ino == o.ino && size == o.size &&
++                    mSec == o.mSec && mNsec == o.mNsec && cSec == o.cSec && cNsec == o.cNsec;
++            }
++        };
++        struct DbWalShmStamp {
++            FileStatStamp db, wal, shm, bound;
++            std::array<unsigned char, 100> dbHdr{};
++            std::array<unsigned char, 100> shmHdr{};
++            std::array<unsigned char, 128> boundBytes{};
++            size_t boundLen = 0;
++            bool operator==(const DbWalShmStamp &o) const
++            {
++                return db == o.db && wal == o.wal && shm == o.shm && bound == o.bound &&
++                    boundLen == o.boundLen && dbHdr == o.dbHdr && shmHdr == o.shmHdr &&
++                    std::memcmp(boundBytes.data(), o.boundBytes.data(), boundLen) == 0;
++            }
++        };
++        const auto statAndRead = [](const std::string &path, FileStatStamp &stOut,
++                unsigned char *buf, size_t maxBytes, size_t minBytes, size_t *readOut) -> bool {
++            int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++            if (fd < 0) return false;
++            struct stat st {};
++            bool ok = (fstat(fd, &st) == 0) && S_ISREG(st.st_mode);
++            if (ok) {
++                stOut = FileStatStamp{
++                    static_cast<uint64_t>(st.st_dev), static_cast<uint64_t>(st.st_ino),
++                    static_cast<uint64_t>(st.st_size),
++                    static_cast<int64_t>(st.st_mtim.tv_sec), static_cast<int64_t>(st.st_mtim.tv_nsec),
++                    static_cast<int64_t>(st.st_ctim.tv_sec), static_cast<int64_t>(st.st_ctim.tv_nsec)
++                };
++                if (buf != nullptr && maxBytes > 0) {
++                    ssize_t got = pread(fd, buf, maxBytes, 0);
++                    if (got < 0 || static_cast<size_t>(got) < minBytes) {
++                        ok = false;
++                    } else if (readOut != nullptr) {
++                        *readOut = static_cast<size_t>(got);
++                    }
++                }
++            }
++            close(fd);
++            return ok;
++        };
++        const auto captureStamp = [&](DbWalShmStamp &out) -> bool {
++            const std::string dbPath =
++                std::string(ServiceConstants::BUNDLE_MANAGER_SERVICE_PATH) + ServiceConstants::BUNDLE_RDB_NAME;
++            size_t dummy = 0;
++            if (!statAndRead(dbPath, out.db, out.dbHdr.data(), out.dbHdr.size(), 100, &dummy)) return false;
++            if (!statAndRead(dbPath + "-wal", out.wal, nullptr, 0, 0, nullptr)) return false;
++            if (!statAndRead(dbPath + "-shm", out.shm, out.shmHdr.data(), out.shmHdr.size(), 100, &dummy)) return false;
++            // SQLite WAL-index invariants: initialized (isInit==1 at offset 12) and both 48-byte
++            // header copies identical (no concurrent commit between copies).
++            if (out.shmHdr[12] != 1 || std::memcmp(out.shmHdr.data(), out.shmHdr.data() + 48, 48) != 0) {
++                return false;
++            }
++            if (!statAndRead(dbPath + ".adapter-restore-bound", out.bound,
++                    out.boundBytes.data(), out.boundBytes.size(), 1, &out.boundLen)) {
++                return false;
++            }
++            if (out.bound.size > out.boundBytes.size()) return false;
++            return true;
++        };
++        struct StoredBundleMemo {
++            size_t rawSize = 0;
++            std::array<unsigned char, SHA256_DIGEST_LENGTH> sha256{};
++            bool stampValid = false;
++            DbWalShmStamp stamp{};
++            InnerBundleInfo info;
++        };
++        static std::mutex memoMutex;
++        static std::unordered_map<std::string, StoredBundleMemo> memo;
++
++        DbWalShmStamp beforeStamp{};
++        const bool beforeStampValid = captureStamp(beforeStamp);
++        if (beforeStampValid) {
++            std::lock_guard<std::mutex> lock(memoMutex);
++            auto it = memo.find(name);
++            if (it != memo.end() && it->second.stampValid && it->second.stamp == beforeStamp) {
++                info = it->second.info;
++                return true;
++            }
++        }
++        std::string value;
++        if (!rdbDataManager_->QueryData(name, value)) {
++            std::lock_guard<std::mutex> lock(memoMutex);
++            memo.erase(name);
++            return false;
++        }
++        DbWalShmStamp afterStamp{};
++        const bool afterStampValid = captureStamp(afterStamp);
++        const bool stableStamp = beforeStampValid && afterStampValid && (beforeStamp == afterStamp);
++        // Pure deterministic memo keyed by (name, exact live SQLite row length + SHA-256).
++        // Any 1-bit change, uninstall, or corruption misses and re-parses.
++        std::array<unsigned char, SHA256_DIGEST_LENGTH> digest{};
++        SHA256(reinterpret_cast<const unsigned char *>(value.data()), value.size(), digest.data());
++        {
++            std::lock_guard<std::mutex> lock(memoMutex);
++            auto it = memo.find(name);
++            if (it != memo.end() && it->second.rawSize == value.size() && it->second.sha256 == digest) {
++                if (stableStamp) {
++                    it->second.stampValid = true;
++                    it->second.stamp = afterStamp;
++                } else {
++                    it->second.stampValid = false;
++                }
++                info = it->second.info;
++                return true;
++            }
++        }
++        // Strip massive top-level component/skill maps ("baseAbilityInfos" alone is 2-5 MB on
++        // GMS/WeChat) in a single linear pass while keeping every other top-level field verbatim
++        // for nlohmann::json::parse + InnerBundleInfo::FromJson. Fails closed on malformed JSON,
++        // unbalanced quotes/braces, or non-object values for skipped keys.
++        const auto isSkippedTopKey = [](std::string_view k) {
++            return k == "baseAbilityInfos" || k == "skillInfos" ||
++                k == "baseExtensionInfos" || k == "extensionSkillInfos" ||
++                k == "dynamicSkills" || k == "formInfos" ||
++                k == "shortcutInfos" || k == "commonEvents";
++        };
++        std::string stripped;
++        const char *p = value.data();
++        const size_t n = value.size();
++        stripped.reserve(n < 32768 ? n : 32768);
++        size_t i = 0;
++        while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r' || p[i] == '\n')) ++i;
++        if (i >= n || p[i] != '{') {
++            return false;
++        }
++        stripped.push_back('{');
++        ++i;
++        bool closedRoot = false;
++        while (i < n) {
++            size_t wsStart = i;
++            while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r' || p[i] == '\n' || p[i] == ',')) ++i;
++            stripped.append(p + wsStart, i - wsStart);
++            if (i >= n) return false;
++            if (p[i] == '}') {
++                stripped.push_back('}');
++                ++i;
++                closedRoot = true;
++                break;
++            }
++            if (p[i] != '"') return false;
++            size_t keyStart = i++;
++            bool hasEscape = false;
++            while (i < n) {
++                if (p[i] == '\\') { hasEscape = true; i += 2; continue; }
++                if (p[i] == '"') break;
++                ++i;
++            }
++            if (i >= n || p[i] != '"') return false;
++            std::string_view keyView(p + keyStart + 1, i - keyStart - 1);
++            ++i;
++            while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r' || p[i] == '\n')) ++i;
++            if (i >= n || p[i] != ':') return false;
++            ++i;
++            while (i < n && (p[i] == ' ' || p[i] == '\t' || p[i] == '\r' || p[i] == '\n')) ++i;
++            if (i >= n) return false;
++            stripped.append(p + keyStart, i - keyStart);
++            if (!hasEscape && isSkippedTopKey(keyView)) {
++                if (p[i] != '{') return false;
++                int skipDepth = 1;
++                ++i;
++                while (i < n && skipDepth > 0) {
++                    char c = p[i++];
++                    if (c == '"') {
++                        bool closed = false;
++                        while (i < n) {
++                            char sc = p[i++];
++                            if (sc == '\\') { if (i >= n) return false; ++i; }
++                            else if (sc == '"') { closed = true; break; }
++                        }
++                        if (!closed) return false;
++                    } else if (c == '{') {
++                        ++skipDepth;
++                    } else if (c == '}') {
++                        --skipDepth;
++                    }
++                }
++                if (skipDepth != 0) return false;
++                stripped.append("{}");
++                continue;
++            }
++            size_t valStart = i;
++            if (p[i] == '{' || p[i] == '[') {
++                int vDepth = 1;
++                ++i;
++                while (i < n && vDepth > 0) {
++                    char c = p[i++];
++                    if (c == '"') {
++                        bool closed = false;
++                        while (i < n) {
++                            char sc = p[i++];
++                            if (sc == '\\') { if (i >= n) return false; ++i; }
++                            else if (sc == '"') { closed = true; break; }
++                        }
++                        if (!closed) return false;
++                    } else if (c == '{' || c == '[') {
++                        ++vDepth;
++                    } else if (c == '}' || c == ']') {
++                        --vDepth;
++                    }
++                }
++                if (vDepth != 0) return false;
++                stripped.append(p + valStart, i - valStart);
++            } else if (p[i] == '"') {
++                ++i;
++                bool closed = false;
++                while (i < n) {
++                    char sc = p[i++];
++                    if (sc == '\\') { if (i >= n) return false; ++i; }
++                    else if (sc == '"') { closed = true; break; }
++                }
++                if (!closed) return false;
++                stripped.append(p + valStart, i - valStart);
++            } else {
++                while (i < n && p[i] != ',' && p[i] != '}' && p[i] != ' ' && p[i] != '\t' && p[i] != '\r' && p[i] != '\n') ++i;
++                stripped.append(p + valStart, i - valStart);
++            }
++        }
++        if (!closedRoot) return false;
++        if (i < n) stripped.append(p + i, n - i);
++        auto json = nlohmann::json::parse(stripped, nullptr, false, true);
++        if (json.is_discarded() || info.FromJson(json) != ERR_OK || info.GetBundleName() != name) {
++            return false;
++        }
++        {
++            std::lock_guard<std::mutex> lock(memoMutex);
++            if (memo.size() >= 256) {
++                memo.clear();
++            }
++            memo[name] = StoredBundleMemo{value.size(), digest, stableStamp, afterStamp, info};
++        }
++        return true;
 +    }
 +#endif
      ErrCode SaveStorageBundleInfoWithCode(const InnerBundleInfo &innerBundleInfo) override;

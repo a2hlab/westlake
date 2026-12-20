@@ -33,9 +33,11 @@ public final class GmsManifestDirectory {
         GmsPackageQueries.View view=new GmsPackageQueries.View();
         if(!view.complete && (intent.getComponent()==null
                 ||!intent.getComponent().getPackageName().equals(view.self.packageName)))throw new IllegalStateException("Manifest receiver catalogue UNKNOWN for this caller");
+        String targetPkg=intent.getPackage();
+        if(targetPkg==null&&intent.getComponent()!=null)targetPkg=intent.getComponent().getPackageName();
         List<Record> records=new ArrayList<>();
         for(GmsBmsCatalogue.Entry e:view.entries.values()){
-            if(intent.getPackage()!=null&&!intent.getPackage().equals(e.identity.packageName))continue;
+            if(targetPkg!=null&&!targetPkg.equals(e.identity.packageName))continue;
             for(ParsedActivity declaration:view.parsed(e.identity.packageName).getReceivers()){
                 if(intent.getComponent()!=null&&!intent.getComponent().equals(declaration.getComponentName()))continue;
                 boolean matched=intent.getComponent()!=null;
@@ -57,6 +59,19 @@ public final class GmsManifestDirectory {
     }
     public static Record exact(String component,String action){
         ComponentName name=ComponentName.unflattenFromString(component);if(name==null)throw new SecurityException("Invalid receiver component");
+        BmsInstallationIdentity self=GmsM403Runtime.principal();
+        if(name.getPackageName().equals(self.packageName)){
+            boolean hasAction=false;
+            for(ParsedActivity r:GmsModernMetadata.read(self).getReceivers()){
+                if(name.equals(r.getComponentName())){
+                    for(com.android.internal.pm.pkg.component.ParsedIntentInfo f:r.getIntents()){
+                        if(f.getIntentFilter().hasAction(action)){hasAction=true;break;}
+                    }
+                    if(hasAction)break;
+                }
+            }
+            if(!hasAction)throw new SecurityException("Receiver declaration/action not present");
+        }
         List<Record> found=resolve(new Intent(action).setComponent(name));
         if(found.size()!=1)throw new SecurityException("Receiver declaration not unique/current");
         Record record=found.get(0);record.requireCurrent(action);return record;

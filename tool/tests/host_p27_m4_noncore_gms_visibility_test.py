@@ -224,6 +224,9 @@ final class GmsModernMetadata {
     static AndroidPackage readPinnedForeign(BmsInstallationIdentity id, long v, Runnable requireCurrent) {
         return read(id, requireCurrent);
     }
+    static byte[] cachedVerifiedForeignSignerBytes(BmsInstallationIdentity id, long v) {
+        return null;
+    }
     static boolean componentsMatch(AndroidPackage q, AndroidPackage t, Set<String> pb) {
         return matchComponents;
     }

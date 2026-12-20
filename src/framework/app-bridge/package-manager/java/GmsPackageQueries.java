@@ -32,6 +32,8 @@ final class GmsPackageQueries {
     }
     /** OH Constants::BASE_USER_RANGE, the scale of the users BMS reports (oh_bundle_mgr_client.cpp). */
     private static final int OH_BASE_USER_RANGE = 200000;
+    /** Tracks foreign core packages already pre-warmed into FOREIGN_CACHE to skip redundant prewarm-only IPCs. */
+    private static final Set<String> PREWARMED_FOREIGN_CORES = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final class ForeignCoreAbsentException extends IllegalStateException {
         private static final long serialVersionUID = 1L;
         ForeignCoreAbsentException() { super("Foreign core installation unverified"); }
@@ -55,9 +57,12 @@ final class GmsPackageQueries {
         View(BmsInstallationIdentity peer, boolean m403Enabled) {this(peer, m403Enabled, false, PackageManagerAdapter.PackageReadRoute.CALLER_USER);}
         View(BmsInstallationIdentity peer, boolean m403Enabled, boolean d2Enabled) {this(peer, m403Enabled, d2Enabled, PackageManagerAdapter.PackageReadRoute.CALLER_USER);}
         View(BmsInstallationIdentity peer, boolean m403Enabled, boolean d2Enabled, int targetUser) {
+            this(peer, m403Enabled, d2Enabled, targetUser, false);
+        }
+        private View(BmsInstallationIdentity peer, boolean m403Enabled, boolean d2Enabled, int targetUser, boolean preVerifiedLocalSelf) {
             this.m403Enabled=m403Enabled;
             this.d2Enabled=d2Enabled;
-            remote=peer!=null;self=remote?peer:GmsM403Runtime.principal(m403Enabled);user=UserHandle.getUserId(self.uid);
+            remote=!preVerifiedLocalSelf&&peer!=null;self=(remote||preVerifiedLocalSelf)?peer:GmsM403Runtime.principal(m403Enabled);user=UserHandle.getUserId(self.uid);
             this.targetUser=targetUser==PackageManagerAdapter.PackageReadRoute.CALLER_USER?user:targetUser;
             if(remote){
                 if(self.uid!=android.os.Binder.getCallingUid()||!self.packageName.equals(adapter.activity.D2OperationPermission.authenticatedPackage()))throw new SecurityException("Unproven peer view");
@@ -208,6 +213,7 @@ final class GmsPackageQueries {
         }
         List<String> visibleNames() {
             if (!complete) return boundOwnNames();
+            if (targetUser != user) { requireSnapshotCurrent(); return Collections.emptyList(); }
             List<String> result=new ArrayList<>();
             for(String name:entries.keySet())if(visible(name))result.add(name);
             requireSnapshotCurrent();return result;
@@ -377,11 +383,14 @@ final class GmsPackageQueries {
         // GmsModernMetadata.FOREIGN_CACHE before running the authoritative serial view.visible() loop.
         List<GmsBmsCatalogue.Entry> prewarmTargets = new ArrayList<>(CORE_PACKAGES.length);
         for (String pkg : CORE_PACKAGES) {
-            if (view.self.packageName.equals(pkg) || view.entries.containsKey(pkg)) continue;
+            if (view.self.packageName.equals(pkg) || view.entries.containsKey(pkg)
+                    || PREWARMED_FOREIGN_CORES.contains(pkg)) continue;
             try {
                 GmsBmsCatalogue.Entry cand = view.knownTarget(pkg);
                 if (cand != null && GmsModernMetadata.cachedVerifiedForeignSignerBytes(cand.identity, cand.versionCode) == null) {
                     prewarmTargets.add(cand);
+                } else if (cand != null) {
+                    PREWARMED_FOREIGN_CORES.add(pkg);
                 }
             } catch (IllegalStateException | SecurityException ignored) {
                 // Authoritative loop below records foreignCoreUnreadable / absence identically.
@@ -417,6 +426,8 @@ final class GmsPackageQueries {
             for (int i = 0; i < prewarmTargets.size(); i++) {
                 if (failed[i]) {
                     failedPrewarm.add(prewarmTargets.get(i).identity.packageName);
+                } else {
+                    PREWARMED_FOREIGN_CORES.add(prewarmTargets.get(i).identity.packageName);
                 }
             }
         }
@@ -459,7 +470,7 @@ final class GmsPackageQueries {
             if (self.packageName.equals(name)) return true;
             // Non-core callers can only query GMS core packages under M403+D2 via BMS-verified <queries> or a pinned force-queryable target.
             if (!core(self.packageName) && !(route.m403() && route.d2() && name != null && core(name))) return false;
-            View view = new View(null, route.m403(), route.d2(), route.targetUser());
+            View view = new View(self, route.m403(), route.d2(), route.targetUser(), true);
             boolean visible = view.visible(name);
             view.requireSnapshotCurrent();
             return visible;

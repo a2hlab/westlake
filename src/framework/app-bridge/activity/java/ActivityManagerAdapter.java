@@ -1752,8 +1752,10 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         logBridged("publishContentProviders",
                 "count=" + (providers != null ? providers.size() : 0));
         boolean batchOpened = false;
+        boolean sessionBatched = false;
+        java.util.List<String> auths = null;
         if (adapter.core.GmsM403Flags.content() && providers != null && !providers.isEmpty()) {
-            java.util.List<String> auths = new java.util.ArrayList<>();
+            auths = new java.util.ArrayList<>();
             for (ContentProviderHolder h : providers) {
                 if (h == null || h.info == null || h.info.authority == null) continue;
                 for (String a : h.info.authority.split(";")) {
@@ -1765,14 +1767,42 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
                 try {
                     adapter.packagemanager.GmsProviderDirectory.openPublishBatch(auths);
                     batchOpened = true;
+                    adapter.core.GmsM403Runtime.beginPublishBatch();
+                    sessionBatched = true;
                 } catch (RuntimeException ignored) {
+                    if (sessionBatched) {
+                        adapter.core.GmsM403Runtime.endPublishBatch(false);
+                        sessionBatched = false;
+                    }
                     adapter.packagemanager.GmsProviderDirectory.closePublishBatch();
+                    batchOpened = false;
                 }
             }
         }
+        boolean committed = false;
         try {
             ContentProviderRegistry.getInstance().publishProviders(providers);
+            if (sessionBatched) {
+                adapter.core.GmsM403Runtime.endPublishBatch(true);
+                sessionBatched = false;
+            }
+            if (batchOpened) {
+                adapter.packagemanager.GmsProviderDirectory.verifyPublishBatchCommit();
+            }
+            committed = true;
         } finally {
+            if (sessionBatched) {
+                try {
+                    adapter.core.GmsM403Runtime.endPublishBatch(false);
+                } catch (RuntimeException ignored) {}
+            }
+            if (!committed && batchOpened && auths != null) {
+                for (String a : auths) {
+                    try {
+                        ContentProviderRegistry.getInstance().removeProvider(a);
+                    } catch (RuntimeException ignored) {}
+                }
+            }
             if (batchOpened) {
                 adapter.packagemanager.GmsProviderDirectory.closePublishBatch();
             }
