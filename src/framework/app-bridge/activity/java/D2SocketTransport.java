@@ -269,7 +269,10 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
         private final UUID remoteNonce;
         private D2Channel owner;
 
-        private ConnectionProof(D2UnixSocket socket, Peer peer, D2Channel.Dispatcher dispatcher,
+        // Package-private (not private) so Android D8 does not emit a NestMates -IA synthetic
+        // bridge constructor, which would make StackWalker.getCallerClass() report ConnectionProof
+        // itself on ART instead of D2SocketTransport/ClientHandshake.
+        ConnectionProof(D2UnixSocket socket, Peer peer, D2Channel.Dispatcher dispatcher,
                 UUID localNonce, UUID remoteNonce) {
             Class<?> issuer = StackWalker.getInstance(
                     StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass();
@@ -373,7 +376,9 @@ final class D2SocketTransport implements D2ServiceRouter.Transport<D2Channel> {
         private final long deadline;
         private boolean consumed;
 
-        private ClientHandshake(D2UnixSocket socket, Peer peer, Verification owner, HandshakeReply admission,
+        // Package-private (not private) so Android D8 does not emit a NestMates -IA synthetic
+        // bridge constructor that breaks StackWalker.getCallerClass() on ART.
+        ClientHandshake(D2UnixSocket socket, Peer peer, Verification owner, HandshakeReply admission,
                 UUID localNonce, long deadline) {
             if (localNonce != null && StackWalker.getInstance(
                     StackWalker.Option.RETAIN_CLASS_REFERENCE).getCallerClass() != D2SocketTransport.class) {

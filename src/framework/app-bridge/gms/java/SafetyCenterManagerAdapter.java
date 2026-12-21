@@ -55,10 +55,43 @@ public final class SafetyCenterManagerAdapter extends ISafetyCenterManager.Stub 
         }
     }
 
+    private static final String GMS_PACKAGE = "com.google.android.gms";
+
+    /**
+     * Pinned official GMS declares SEND_SAFETY_CENTER_UPDATE (signature|privileged on AOSP) and
+     * queries isSafetyCenterEnabled() during ModuleInitializer. Under opt-in gms_d2=true, allow
+     * ONLY same-process local (non-D2-scoped) calls from cryptographically pinned GMS to read the
+     * constant disabled state (false). Ordinary apps, spoofed packages, same-UID peers (GSF),
+     * remote D2 callers, and all other SafetyCenter operations remain fail-closed.
+     */
+    private static boolean isPinnedLocalGmsWithD2() {
+        if (!adapter.core.GmsD2Feature.enabled()) {
+            return false;
+        }
+        int uid = android.os.Binder.getCallingUid();
+        if (uid != android.os.Process.myUid()
+                || android.os.Binder.getCallingPid() != android.os.Process.myPid()
+                || adapter.activity.D2OperationPermission.hasOperationScope()) {
+            return false;
+        }
+        try {
+            if (!GMS_PACKAGE.equals(adapter.core.GmsM403Runtime.principal(true).packageName)) {
+                return false;
+            }
+            return adapter.packagemanager.GmsPackageTrust.signedCore(GMS_PACKAGE, uid, true);
+        } catch (RuntimeException | LinkageError ignored) {
+            return false;
+        }
+    }
+
     @Override
     public boolean isSafetyCenterEnabled() {
-        GmsStubPermissions.enforceAnyPermission("isSafetyCenterEnabled",
-                READ_SAFETY_CENTER_STATUS, SEND_SAFETY_CENTER_UPDATE);
+        if (!GmsStubPermissions.hasAnyPermission(
+                READ_SAFETY_CENTER_STATUS, SEND_SAFETY_CENTER_UPDATE)
+                && !isPinnedLocalGmsWithD2()) {
+            GmsStubPermissions.enforceAnyPermission("isSafetyCenterEnabled",
+                    READ_SAFETY_CENTER_STATUS, SEND_SAFETY_CENTER_UPDATE);
+        }
         return false;
     }
 
