@@ -1,0 +1,26 @@
+--- a/frameworks/base/core/java/android/os/Binder.java
++++ b/frameworks/base/core/java/android/os/Binder.java
+@@ -1229,6 +1229,23 @@
+         final D2LocalCall call = sD2LocalCall.get();
+         return call != null && call.binder() == binder && call.parent() == parent;
+     }
++
++    /** @hide */
++    public static boolean matchesD2DelegatedLocalCall(Object binder, Object parent,
++            int maxDepth, java.util.function.Predicate<Binder> allowDelegate) {
++        if (binder == null || maxDepth <= 0 || allowDelegate == null) return false;
++        D2LocalCall call = sD2LocalCall.get();
++        if (call == null) return false;
++        if (call.binder() == binder && call.parent() == parent) return true;
++        for (int depth = 0; depth <= maxDepth && call != null; depth++) {
++            final Binder current = call.binder();
++            if (current == null) return false;
++            if (current == binder && call.parent() == parent) return depth > 0;
++            if (!allowDelegate.test(current)) return false;
++            call = call.parent();
++        }
++        return false;
++    }
+ 
+     /**
+      * Default implementation rewinds the parcels and calls onTransact. On

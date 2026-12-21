@@ -89,11 +89,11 @@ apply_aosp_fwk_patches() {
     sig=$( { for rel in "${FWK_PATCHES[@]}"; do cat "$ADAPTER_ROOT/src/aosp_patches/$rel" 2>/dev/null; done
              for rel in "${FWK_COPIES[@]}"; do cat "$ADAPTER_ROOT/${rel%%|*}" 2>/dev/null; done
            } | md5sum | awk '{print $1}')
-    local targets_manifest="$ADAPTER_ROOT/build/inner/aosp_fwk/aosp-fwk-32b53a81.sha256"
+    local targets_manifest="$ADAPTER_ROOT/build/inner/aosp_fwk/aosp-fwk-6d969460.sha256"
     local activity_thread="frameworks/base/core/java/android/app/ActivityThread.java"
     local patch_targets manifest_content manifest_identity
     local -r manifest_count=19
-    if [ "$sig" != "32b53a818c8313f5553c3be01b3bc26b" ]; then
+    if [ "$sig" != "6d969460382334990c2784a6482cec9d" ]; then
         log_warn "fwk-java FAIL: patch inputs do not match the pinned target manifest"
         return 1
     fi
@@ -210,6 +210,8 @@ apply_aosp_fwk_patches() {
                             migration=AttributionSource-d2-r3-poison.patch ;;
                         frameworks/base/core/java/android/content/AttributionSource.java:f770976ffae57c6ac76eaf7a0dff58d8f5e1ccbac050eb1019c0adab8ac23e4b)
                             migration=AttributionSource-d2-frame-migration.patch ;;
+                        frameworks/base/core/java/android/os/Binder.java:25ed821f3b4fea4e04bc4613980d5475d636a7dfb532b979b07d19af459e1a17)
+                            migration=Binder-d2-delegated-call.patch ;;
                         *) log_warn "fwk-java FAIL: unknown framework preimage: $path"; return 1 ;;
                     esac
                     patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \

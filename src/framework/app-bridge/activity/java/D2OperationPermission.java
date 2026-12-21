@@ -95,9 +95,17 @@ public final class D2OperationPermission {
         }
     }
 
+    private static final String GMS_PACKAGE = "com.google.android.gms";
+    private static final int MAX_GMS_CHIMERA_DELEGATION_DEPTH = 4;
+    private static final java.util.function.Predicate<Binder> GMS_DELEGATE_FILTER =
+            D2OperationPermission::isAppDelegateBinder;
+
     private static final class LocalBinder {
         static final Method PARENT = find("getD2LocalCall");
         static final Method MATCHES = find("matchesD2LocalCall", Object.class, Object.class);
+        static final Method MATCHES_DELEGATED = find("matchesD2DelegatedLocalCall",
+                Object.class, Object.class, int.class, java.util.function.Predicate.class);
+        static final Method VERIFIED_GMS_HOST = findLocalGmsHostVerifier();
 
         private static Method find(String name, Class<?>... parameters) {
             try {
@@ -106,6 +114,46 @@ public final class D2OperationPermission {
                 return null;
             }
         }
+
+        private static Method findLocalGmsHostVerifier() {
+            try {
+                Method m = Class.forName("adapter.activity.D2PeerIdentity", false,
+                                D2OperationPermission.class.getClassLoader())
+                        .getDeclaredMethod("isVerifiedLocalGmsHost");
+                if (!java.lang.reflect.Modifier.isStatic(m.getModifiers())
+                        || m.getReturnType() != boolean.class) {
+                    return null;
+                }
+                m.setAccessible(true);
+                return m;
+            } catch (ReflectiveOperationException | LinkageError unavailable) {
+                return null;
+            }
+        }
+    }
+
+    static boolean isAppDelegateBinder(Binder binder) {
+        if (binder == null) return false;
+        Class<?> cls = binder.getClass();
+        ClassLoader loader = cls.getClassLoader();
+        if (loader == null || loader == D2OperationPermission.class.getClassLoader()) {
+            return false;
+        }
+        String name = cls.getName();
+        if (name.startsWith("android.") || name.startsWith("com.android.")
+                || name.startsWith("adapter.") || name.startsWith("java.")
+                || name.startsWith("javax.") || name.startsWith("dalvik.")
+                || name.startsWith("sun.") || name.startsWith("libcore.")) {
+            return false;
+        }
+        for (Class<?> cur = cls; cur != null && cur != Object.class; cur = cur.getSuperclass()) {
+            for (Class<?> iface : cur.getInterfaces()) {
+                if ("android.content.IContentProvider".equals(iface.getName())) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     static Object localBinderParent() throws java.io.IOException {
@@ -122,7 +170,22 @@ public final class D2OperationPermission {
     static boolean matchesLocalBinder(Object binder, Object parent) {
         if (LocalBinder.MATCHES == null) return false;
         try {
-            return Boolean.TRUE.equals(LocalBinder.MATCHES.invoke(null, binder, parent));
+            if (Boolean.TRUE.equals(LocalBinder.MATCHES.invoke(null, binder, parent))) {
+                return true;
+            }
+            Scope scope = current.get();
+            if (scope == null || scope.providerAuthority() != null
+                    || !GMS_PACKAGE.equals(scope.targetPackage())
+                    || !GMS_PACKAGE.equals(android.app.ActivityThread.currentPackageName())
+                    || LocalBinder.MATCHES_DELEGATED == null
+                    || LocalBinder.VERIFIED_GMS_HOST == null
+                    || !(binder instanceof Binder targetBinder)
+                    || !isAppDelegateBinder(targetBinder)
+                    || !Boolean.TRUE.equals(LocalBinder.VERIFIED_GMS_HOST.invoke(null))) {
+                return false;
+            }
+            return Boolean.TRUE.equals(LocalBinder.MATCHES_DELEGATED.invoke(
+                    null, binder, parent, MAX_GMS_CHIMERA_DELEGATION_DEPTH, GMS_DELEGATE_FILTER));
         } catch (ReflectiveOperationException | IllegalArgumentException unavailable) {
             return false;
         }

@@ -199,6 +199,37 @@ final class D2PeerIdentity {
         }
     }
 
+    private static volatile D2Installation verifiedLocalGms;
+
+    /**
+     * Verifies that this running process is the cryptographically pinned official GMS package.
+     * Memoizes the verified APK certificate per live BMS installation identity while re-checking
+     * live BMS installation and AppMgr process ownership on every call.
+     */
+    static boolean isVerifiedLocalGmsHost() {
+        var self = new Peer(android.os.Process.myUid(), android.os.Process.myPid());
+        D2Installation current = PackageManagerAdapter.d2Installation(self.uid, GMS);
+        if (current == null || current.uid() != self.uid || !GMS.equals(current.bundle())
+                || current.user() != self.uid / OH_UID_USER_RANGE
+                || !matchesProcess(self, current, GMS)) {
+            verifiedLocalGms = null;
+            return false;
+        }
+        D2Installation cached = verifiedLocalGms;
+        if (cached != null && cached.equals(current)) {
+            return true;
+        }
+        PackageParser.Package apk = AndroidPackageResolver.d2ReadInstalledManifest(current);
+        if (apk == null || !GMS_SIGNER.equals(signer(current.fingerprint(), apk))
+                || !current.equals(PackageManagerAdapter.d2Installation(self.uid, GMS))
+                || !matchesProcess(self, current, GMS)) {
+            verifiedLocalGms = null;
+            return false;
+        }
+        verifiedLocalGms = current;
+        return true;
+    }
+
     static D2Frame.Origin describeOrigin(D2OperationPermission.Caller caller, int pidFd)
             throws IOException {
         if (caller == null) throw new IOException("D2 original caller unavailable");
