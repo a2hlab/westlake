@@ -35,6 +35,45 @@ public final class GmsPackageTrust {
         owner.requireSame(currentIdentity(owner.packageName));
         return allowed;
     }
+    /**
+     * Narrow, fail-closed public admission for official GMS's manifest-public, zero-permission
+     * Chimera module provider ({@code com.google.android.gms.chimera} / {@code com.google.android.chimera}).
+     * Triad package names are explicitly excluded here so spoofed Triad packages can never bypass
+     * {@link #provider(BmsInstallationIdentity, BmsInstallationIdentity, boolean)}.
+     */
+    public static boolean isPublicGmsChimeraAuthority(String authority) {
+        return "com.google.android.gms.chimera".equals(authority)
+                || "com.google.android.chimera".equals(authority);
+    }
+    public static boolean publicGmsChimeraProvider(String authority, BmsInstallationIdentity caller,
+            BmsInstallationIdentity owner, String providerPackage, boolean exported,
+            boolean unprotected, boolean completeCatalogue) {
+        if (caller == null || owner == null || providerPackage == null
+                || !isPublicGmsChimeraAuthority(authority)
+                || !"com.google.android.gms".equals(owner.packageName)
+                || !"com.google.android.gms".equals(providerPackage)
+                || !exported || !unprotected
+                || caller.uid / 200000 != owner.uid / 200000
+                || corePin(caller.packageName) != null) {
+            return false;
+        }
+        String gmsPin = corePin("com.google.android.gms");
+        if (completeCatalogue) {
+            boolean m403 = adapter.core.GmsM403Flags.anyEnabled();
+            caller.requireSame(currentIdentity(caller.packageName, m403));
+            owner.requireSame(currentIdentity(owner.packageName, m403));
+            GmsBmsCatalogue.Entry callerEntry = GmsBmsCatalogue.current(m403).get(caller.packageName);
+            boolean allowed = callerEntry != null && callerEntry.enabled
+                    && callerEntry.identity.uid == caller.uid
+                    && callerEntry.fingerprint != null && !callerEntry.fingerprint.isEmpty()
+                    && signedCore("com.google.android.gms", owner.uid, m403);
+            caller.requireSame(currentIdentity(caller.packageName, m403));
+            owner.requireSame(currentIdentity(owner.packageName, m403));
+            return allowed;
+        }
+        return caller.signerFingerprint != null && !caller.signerFingerprint.isEmpty()
+                && gmsPin != null && gmsPin.equals(owner.signerFingerprint);
+    }
     public static boolean ownerQueryCaller() {
         if(!adapter.core.GmsM403Flags.visibility())return false;
         try {

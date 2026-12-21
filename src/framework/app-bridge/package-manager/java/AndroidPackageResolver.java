@@ -3265,7 +3265,9 @@ public final class AndroidPackageResolver {
                         normalizedAppInfo = pi.applicationInfo;
                     }
                 }
-                if (processName != null && !processName.equals(pi.processName)) continue;
+                String effectiveProcess = route.d2() && "com.google.android.gms".equals(pi.packageName)
+                        ? "com.google.android.gms" : pi.processName;
+                if (processName != null && !processName.equals(effectiveProcess)) continue;
                 // [PARTIAL] OH7 launches Android user 0 only after OH user 100 unlock (no locked direct-boot state);
                 // flags==0 therefore admits both aware and unaware providers (consistent with adjustFlags above),
                 // while explicit MATCH_DIRECT_BOOT_AWARE / MATCH_DIRECT_BOOT_UNAWARE bits filter per AOSP

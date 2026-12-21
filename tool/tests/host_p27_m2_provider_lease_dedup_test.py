@@ -1733,7 +1733,7 @@ MUTANTS = [
         "M2_reuse_skips_trust_recheck",
         RUNTIME,
         "                                        if(resolved.identity.uid!=session.identity.uid\n"
-        "                                                &&!adapter.packagemanager.GmsPackageTrust.provider(session.identity,resolved.identity,resolved.info.exported))\n"
+        "                                                &&!crossUidProviderTrusted(authority,session.identity,resolved))\n"
         "                                            throw new SecurityException(\"UNSUPPORTED_CROSS_UID_PROVIDER_PERMISSION_BACKEND\");",
         "                                        // skipped mid-reuse trust recheck",
         "cross-UID trust revoked during handle() rejects reuse",
@@ -1742,12 +1742,12 @@ MUTANTS = [
         "M2_reuse_wait_skips_trust_recheck",
         RUNTIME,
         "                                        if(resolved.identity.uid!=session.identity.uid\n"
-        "                                                &&!adapter.packagemanager.GmsPackageTrust.provider(session.identity,resolved.identity,resolved.info.exported))\n"
+        "                                                &&!crossUidProviderTrusted(authority,session.identity,resolved))\n"
         "                                            throw new SecurityException(\"UNSUPPORTED_CROSS_UID_PROVIDER_PERMISSION_BACKEND\");\n"
         "                                        session.requireCurrent();\n"
         "                                        boolean waitedForRef=false;",
         "                                        if(commitPass==0&&resolved.identity.uid!=session.identity.uid\n"
-        "                                                &&!adapter.packagemanager.GmsPackageTrust.provider(session.identity,resolved.identity,resolved.info.exported))\n"
+        "                                                &&!crossUidProviderTrusted(authority,session.identity,resolved))\n"
         "                                            throw new SecurityException(\"UNSUPPORTED_CROSS_UID_PROVIDER_PERMISSION_BACKEND\");\n"
         "                                        session.requireCurrent();\n"
         "                                        boolean waitedForRef=false;",
@@ -1765,10 +1765,10 @@ MUTANTS = [
         "                                            throw new SecurityException(\"Provider authority owner changed\");\n"
         "                                        }\n"
         "                                        if(resolved.identity.uid!=session.identity.uid\n"
-        "                                                &&!adapter.packagemanager.GmsPackageTrust.provider(session.identity,resolved.identity,resolved.info.exported))\n"
+        "                                                &&!crossUidProviderTrusted(authority,session.identity,resolved))\n"
         "                                            throw new SecurityException(\"UNSUPPORTED_CROSS_UID_PROVIDER_PERMISSION_BACKEND\");",
         "                                        if(resolved.identity.uid!=session.identity.uid\n"
-        "                                                &&!adapter.packagemanager.GmsPackageTrust.provider(session.identity,resolved.identity,resolved.info.exported))\n"
+        "                                                &&!crossUidProviderTrusted(authority,session.identity,resolved))\n"
         "                                            throw new SecurityException(\"UNSUPPORTED_CROSS_UID_PROVIDER_PERMISSION_BACKEND\");\n"
         "                                        resolved.requireEnabledCurrent();\n"
         "                                        evictOnSec=false;\n"
@@ -1921,6 +1921,11 @@ public final class GmsPackageTrust {
     }
     public static boolean provider(BmsInstallationIdentity caller, BmsInstallationIdentity owner, boolean exported) {
         return allowProvider && exported;
+    }
+    public static boolean publicGmsChimeraProvider(String authority, BmsInstallationIdentity caller,
+            BmsInstallationIdentity owner, String providerPackage, boolean exported,
+            boolean unprotected, boolean completeCatalogue) {
+        return false;
     }
 }
 """,

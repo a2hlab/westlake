@@ -1360,11 +1360,28 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
      */
     static String ohApplicationInfoJson(String packageName) {
         if (noPackageName(packageName)) return null;
-        return ohApplicationInfoJson(packageName, packageReadRoute());
+        PackageReadRoute route = packageReadRoute();
+        try {
+            return ohApplicationInfoJson(packageName, route);
+        } catch (SecurityException denied) {
+            // InstallSourceLogic queries arbitrary/preinstalled/installer package names via this
+            // 1-arg entry; under M403 an ordinary non-admitted caller cannot read foreign BMS
+            // records, so return null and let InstallSourceLogic fall back to visibility-filtered
+            // AndroidPackageResolver.canResolve() (unknown/invisible -> IllegalArgumentException / null).
+            if (route.m403() && !route.admitted()
+                    && "UNSUPPORTED_FOREIGN_SINGLE_PACKAGE_METADATA".equals(denied.getMessage())) {
+                return null;
+            }
+            throw denied;
+        }
     }
 
     static String ohApplicationInfoJson(String packageName, PackageReadRoute route) {
         if (noPackageName(packageName)) return null;
+        if (route.m403() && (adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(packageName) != null
+                || AndroidPackageResolver.PLATFORM_PACKAGE.equals(packageName))) {
+            return null;
+        }
         if (route.admitted() && !(route.m403()
                 && packageName.equals(adapter.core.GmsM403Runtime.preparedPackageName()))) {
             return readAdmittedPackageMinimalRecord(packageName, route).applicationInfoJson();
@@ -1434,6 +1451,10 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         // PR-M4b: a core package PR-M4 admits to this local non-core caller: its BMS-verified installation, else ABSENT.
         if (GmsPackageQueries.foreignCoreCandidate(packageName, route))
             return GmsPackageQueries.admittedForeignRecord(packageName, route);
+        // Scoped remote D2 peer inside an admitted host: bounded to the peer's own visibility View,
+        // never lending the host's privileged single-record BMS IPC.
+        if (GmsPackageQueries.remotePeerRecordCandidate(route))
+            return GmsPackageQueries.admittedRemotePeerRecord(packageName, route);
         return readAdmittedPackageMinimalRecord(packageName, route.admitted());
     }
 

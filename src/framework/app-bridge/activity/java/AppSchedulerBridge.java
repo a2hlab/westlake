@@ -460,6 +460,8 @@ public class AppSchedulerBridge {
                     if (p == null) continue;
                     String pProc = (p.processName != null && !p.processName.isEmpty())
                             ? p.processName : bundleName;
+                    pProc = adapter.activity.D2ServiceRouter.hostProcess(
+                            adapter.core.GmsD2Feature.enabled(), bundleName, pProc);
                     if (processNameForBind.equals(pProc)) {
                         sameProcess.add(p);
                     }
