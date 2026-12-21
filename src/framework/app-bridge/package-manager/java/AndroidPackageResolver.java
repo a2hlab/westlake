@@ -1478,16 +1478,32 @@ public final class AndroidPackageResolver {
                 ? adapter.webview.PreinstalledApkInfoBuilder.WEBVIEW_APK_PATH : null;
         Set<String> paths = new HashSet<>(sKnownClusters);
         paths.addAll(sParsed.keySet());
+        List<PackageParser.Package> parsedFromPaths = new ArrayList<>();
         for (String path : paths) {
             if (FRAMEWORK_RES.equals(path) || path.equals(webviewPath)) continue;
             PackageParser.Package current = parseApk(path, true);
             if (current == null) continue;
             if (GmsPackageQueries.foreignCoreCandidate(current.packageName, route)) continue;
+            parsedFromPaths.add(current);
+        }
+        Set<String> pathBatch = null;
+        if (route.visibility() && parsedFromPaths.size() > 1) {
+            List<String> cand = new ArrayList<>(parsedFromPaths.size());
+            for (PackageParser.Package p : parsedFromPaths) {
+                if (p.packageName != null) cand.add(p.packageName);
+            }
+            pathBatch = GmsPackageQueries.batchVisibleLocalCore(cand, route);
+        }
+        for (PackageParser.Package current : parsedFromPaths) {
             if (route.visibility()) {
-                try {
-                    if (!PackageManagerAdapter.isM403Visible(current.packageName, route)) continue;
-                } catch (SecurityException | IllegalStateException unavailable) {
-                    continue;
+                if (pathBatch != null) {
+                    if (current.packageName == null || !pathBatch.contains(current.packageName)) continue;
+                } else {
+                    try {
+                        if (!PackageManagerAdapter.isM403Visible(current.packageName, route)) continue;
+                    } catch (SecurityException | IllegalStateException unavailable) {
+                        continue;
+                    }
                 }
             }
             out.add(current);
@@ -2987,8 +3003,19 @@ public final class AndroidPackageResolver {
         sForeignBeforeScope.set(foreignBeforeMap);
         try {
             int f = adjustFlags(flags);
-            for (PackageParser.Package pkg : implicitCandidates(route)) {
-                if (route.visibility() && !PackageManagerAdapter.isM403Visible(pkg.packageName, route)) continue;
+            List<PackageParser.Package> cands = implicitCandidates(route);
+            Set<String> cpBatch = null;
+            if (route.visibility() && cands.size() > 1) {
+                List<String> names = new ArrayList<>(cands.size());
+                for (PackageParser.Package p : cands) {
+                    if (p != null && p.packageName != null) names.add(p.packageName);
+                }
+                cpBatch = GmsPackageQueries.batchVisibleLocalCore(names, route);
+            }
+            for (PackageParser.Package pkg : cands) {
+                if (route.visibility() && (cpBatch != null
+                        ? (pkg.packageName == null || !cpBatch.contains(pkg.packageName))
+                        : !PackageManagerAdapter.isM403Visible(pkg.packageName, route))) continue;
                 for (PackageParser.Provider p : pkg.providers) {
                     String auth = p.info != null ? p.info.authority : null;
                     if (auth == null) continue;

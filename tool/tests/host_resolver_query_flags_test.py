@@ -276,6 +276,7 @@ final class GmsPackageQueries {
     static BmsMinimalPackageRecord admittedForeignRecord(String n, PackageManagerAdapter.PackageReadRoute r) { return new BmsMinimalPackageRecord(); }
     static java.util.List<BmsMinimalPackageRecord> admittedForeignCoreRecords(PackageManagerAdapter.PackageReadRoute r) { return java.util.Collections.emptyList(); }
     static java.util.List<String> visibleCoreCataloguePackages(PackageManagerAdapter.PackageReadRoute r) { return java.util.Collections.emptyList(); }
+    static java.util.Set<String> batchVisibleLocalCore(java.util.Collection<String> c, PackageManagerAdapter.PackageReadRoute r) { return null; }
     static <T> T foreignCoreRead(java.util.function.Supplier<T> read, T notFound) { return read.get(); }
 }
 """,

@@ -74,14 +74,16 @@ class GmsBmsCatalogue {
     static final Map<String, Entry> rows = new LinkedHashMap<>();
     static Runnable onCurrent;
     static int reads;
+    private final Map<String, Entry> snap;
+    GmsBmsCatalogue(Map<String, Entry> snap) { this.snap = snap; }
     static GmsBmsCatalogue current() { return current(true); }
     static GmsBmsCatalogue current(boolean m403) {
         reads++;
         if (onCurrent != null) onCurrent.run();
-        return new GmsBmsCatalogue();
+        return new GmsBmsCatalogue(new LinkedHashMap<>(rows));
     }
-    Entry get(String n) { return rows.get(n); }
-    List<Entry> all() { return new ArrayList<>(rows.values()); }
+    Entry get(String n) { return snap.get(n); }
+    List<Entry> all() { return new ArrayList<>(snap.values()); }
 }
 """,
     "adapter/packagemanager/GmsModernMetadata.java": """package adapter.packagemanager;
@@ -222,6 +224,58 @@ public class BatchVisProbe {
         check(GmsPackageQueries.batchVisibleLocalCore(candidates, route, false) == null, "non-core caller rejected");
         check(GmsPackageQueries.visibleCoreCatalogueForUser(route, 200, false).isEmpty(), "non-core catalogue rejected");
 
+        // 7. GmsPackageTrust.provider() atomic 2-snapshot bracket (2 reads instead of 10)!
+        String GMS = "com.google.android.gms";
+        String GMS_PIN = "5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402";
+        BmsInstallationIdentity gms = addPkg(GMS, 20010055, GMS_PIN);
+        GmsBmsCatalogue.reads = 0;
+        check(GmsPackageTrust.provider(vending, gms, true), "exported signed Triad permitted");
+        check(GmsBmsCatalogue.reads == 2, "provider() takes exactly 2 catalogue reads, got " + GmsBmsCatalogue.reads);
+        check(!GmsPackageTrust.provider(vending, gms, false), "unexported Triad denied");
+        check(!GmsPackageTrust.provider(third, gms, true), "non-core caller denied by provider()");
+
+        // 8. GmsPackageTrust.provider() detects mid-call signer/enabled drift between before and after!
+        var origGms = GmsBmsCatalogue.rows.get(GMS);
+        GmsBmsCatalogue.reads = 0;
+        GmsBmsCatalogue.onCurrent = () -> {
+            if (GmsBmsCatalogue.reads == 2) {
+                GmsBmsCatalogue.rows.put(GMS, new GmsBmsCatalogue.Entry(gms, true, 1L, "spoof-pin"));
+            }
+        };
+        check(!GmsPackageTrust.provider(vending, gms, true), "mid-call signer drift between before/after denied");
+        GmsBmsCatalogue.onCurrent = null;
+        GmsBmsCatalogue.rows.put(GMS, origGms);
+
+        // 9. GmsPackageTrust.provider() detects identity drift on after snapshot (throws SecurityException)!
+        BmsInstallationIdentity driftedGms = new BmsInstallationIdentity(GMS, 20010055, 999L, 999L, "/data/gms2", GMS_PIN);
+        GmsBmsCatalogue.reads = 0;
+        GmsBmsCatalogue.onCurrent = () -> {
+            if (GmsBmsCatalogue.reads == 2) {
+                GmsBmsCatalogue.rows.put(GMS, new GmsBmsCatalogue.Entry(driftedGms, true, 2L, GMS_PIN));
+            }
+        };
+        boolean threwDrift = false;
+        try {
+            GmsPackageTrust.provider(vending, gms, true);
+        } catch (SecurityException expected) {
+            threwDrift = true;
+        }
+        check(threwDrift, "mid-call identity drift throws SecurityException");
+        GmsBmsCatalogue.onCurrent = null;
+        GmsBmsCatalogue.rows.put(GMS, origGms);
+
+        // 10. Direct signedCore() retains 3-read bracket when PROVIDER_BRACKET is cleared (even after exception)!
+        GmsBmsCatalogue.reads = 0;
+        check(GmsPackageTrust.signedCore(VENDING, vending.uid), "signedCore works after exception");
+        check(GmsBmsCatalogue.reads == 3, "direct signedCore still performs 3 reads, got " + GmsBmsCatalogue.reads);
+
+        // 11. publicGmsChimeraProvider completeCatalogue takes exactly 2 reads & catches drift!
+        BmsInstallationIdentity yt = addPkg("com.google.android.youtube", 20010088, "ytsig");
+        GmsBmsCatalogue.reads = 0;
+        check(GmsPackageTrust.publicGmsChimeraProvider("com.google.android.gms.chimera", yt, gms, GMS, true, true, true),
+                "public Chimera provider permitted");
+        check(GmsBmsCatalogue.reads == 2, "publicGmsChimeraProvider completeCatalogue reads == 2, got " + GmsBmsCatalogue.reads);
+
         System.out.println("R4W_BATCH_VIS_PASS checks=" + checks);
     }
 }
@@ -229,7 +283,7 @@ public class BatchVisProbe {
 }
 
 
-def run_probe(queries_text: str) -> tuple[bool, str]:
+def run_probe(queries_text: str, trust_text: str | None = None) -> tuple[bool, str]:
     with tempfile.TemporaryDirectory() as td:
         src = Path(td) / "src"
         out = Path(td) / "out"
@@ -241,7 +295,10 @@ def run_probe(queries_text: str) -> tuple[bool, str]:
         for rel in (TRUST_REL, ID_REL, VIS_REL):
             dest = src / "adapter/packagemanager" / Path(rel).name
             dest.parent.mkdir(parents=True, exist_ok=True)
-            dest.write_text((ROOT / rel).read_text())
+            if rel == TRUST_REL and trust_text is not None:
+                dest.write_text(trust_text)
+            else:
+                dest.write_text((ROOT / rel).read_text())
         q_dest = src / "adapter/packagemanager/GmsPackageQueries.java"
         q_dest.write_text(queries_text)
         files = sorted(str(p) for p in src.rglob("*.java"))
@@ -256,37 +313,51 @@ def run_probe(queries_text: str) -> tuple[bool, str]:
 
 def main() -> int:
     orig = (ROOT / QUERIES_REL).read_text()
-    ok, msg = run_probe(orig)
+    orig_trust = (ROOT / TRUST_REL).read_text()
+    ok, msg = run_probe(orig, orig_trust)
     assert ok, f"Baseline failed: {msg}"
     print(f"[PASS] baseline: {msg}")
 
     mutants = [
-        ("R4W_M1_skip_snapshot_recheck",
+        ("R4W_M1_skip_snapshot_recheck", QUERIES_REL,
          "            view.requireSnapshotCurrent();\n            return visible;",
          "            return visible;"),
-        ("R4W_M2_allow_noncore_batch",
+        ("R4W_M2_allow_noncore_batch", QUERIES_REL,
          "        if (caller == null || !core(caller)) return null;\n        int callerUser = UserHandle.getUserId(Process.myUid());\n        if (route.hasTargetUser() && route.targetUser() != callerUser) return Collections.emptySet();\n        try {\n            BmsInstallationIdentity self = GmsM403Runtime.principal(route.m403());\n            if (route.hasTargetUser() && route.targetUser() != UserHandle.getUserId(self.uid)) {\n                return Collections.emptySet();\n            }\n            if (!core(self.packageName)) return null;",
          "        if (caller == null) return null;\n        int callerUser = UserHandle.getUserId(Process.myUid());\n        if (route.hasTargetUser() && route.targetUser() != callerUser) return Collections.emptySet();\n        try {\n            BmsInstallationIdentity self = GmsM403Runtime.principal(route.m403());\n            if (route.hasTargetUser() && route.targetUser() != UserHandle.getUserId(self.uid)) {\n                return Collections.emptySet();\n            }"),
-        ("R4W_M3_allow_remote_uid_batch",
+        ("R4W_M3_allow_remote_uid_batch", QUERIES_REL,
          "                || android.os.Binder.getCallingUid() != Process.myUid()) {\n            return null;\n        }",
          "                || false) {\n            return null;\n        }"),
-        ("R4W_M4_allow_cross_user_batch",
+        ("R4W_M4_allow_cross_user_batch", QUERIES_REL,
          "        if (route.hasTargetUser() && route.targetUser() != callerUser) return Collections.emptySet();\n        try {\n            BmsInstallationIdentity self = GmsM403Runtime.principal(route.m403());\n            if (route.hasTargetUser() && route.targetUser() != UserHandle.getUserId(self.uid)) {\n                return Collections.emptySet();\n            }",
          "        try {\n            BmsInstallationIdentity self = GmsM403Runtime.principal(route.m403());"),
-        ("R4W_M5_fail_open_on_exception",
+        ("R4W_M5_fail_open_on_exception", QUERIES_REL,
          "            view.requireSnapshotCurrent();\n            return visible;\n        } catch (IllegalStateException | SecurityException unverified) {\n            return Collections.emptySet();",
          "            try { view.requireSnapshotCurrent(); } catch (SecurityException ignored) {}\n            return visible;\n        } catch (IllegalStateException | SecurityException unverified) {\n            return Collections.emptySet();"),
-        ("R4W_M6_bypass_view_visible",
+        ("R4W_M6_bypass_view_visible", QUERIES_REL,
          "                } else if (self.packageName.equals(pkg) || view.visible(pkg)) {\n                    visible.add(pkg);",
          "                } else if (true) {\n                    visible.add(pkg);"),
+        ("R4W_M7_provider_skip_after_snapshot", TRUST_REL,
+         "        GmsBmsCatalogue after=GmsBmsCatalogue.current(m403);",
+         "        GmsBmsCatalogue after=before;"),
+        ("R4W_M8_provider_ignore_exported", TRUST_REL,
+         "boolean allowed=exported&&",
+         "boolean allowed=true&&"),
+        ("R4W_M9_provider_allow_noncore", TRUST_REL,
+         "&&signedCore(caller.packageName,caller.uid,m403)&&signedCore(owner.packageName,owner.uid,m403);",
+         "&&true;"),
     ]
-    for name, before, after in mutants:
-        assert before in orig, f"Anchor missing for {name}"
-        m_ok, _ = run_probe(orig.replace(before, after, 1))
+    for name, target_rel, before, after in mutants:
+        if target_rel == QUERIES_REL:
+            assert before in orig, f"Anchor missing for {name}"
+            m_ok, _ = run_probe(orig.replace(before, after, 1), orig_trust)
+        else:
+            assert before in orig_trust, f"Anchor missing for {name}"
+            m_ok, _ = run_probe(orig, orig_trust.replace(before, after, 1))
         assert not m_ok, f"Mutant {name} SURVIVED!"
         print(f"[KILLED] {name}")
 
-    print("R4W_HOST_TEST_PASS mutants_killed=6/6")
+    print("R4W_HOST_TEST_PASS mutants_killed=9/9")
     return 0
 
 

@@ -509,6 +509,12 @@ final class GmsPackageQueries {
      * {@code <= 1} distinct candidates so callers fall back to per-package checks.
      */
     static Set<String> batchVisibleLocalCore(java.util.Collection<String> candidates,
+            PackageManagerAdapter.PackageReadRoute route) {
+        return batchVisibleLocalCore(candidates, route,
+                adapter.activity.D2OperationPermission.authenticatedPackage() != null);
+    }
+
+    static Set<String> batchVisibleLocalCore(java.util.Collection<String> candidates,
             PackageManagerAdapter.PackageReadRoute route, boolean hasRemoteScope) {
         if (hasRemoteScope || candidates == null || candidates.size() <= 1
                 || route == null || !route.visibility() || !route.m403()
