@@ -342,9 +342,24 @@ final class D2PeerIdentity {
             return true;
         }
 
+        final String gmsPin = "5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402";
+        final String gsfPin = "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053";
+        final boolean triadGservicesRead = licensing == null
+                && "com.google.android.providers.gsf.permission.READ_GSERVICES".equals(permission)
+                && VENDING.equals(caller.bundle())
+                && gsfPin.equals(proof.signerDigest())
+                && gsfPin.equals(fingerprint(caller.fingerprint()));
+        final boolean triadGservicesWrite = licensing == null
+                && "com.google.android.providers.gsf.permission.WRITE_GSERVICES".equals(permission)
+                && VENDING.equals(caller.bundle())
+                && gsfPin.equals(proof.signerDigest())
+                && gsfPin.equals(fingerprint(caller.fingerprint()));
+        final boolean triadGservices = triadGservicesRead || triadGservicesWrite;
+
         List<D2PermissionPackage> packages = PackageManagerAdapter.d2PermissionPackages();
         if (packages == null) return false;
         D2PermissionPackage definingPackage = null;
+        D2PermissionPackage secondaryGservicesDefiner = null;
         int protection = -1;
         boolean callerInSnapshot = false;
         String previous = null;
@@ -360,6 +375,26 @@ final class D2PeerIdentity {
             if (apk == null) throw new IOException("D2 permission catalogue manifest unavailable");
             for (PackageParser.Permission entry : apk.permissions) {
                 if (!permission.equals(entry.info.name)) continue;
+                if (triadGservices && !entry.tree && definingPackage != null
+                        && secondaryGservicesDefiner == null
+                        && entry.info.protectionLevel == protection
+                        && definingPackage.uid() == installed.uid()
+                        && (("com.google.android.gms".equals(definingPackage.bundle())
+                                && gmsPin.equals(fingerprint(definingPackage.fingerprint()))
+                                && "com.google.android.gsf".equals(installed.bundle())
+                                && gsfPin.equals(fingerprint(installed.fingerprint())))
+                            || ("com.google.android.gsf".equals(definingPackage.bundle())
+                                && gsfPin.equals(fingerprint(definingPackage.fingerprint()))
+                                && "com.google.android.gms".equals(installed.bundle())
+                                && gmsPin.equals(fingerprint(installed.fingerprint()))))) {
+                    if ("com.google.android.gms".equals(installed.bundle())) {
+                        secondaryGservicesDefiner = definingPackage;
+                        definingPackage = installed;
+                    } else {
+                        secondaryGservicesDefiner = installed;
+                    }
+                    continue;
+                }
                 if (definingPackage != null || entry.tree) return false;
                 definingPackage = installed;
                 protection = entry.info.protectionLevel;
@@ -367,11 +402,18 @@ final class D2PeerIdentity {
         }
         if (!callerInSnapshot) throw new IOException("D2 requester is missing from permission catalogue");
         if (definingPackage == null) return false;
+        boolean verifiedTriadGservicesRead = false;
         if (licensing != null) {
             if (!VENDING.equals(definingPackage.bundle()) || definingPackage.uid() != licensing.owner.uid
                     || (protection & PermissionInfo.PROTECTION_MASK_BASE) != PermissionInfo.PROTECTION_NORMAL
                     || (protection & ~(PermissionInfo.PROTECTION_MASK_BASE
                             | PermissionInfo.PROTECTION_FLAG_INSTANT)) != 0) return false;
+        } else if (triadGservicesRead && protection == PermissionInfo.PROTECTION_NORMAL
+                && (("com.google.android.gms".equals(definingPackage.bundle())
+                        && gmsPin.equals(fingerprint(definingPackage.fingerprint())))
+                    || ("com.google.android.gsf".equals(definingPackage.bundle())
+                        && gsfPin.equals(fingerprint(definingPackage.fingerprint()))))) {
+            verifiedTriadGservicesRead = true;
         } else if (protection == PermissionInfo.PROTECTION_NORMAL) {
             // OH does not keep install-grant state for an unmapped Android normal
             // permission. A current declaration cannot prove INSTALL_GRANTED.
@@ -392,9 +434,30 @@ final class D2PeerIdentity {
             D2Installation owner = PackageManagerAdapter.d2Installation(licensing.owner.uid, VENDING);
             if (!VENDING_SIGNER.equals(definingSigner) || !isOfficialVending(owner)
                     || !definingPackage.matches(owner)) return false;
-        } else if (!signatureGrant(AndroidPackageResolver.d2VerifiedSigningDetails(definingApk),
-                AndroidPackageResolver.d2VerifiedSigningDetails(requestingApk))) {
-            return false;
+        } else {
+            if (verifiedTriadGservicesRead) {
+                String expectedDefinerPin = "com.google.android.gms".equals(definingPackage.bundle())
+                        ? gmsPin : gsfPin;
+                if (!expectedDefinerPin.equals(definingSigner)) return false;
+            }
+            if (!signatureGrant(AndroidPackageResolver.d2VerifiedSigningDetails(definingApk),
+                    AndroidPackageResolver.d2VerifiedSigningDetails(requestingApk))) {
+                return false;
+            }
+            if (secondaryGservicesDefiner != null) {
+                PackageParser.Package secondaryApk = secondaryGservicesDefiner.matches(caller) ? requestingApk
+                        : AndroidPackageResolver.d2ReadPermissionManifest(secondaryGservicesDefiner, true);
+                if (secondaryApk == null) throw new IOException("D2 permission definer unavailable");
+                String secondarySigner = signer(secondaryGservicesDefiner.fingerprint(), secondaryApk);
+                String expectedSecondaryPin = "com.google.android.gms".equals(secondaryGservicesDefiner.bundle())
+                        ? gmsPin : gsfPin;
+                if (secondarySigner == null || !expectedSecondaryPin.equals(secondarySigner)
+                        || !defines(secondaryApk, permission, protection)
+                        || !signatureGrant(AndroidPackageResolver.d2VerifiedSigningDetails(secondaryApk),
+                                AndroidPackageResolver.d2VerifiedSigningDetails(requestingApk))) {
+                    return false;
+                }
+            }
         }
         // Recheck the whole snapshot: a concurrent installation can add a new
         // declarer even when neither APK examined for signing changed.

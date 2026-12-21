@@ -106,6 +106,113 @@ public final class GmsProviderRuntime {
                 && (info.writePermission == null || info.writePermission.isEmpty())
                 && (info.pathPermissions == null || info.pathPermissions.length == 0);
     }
+    private static final String VENDING_PACKAGE = "com.android.vending";
+    private static final String GMS_PACKAGE = "com.google.android.gms";
+    private static final String GSF_PACKAGE = "com.google.android.gsf";
+    private static final String GSERVICES_AUTHORITY = "com.google.android.gsf.gservices";
+    private static final String GOOGLE_SETTINGS_AUTHORITY = "com.google.settings";
+    private static final String PERM_READ_GSERVICES = "com.google.android.providers.gsf.permission.READ_GSERVICES";
+    private static final String PERM_WRITE_GSERVICES = "com.google.android.providers.gsf.permission.WRITE_GSERVICES";
+
+    private static boolean isGservicesOwnerPackage(String packageName) {
+        return GMS_PACKAGE.equals(packageName) || GSF_PACKAGE.equals(packageName);
+    }
+
+    /**
+     * Narrow, fail-closed admission for cryptographically pinned Google Play Store
+     * ({@code com.android.vending}) accessing official GMS/GSF's {@code GservicesProvider}
+     * ({@code com.google.android.gsf.gservices}) across UIDs.
+     *
+     * <p>Official GMS/GSF declare {@code readPermission=READ_GSERVICES} and
+     * {@code writePermission=WRITE_GSERVICES}, and official Play Store both requests those
+     * permissions and shares Google's APK v3 signing lineage ({@code CertCapabilities.PERMISSION}).
+     * RPC-time permission enforcement inside GMS still independently verifies the caller's signed
+     * manifest, defining package(s), and APK v3 lineage via {@code D2PeerIdentity}. Any other
+     * authority, caller, spoofed signer, {@code forceUriPermissions}, {@code pathPermissions}, or
+     * unexpected permission name stays denied by {@link #requireObserverAccess(ProviderInfo, boolean)}.
+     */
+    static boolean isAdmittedTriadGservicesProvider(String authority,
+            adapter.packagemanager.BmsInstallationIdentity caller,
+            GmsProviderDirectory.Resolved resolved) {
+        if (caller == null || resolved == null || resolved.identity == null || resolved.info == null) {
+            return false;
+        }
+        if (!GSERVICES_AUTHORITY.equals(authority)
+                || !VENDING_PACKAGE.equals(caller.packageName)
+                || !isGservicesOwnerPackage(resolved.identity.packageName)
+                || !resolved.identity.packageName.equals(resolved.info.packageName)
+                || caller.uid == resolved.identity.uid) {
+            return false;
+        }
+        android.content.pm.ProviderInfo info = resolved.info;
+        if (!info.exported || info.forceUriPermissions
+                || (info.pathPermissions != null && info.pathPermissions.length != 0)) {
+            return false;
+        }
+        if (info.readPermission != null && !info.readPermission.isEmpty()
+                && !PERM_READ_GSERVICES.equals(info.readPermission)) {
+            return false;
+        }
+        if (info.writePermission != null && !info.writePermission.isEmpty()
+                && !PERM_WRITE_GSERVICES.equals(info.writePermission)) {
+            return false;
+        }
+        return adapter.packagemanager.GmsPackageTrust.provider(caller, resolved.identity, info.exported);
+    }
+
+    /**
+     * Narrow, fail-closed admission for cryptographically pinned Play Store observing official
+     * GMS/GSF {@code com.google.android.gsf.gservices} ({@code READ_GSERVICES}) or
+     * {@code com.google.settings} (unprotected read), and for live owner-emitted change delivery
+     * back to Play Store over {@code Kind.OBSERVER}.
+     */
+    public static boolean isAdmittedCrossUidGservicesObserver(String authority,
+            adapter.packagemanager.BmsInstallationIdentity observerPkg,
+            GmsProviderDirectory.Resolved owner) {
+        if (observerPkg == null || owner == null || owner.identity == null || owner.info == null) {
+            return false;
+        }
+        if (!VENDING_PACKAGE.equals(observerPkg.packageName)
+                || !isGservicesOwnerPackage(owner.identity.packageName)
+                || !owner.identity.packageName.equals(owner.info.packageName)
+                || observerPkg.uid == owner.identity.uid) {
+            return false;
+        }
+        android.content.pm.ProviderInfo info = owner.info;
+        if (!info.exported || info.forceUriPermissions
+                || (info.pathPermissions != null && info.pathPermissions.length != 0)) {
+            return false;
+        }
+        if (GSERVICES_AUTHORITY.equals(authority)) {
+            if (info.readPermission != null && !info.readPermission.isEmpty()
+                    && !PERM_READ_GSERVICES.equals(info.readPermission)) {
+                return false;
+            }
+        } else if (GOOGLE_SETTINGS_AUTHORITY.equals(authority)) {
+            if (info.readPermission != null && !info.readPermission.isEmpty()) {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        return adapter.packagemanager.GmsPackageTrust.provider(observerPkg, owner.identity, info.exported);
+    }
+
+    /**
+     * Strictly asymmetric cross-UID observer peer check: only cryptographically pinned GMS/GSF
+     * may open pinned Play Store's {@code Kind.OBSERVER} endpoint for live change delivery.
+     */
+    public static boolean isAdmittedCrossUidObserverPeer(
+            adapter.packagemanager.BmsInstallationIdentity sender,
+            adapter.packagemanager.BmsInstallationIdentity receiver) {
+        if (sender == null || receiver == null || sender.uid == receiver.uid) return false;
+        if (!isGservicesOwnerPackage(sender.packageName)
+                || !VENDING_PACKAGE.equals(receiver.packageName)) {
+            return false;
+        }
+        return adapter.packagemanager.GmsPackageTrust.provider(sender, receiver, true);
+    }
+
     private static boolean crossUidProviderTrusted(String authority,
             adapter.packagemanager.BmsInstallationIdentity caller,
             GmsProviderDirectory.Resolved resolved) {
@@ -153,12 +260,16 @@ public final class GmsProviderRuntime {
                 if(!authority.equals(action)||caller.uid!=peer.uid)throw new SecurityException("Provider request owner/action mismatch");
                 adapter.packagemanager.BmsInstallationIdentity requester=peer.uid==session.identity.uid?session.identity:adapter.packagemanager.GmsPackageTrust.currentIdentity(caller.packageName);
                 if(requester.uid!=peer.uid)throw new SecurityException("Provider peer installation UID changed");
+                boolean gservicesAdmitted = peer.uid != session.identity.uid
+                        && isAdmittedTriadGservicesProvider(authority, requester, resolved);
+                if (!gservicesAdmitted) {
                 if(peer.uid!=session.identity.uid){requireObserverAccess(resolved.info,false);requireObserverAccess(resolved.info,true);}
+                }
                 if(peer.uid==session.identity.uid||!adapter.packagemanager.GmsPackageTrust.publicGmsChimeraProvider(authority,requester,resolved.identity,resolved.info.packageName,resolved.info.exported,true,true))
                 if(peer.uid!=session.identity.uid&&!adapter.packagemanager.GmsPackageTrust.provider(
                         requester,resolved.identity,resolved.info.exported))throw new SecurityException("UNSUPPORTED_CROSS_UID_PROVIDER_PERMISSION_BACKEND");
                 return new D2HandleTransport.Endpoint<IBinder>(){
-                    public IBinder handle(){session.requireCurrent();if(!adapter.core.GmsM403Flags.content())throw new SecurityException("Provider route disabled");resolved.requireEnabledCurrent();if(peer.uid==session.identity.uid||!adapter.packagemanager.GmsPackageTrust.publicGmsChimeraProvider(authority,requester,resolved.identity,resolved.info.packageName,resolved.info.exported,true,true))if(peer.uid!=session.identity.uid&&!adapter.packagemanager.GmsPackageTrust.provider(requester,resolved.identity,resolved.info.exported))throw new SecurityException("Provider caller revoked");return holder.provider.asBinder();}
+                    public IBinder handle(){session.requireCurrent();if(!adapter.core.GmsM403Flags.content())throw new SecurityException("Provider route disabled");resolved.requireEnabledCurrent();if(gservicesAdmitted&&!isAdmittedTriadGservicesProvider(authority,requester,resolved))throw new SecurityException("Provider caller revoked");if(peer.uid==session.identity.uid||!adapter.packagemanager.GmsPackageTrust.publicGmsChimeraProvider(authority,requester,resolved.identity,resolved.info.packageName,resolved.info.exported,true,true))if(peer.uid!=session.identity.uid&&!adapter.packagemanager.GmsPackageTrust.provider(requester,resolved.identity,resolved.info.exported))throw new SecurityException("Provider caller revoked");return holder.provider.asBinder();}
                     public void validate(){
                         if (peer.uid != session.identity.uid) resolved.requireEnabledCurrent();
                     }
@@ -885,7 +996,8 @@ public final class GmsProviderRuntime {
             if (!GmsProviderDirectory.ordinaryAcquisition()) throw unverified;
             return null;
         }
-        if(resolved.identity.uid!=session.identity.uid){
+        if(resolved.identity.uid!=session.identity.uid
+                && !isAdmittedTriadGservicesProvider(authority, session.identity, resolved)){
             try{requireObserverAccess(resolved.info,false);requireObserverAccess(resolved.info,true);}
             catch(SecurityException denied){evictIfSameConnectionAndIdentityAndSeq(authority, cachedBeforePrecheck, expectedIdentity, seqBeforePrecheck);throw denied;}
         }

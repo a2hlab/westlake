@@ -163,6 +163,7 @@ public final class GmsProviderRuntime {
  private static final Map<String,D2HandleTransport.Registration> publications=new TrackedPublications<>();
  private static D2ServiceRouter.Target target(GmsProviderDirectory.Resolved r,String a){return new D2ServiceRouter.Target(new D2ServiceRouter.App(r.identity.packageName,r.identity.uid),a,r.info.processName,true,null);}
  public static boolean allowCrossUidRead(String a,String b,android.content.pm.ProviderInfo c){return false;}
+ private static boolean isAdmittedTriadGservicesProvider(String a,BmsInstallationIdentity c,GmsProviderDirectory.Resolved r){return false;}
  private static void requireObserverAccess(android.content.pm.ProviderInfo i,boolean w){}
  public static int publicationCount(){return publications.size();}
 '''+provider+'\n}\n'
