@@ -116,6 +116,16 @@ public class PackageManagerAdapter {
         boolean hasTargetUser() { return targetUser != CALLER_USER; }
     }
     record D2Installation(String bundle, int uid, int user, int token, String codePath, String fingerprint, long installTime, long updateTime, long version) {}
+    static int singleRecordReads;
+    static Runnable onSingleRecord;
+    static BmsMinimalPackageRecord readAdmittedPackageMinimalRecord(String n, PackageReadRoute r) {
+        if (!r.admitted()) return BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.DISABLED);
+        singleRecordReads++;
+        if (onSingleRecord != null) onSingleRecord.run();
+        GmsBmsCatalogue.Entry e = GmsBmsCatalogue.rows.get(n);
+        if (e == null) return BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.ABSENT);
+        return new BmsMinimalPackageRecord(BmsMinimalPackageRecord.Status.PRESENT, e.identity, e.enabled, e.versionCode);
+    }
     static D2Installation d2DiscoverInstallation(String n) { return null; }
     static BmsInstallationIdentity d2InstalledIdentity(String n) { return GmsBmsCatalogue.rows.get(n).identity; }
     static String gmsCommittedBundleInfo(String n) { return "{}"; }
@@ -276,6 +286,38 @@ public class BatchVisProbe {
                 "public Chimera provider permitted");
         check(GmsBmsCatalogue.reads == 2, "publicGmsChimeraProvider completeCatalogue reads == 2, got " + GmsBmsCatalogue.reads);
 
+        // 12. Single-target GmsPackageQueries.visible() fast path for admitted local core caller uses 0 full catalogues!
+        GmsM403Runtime.own = vending;
+        android.app.ActivityThread.pkg = VENDING;
+        Binder.uid = 20010054;
+        GmsModernMetadata.apks.get(VENDING).reqPerms.add(GmsPackageVisibility.QUERY_ALL);
+        GmsBmsCatalogue.reads = 0;
+        PackageManagerAdapter.singleRecordReads = 0;
+        check(GmsPackageQueries.visible(GMS, route), "core QUERY_ALL fast path sees GMS");
+        check(GmsBmsCatalogue.reads == 0, "fast path skips full GetBundleInfosV9 catalogue, got " + GmsBmsCatalogue.reads);
+        check(PackageManagerAdapter.singleRecordReads == 2, "fast path performs before+after single-record reads");
+        GmsBmsCatalogue.reads = 0;
+        PackageManagerAdapter.singleRecordReads = 0;
+        check(!GmsPackageQueries.visible("com.no.such.pkg", route), "fast path returns false for absent target");
+        check(GmsBmsCatalogue.reads == 0, "absent fast path skips full catalogue");
+        // Fast path MUST reject mid-read single-record drift!
+        var gmsEntryBefore = GmsBmsCatalogue.rows.get(GMS);
+        PackageManagerAdapter.singleRecordReads = 0;
+        PackageManagerAdapter.onSingleRecord = () -> {
+            if (PackageManagerAdapter.singleRecordReads == 2) {
+                GmsBmsCatalogue.rows.put(GMS, new GmsBmsCatalogue.Entry(gms, false, 1L, GMS_PIN));
+            }
+        };
+        boolean fastDriftCaught = false;
+        try {
+            GmsPackageQueries.visible(GMS, route);
+        } catch (SecurityException expected) {
+            fastDriftCaught = true;
+        }
+        check(fastDriftCaught, "fast path throws SecurityException on mid-read enable/identity drift");
+        PackageManagerAdapter.onSingleRecord = null;
+        GmsBmsCatalogue.rows.put(GMS, gmsEntryBefore);
+
         System.out.println("R4W_BATCH_VIS_PASS checks=" + checks);
     }
 }
@@ -346,6 +388,9 @@ def main() -> int:
         ("R4W_M9_provider_allow_noncore", TRUST_REL,
          "&&signedCore(caller.packageName,caller.uid,m403)&&signedCore(owner.packageName,owner.uid,m403);",
          "&&true;"),
+        ("R4W_M10_visible_fastpath_skip_recheck", QUERIES_REL,
+         "                        BmsMinimalPackageRecord after = PackageManagerAdapter.readAdmittedPackageMinimalRecord(name, route);\n                        if (after.status() != BmsMinimalPackageRecord.Status.PRESENT\n                                || after.enabled() != before.enabled()) {\n                            throw new SecurityException(\"Target package installation/enable changed\");\n                        }\n                        before.identity().requireSame(after.identity());",
+         "                        // mutant: skip post-read single-record verification"),
     ]
     for name, target_rel, before, after in mutants:
         if target_rel == QUERIES_REL:
@@ -357,7 +402,7 @@ def main() -> int:
         assert not m_ok, f"Mutant {name} SURVIVED!"
         print(f"[KILLED] {name}")
 
-    print("R4W_HOST_TEST_PASS mutants_killed=9/9")
+    print("R4W_HOST_TEST_PASS mutants_killed=10/10")
     return 0
 
 

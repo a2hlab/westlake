@@ -286,6 +286,12 @@ def adapter_fixture(source):
     record += method(source, "    private static ActivityInfo[] redactActivities(ActivityInfo[] activities, ApplicationInfo view) {")
     record += "    static ApplicationInfo redact(ApplicationInfo info, PackageReadRoute route) { return redactApplicationDataDirs(info, route); }\n"
     stub = M4.STUBS["adapter/packagemanager/PackageManagerAdapter.java"].rstrip()
+    stub = stub.replace(
+        "\n    static BmsMinimalPackageRecord readAdmittedPackageMinimalRecord(String n, PackageReadRoute r) {\n"
+        "        return BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.DISABLED);\n"
+        "    }",
+        "",
+    )
     assert stub.endswith("}") and stub.count("import java.util.*;") == 1
     stub = stub.replace("import java.util.*;", "import java.util.*;\nimport android.content.pm.*;")
     return stub[:-1] + """

@@ -492,6 +492,9 @@ public final class PackageManagerAdapter {
         public boolean hasTargetUser() { return targetUser >= 0; }
         public int targetUser() { return targetUser; }
     }
+    static BmsMinimalPackageRecord readAdmittedPackageMinimalRecord(String n, PackageReadRoute r) {
+        return BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.DISABLED);
+    }
     public static final Map<String, D2Installation> installations = new HashMap<>();
     public static final Map<String, D2Installation> discovered = new HashMap<>();
     public static final Map<String, BmsInstallationIdentity> identities = new HashMap<>();

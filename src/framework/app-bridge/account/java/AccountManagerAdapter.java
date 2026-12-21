@@ -585,7 +585,7 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         if (ownPkg == null || ownPkg.isEmpty() || proc == null || proc.isEmpty()) return;
         int ownUid = android.os.Process.myUid();
         boolean ownsAny = false;
-        for (AccountLogic.Authenticator a : mHost.authenticators()) {
+        for (AccountLogic.Authenticator a : ownAuthenticatorsForPublish()) {
             if (a.uid == ownUid && ownPkg.equals(a.packageName) && proc.equals(processNameOf(a))) {
                 ownsAny = true;
                 break;
@@ -665,6 +665,10 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         }
     }
 
+    private List<AccountLogic.Authenticator> ownAuthenticatorsForPublish() {
+        return mHost.ownAuthenticators();
+    }
+
     private void ensurePublishedIfOwner() {
         if (!isAccountPublicationLive() && adapter.core.GmsD2Feature.enabled() && PEER_CALL.get() == null) {
             publishD2AccountEndpointIfOwner();
@@ -683,16 +687,20 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         return auth;
     }
 
-    private List<AccountLogic.Authenticator> remoteOwners() {
+    private List<AccountLogic.Authenticator> discoverAuthenticatorsForRemoteRouting() {
         if (!adapter.core.GmsD2Feature.enabled()) {
             closeAllClientBindings();
             return Collections.emptyList();
         }
         ensurePublishedIfOwner();
         if (PEER_CALL.get() != null) return Collections.emptyList();
+        return mHost.authenticators();
+    }
+
+    private List<AccountLogic.Authenticator> remoteOwnersFrom(List<AccountLogic.Authenticator> all) {
         List<AccountLogic.Authenticator> out = new ArrayList<>();
         java.util.Set<String> seenKeys = new java.util.HashSet<>();
-        for (AccountLogic.Authenticator a : mHost.authenticators()) {
+        for (AccountLogic.Authenticator a : all) {
             if (!mHost.isLocalAuthenticatorOwner(a) && a.packageName != null
                     && seenKeys.add(bindingKeyOf(a.packageName, processNameOf(a)))) {
                 out.add(a);
@@ -701,20 +709,25 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         return out;
     }
 
-    private java.util.Set<String> remoteManagedTypes() {
+    private List<AccountLogic.Authenticator> remoteOwners() {
+        return remoteOwnersFrom(discoverAuthenticatorsForRemoteRouting());
+    }
+
+    private java.util.Set<String> remoteManagedTypesFrom(List<AccountLogic.Authenticator> all) {
         if (!adapter.core.GmsD2Feature.enabled() || PEER_CALL.get() != null) return Collections.emptySet();
         java.util.Set<String> types = new java.util.HashSet<>();
-        for (AccountLogic.Authenticator a : mHost.authenticators()) {
+        for (AccountLogic.Authenticator a : all) {
             if (!mHost.isLocalAuthenticatorOwner(a) && a.type != null) types.add(a.type);
         }
         return types;
     }
 
-    private java.util.Set<String> typesOwnedBy(AccountLogic.Authenticator owner) {
+    private java.util.Set<String> typesOwnedByFrom(AccountLogic.Authenticator owner,
+            List<AccountLogic.Authenticator> all) {
         java.util.Set<String> types = new java.util.HashSet<>();
         if (owner == null || owner.packageName == null) return types;
         String ownerProc = processNameOf(owner);
-        for (AccountLogic.Authenticator a : mHost.authenticators()) {
+        for (AccountLogic.Authenticator a : all) {
             if (a.uid == owner.uid
                     && owner.packageName.equals(a.packageName)
                     && java.util.Objects.equals(ownerProc, processNameOf(a))
@@ -1709,7 +1722,9 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
     @Override
     public AuthenticatorDescription[] getAuthenticatorTypes(int userId) {
         List<AccountLogic.Authenticator> list = mLogic.getAuthenticatorTypes(userId);
-        List<AccountLogic.Authenticator> remotes = userId == mHost.userId() ? remoteOwners() : Collections.emptyList();
+        List<AccountLogic.Authenticator> discovered = userId == mHost.userId()
+                ? discoverAuthenticatorsForRemoteRouting() : Collections.emptyList();
+        List<AccountLogic.Authenticator> remotes = remoteOwnersFrom(discovered);
         if (remotes.isEmpty()) {
             AuthenticatorDescription[] out = new AuthenticatorDescription[list.size()];
             for (int i = 0; i < out.length; i++) out[i] = ((Info) list.get(i).info).description;
@@ -1721,7 +1736,7 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             if (d != null && d.type != null) merged.putIfAbsent(d.type, d);
         }
         for (AccountLogic.Authenticator owner : remotes) {
-            java.util.Set<String> ownerTypes = typesOwnedBy(owner);
+            java.util.Set<String> ownerTypes = typesOwnedByFrom(owner, discovered);
             ClientBindingEntry entry = openRemoteEntry(owner);
             IAccountManager mgr = remoteManagerOf(entry);
             if (mgr == null) continue;
@@ -1768,12 +1783,13 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             }
             return accounts(mLogic.getAccountsByTypeForPackage(type, packageName, opPackageName));
         }
-        List<AccountLogic.Authenticator> remotes = remoteOwners();
+        List<AccountLogic.Authenticator> discovered = discoverAuthenticatorsForRemoteRouting();
+        List<AccountLogic.Authenticator> remotes = remoteOwnersFrom(discovered);
         if (remotes.isEmpty()) {
             return accounts(mLogic.getAccountsByTypeForPackage(type, packageName, opPackageName));
         }
         mLogic.checkPackage(opPackageName);
-        java.util.Set<String> managedRemote = remoteManagedTypes();
+        java.util.Set<String> managedRemote = remoteManagedTypesFrom(discovered);
         java.util.LinkedHashMap<String, Account> merged = new java.util.LinkedHashMap<>();
         for (AccountLogic.Acct a : mLogic.getAccountsByTypeForPackage(null, packageName, opPackageName)) {
             if (!managedRemote.contains(a.type)) {
@@ -1784,7 +1800,7 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             return merged.values().toArray(new Account[0]);
         }
         for (AccountLogic.Authenticator owner : remotes) {
-            java.util.Set<String> ownerTypes = typesOwnedBy(owner);
+            java.util.Set<String> ownerTypes = typesOwnedByFrom(owner, discovered);
             ClientBindingEntry entry = openRemoteEntry(owner);
             IAccountManager mgr = remoteManagerOf(entry);
             if (mgr == null) continue;
@@ -1824,13 +1840,14 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             }
             return accounts(mLogic.getAccountsAsUser(accountType, userId, opPackageName));
         }
-        List<AccountLogic.Authenticator> remotes = remoteOwners();
+        List<AccountLogic.Authenticator> discovered = discoverAuthenticatorsForRemoteRouting();
+        List<AccountLogic.Authenticator> remotes = remoteOwnersFrom(discovered);
         if (remotes.isEmpty() || userId != mHost.userId()) {
             return accounts(mLogic.getAccountsAsUser(accountType, userId, opPackageName));
         }
         mLogic.checkPackage(opPackageName);
         checkRemoteCrossUser(userId, "get account");
-        java.util.Set<String> managedRemote = remoteManagedTypes();
+        java.util.Set<String> managedRemote = remoteManagedTypesFrom(discovered);
         java.util.LinkedHashMap<String, Account> merged = new java.util.LinkedHashMap<>();
         for (AccountLogic.Acct a : mLogic.getAccountsAsUser(null, userId, opPackageName)) {
             if (!managedRemote.contains(a.type)) {
@@ -1841,7 +1858,7 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             return merged.values().toArray(new Account[0]);
         }
         for (AccountLogic.Authenticator owner : remotes) {
-            java.util.Set<String> ownerTypes = typesOwnedBy(owner);
+            java.util.Set<String> ownerTypes = typesOwnedByFrom(owner, discovered);
             ClientBindingEntry entry = openRemoteEntry(owner);
             IAccountManager mgr = remoteManagerOf(entry);
             if (mgr == null) continue;
@@ -2746,6 +2763,10 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         @Override
         public void runInSessionContext(AccountLogic.Session s, Runnable action) {
             runWithSessionPeer(s, action);
+        }
+
+        List<AccountLogic.Authenticator> ownAuthenticators() {
+            return discover(false);
         }
 
         @Override
