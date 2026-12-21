@@ -688,13 +688,18 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
     }
 
     private List<AccountLogic.Authenticator> discoverAuthenticatorsForRemoteRouting() {
+        return discoverAuthenticatorsForRemoteRouting(null);
+    }
+
+    private List<AccountLogic.Authenticator> discoverAuthenticatorsForRemoteRouting(
+            List<AccountLogic.Authenticator> preDiscovered) {
         if (!adapter.core.GmsD2Feature.enabled()) {
             closeAllClientBindings();
             return Collections.emptyList();
         }
         ensurePublishedIfOwner();
         if (PEER_CALL.get() != null) return Collections.emptyList();
-        return mHost.authenticators();
+        return preDiscovered != null ? preDiscovered : mHost.authenticators();
     }
 
     private List<AccountLogic.Authenticator> remoteOwnersFrom(List<AccountLogic.Authenticator> all) {
@@ -1721,9 +1726,15 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
 
     @Override
     public AuthenticatorDescription[] getAuthenticatorTypes(int userId) {
-        List<AccountLogic.Authenticator> list = mLogic.getAuthenticatorTypes(userId);
+        final java.util.concurrent.atomic.AtomicReference<List<AccountLogic.Authenticator>> captured =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        boolean capture = userId == mHost.userId()
+                && adapter.core.GmsD2Feature.enabled() && PEER_CALL.get() == null;
+        List<AccountLogic.Authenticator> list = capture
+                ? mHost.captureAuthenticators(captured, () -> mLogic.getAuthenticatorTypes(userId))
+                : mLogic.getAuthenticatorTypes(userId);
         List<AccountLogic.Authenticator> discovered = userId == mHost.userId()
-                ? discoverAuthenticatorsForRemoteRouting() : Collections.emptyList();
+                ? discoverAuthenticatorsForRemoteRouting(captured.get()) : Collections.emptyList();
         List<AccountLogic.Authenticator> remotes = remoteOwnersFrom(discovered);
         if (remotes.isEmpty()) {
             AuthenticatorDescription[] out = new AuthenticatorDescription[list.size()];
@@ -1791,7 +1802,9 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         mLogic.checkPackage(opPackageName);
         java.util.Set<String> managedRemote = remoteManagedTypesFrom(discovered);
         java.util.LinkedHashMap<String, Account> merged = new java.util.LinkedHashMap<>();
-        for (AccountLogic.Acct a : mLogic.getAccountsByTypeForPackage(null, packageName, opPackageName)) {
+        List<AccountLogic.Acct> localAccts = mHost.runWithCallScopedAuthenticators(
+                discovered, () -> mLogic.getAccountsByTypeForPackage(null, packageName, opPackageName));
+        for (AccountLogic.Acct a : localAccts) {
             if (!managedRemote.contains(a.type)) {
                 merged.put(a.type + "\u0000" + a.name, account(a));
             }
@@ -1849,7 +1862,9 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         checkRemoteCrossUser(userId, "get account");
         java.util.Set<String> managedRemote = remoteManagedTypesFrom(discovered);
         java.util.LinkedHashMap<String, Account> merged = new java.util.LinkedHashMap<>();
-        for (AccountLogic.Acct a : mLogic.getAccountsAsUser(null, userId, opPackageName)) {
+        List<AccountLogic.Acct> localAccts = mHost.runWithCallScopedAuthenticators(
+                discovered, () -> mLogic.getAccountsAsUser(null, userId, opPackageName));
+        for (AccountLogic.Acct a : localAccts) {
             if (!managedRemote.contains(a.type)) {
                 merged.put(a.type + "\u0000" + a.name, account(a));
             }
@@ -2765,12 +2780,51 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             runWithSessionPeer(s, action);
         }
 
+        private final ThreadLocal<List<AccountLogic.Authenticator>> mScopedAuthenticators = new ThreadLocal<>();
+        private final ThreadLocal<java.util.concurrent.atomic.AtomicReference<List<AccountLogic.Authenticator>>> mCaptureAuthenticators = new ThreadLocal<>();
+
+        <T> T runWithCallScopedAuthenticators(List<AccountLogic.Authenticator> snapshot,
+                java.util.function.Supplier<T> action) {
+            if (snapshot == null) return action.get();
+            List<AccountLogic.Authenticator> prev = mScopedAuthenticators.get();
+            mScopedAuthenticators.set(snapshot);
+            try {
+                return action.get();
+            } finally {
+                if (prev == null) mScopedAuthenticators.remove();
+                else mScopedAuthenticators.set(prev);
+            }
+        }
+
+        <T> T captureAuthenticators(java.util.concurrent.atomic.AtomicReference<List<AccountLogic.Authenticator>> slot,
+                java.util.function.Supplier<T> action) {
+            java.util.concurrent.atomic.AtomicReference<List<AccountLogic.Authenticator>> prev = mCaptureAuthenticators.get();
+            mCaptureAuthenticators.set(slot);
+            try {
+                return action.get();
+            } finally {
+                if (prev == null) mCaptureAuthenticators.remove();
+                else mCaptureAuthenticators.set(prev);
+            }
+        }
+
         List<AccountLogic.Authenticator> ownAuthenticators() {
             return discover(false);
         }
 
         @Override
         public List<AccountLogic.Authenticator> authenticators() {
+            List<AccountLogic.Authenticator> scoped = mScopedAuthenticators.get();
+            if (scoped != null) return scoped;
+            List<AccountLogic.Authenticator> result = authenticatorsUncached();
+            java.util.concurrent.atomic.AtomicReference<List<AccountLogic.Authenticator>> slot = mCaptureAuthenticators.get();
+            if (slot != null && adapter.core.GmsD2Feature.enabled() && PEER_CALL.get() == null) {
+                slot.set(result);
+            }
+            return result;
+        }
+
+        private List<AccountLogic.Authenticator> authenticatorsUncached() {
             if (!adapter.core.GmsD2Feature.enabled()) {
                 List<AccountLogic.Authenticator> cached = mOffAuthenticators;
                 if (cached != null) return cached;

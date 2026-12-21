@@ -134,6 +134,13 @@ public final class GmsProviderRuntime {
     static boolean isAdmittedTriadGservicesProvider(String authority,
             adapter.packagemanager.BmsInstallationIdentity caller,
             GmsProviderDirectory.Resolved resolved) {
+        return isAdmittedTriadGservicesProvider(authority, caller, resolved, false);
+    }
+
+    private static boolean isAdmittedTriadGservicesProvider(String authority,
+            adapter.packagemanager.BmsInstallationIdentity caller,
+            GmsProviderDirectory.Resolved resolved,
+            boolean trustAlreadyVerified) {
         if (caller == null || resolved == null || resolved.identity == null || resolved.info == null) {
             return false;
         }
@@ -157,7 +164,7 @@ public final class GmsProviderRuntime {
                 && !PERM_WRITE_GSERVICES.equals(info.writePermission)) {
             return false;
         }
-        return adapter.packagemanager.GmsPackageTrust.provider(caller, resolved.identity, info.exported);
+        return trustAlreadyVerified || adapter.packagemanager.GmsPackageTrust.provider(caller, resolved.identity, info.exported);
     }
 
     /**
@@ -997,11 +1004,12 @@ public final class GmsProviderRuntime {
             return null;
         }
         if(resolved.identity.uid!=session.identity.uid
-                && !isAdmittedTriadGservicesProvider(authority, session.identity, resolved)){
+                && !isAdmittedTriadGservicesProvider(authority, session.identity, resolved, true)){
             try{requireObserverAccess(resolved.info,false);requireObserverAccess(resolved.info,true);}
             catch(SecurityException denied){evictIfSameConnectionAndIdentityAndSeq(authority, cachedBeforePrecheck, expectedIdentity, seqBeforePrecheck);throw denied;}
         }
         boolean retriedPending = drainPendingClosesFor(authority, 1);
+        boolean waitedBeforeColdOpen = retriedPending;
         boolean retriedRetiring=false;
         boolean reclaimedGlobalPending=false;
         int coldYields=0;
@@ -1016,6 +1024,7 @@ public final class GmsProviderRuntime {
             int coldSlot=-1;
             synchronized(connections){
                 while(hasInFlightColdOpen(authority)||hasClosingHandleCheck(authority)||hasInFlightClose(authority)){
+                    waitedBeforeColdOpen = true;
                     try{connections.wait();}
                     catch(InterruptedException ie){
                         Thread.currentThread().interrupt();
@@ -1041,12 +1050,14 @@ public final class GmsProviderRuntime {
                 }
             }
             if(reclaimGlobalNow){
+                waitedBeforeColdOpen = true;
                 reclaimedGlobalPending=true;
                 if(drainPendingClosesFor(authority, retriedPending ? 2 : 0))retriedPending=true;
                 drainRetiringClosesIfOn(authority);
                 continue;
             }
             if(pendingForAuthority){
+                waitedBeforeColdOpen = true;
                 if(!adapter.core.GmsM403Flags.content())throw new SecurityException("Provider route disabled");
                 if(retriedPending)throw new IllegalStateException("Pending provider close failed");
                 boolean[] claimedPending = {false};
@@ -1064,6 +1075,7 @@ public final class GmsProviderRuntime {
                 continue;
             }
             if(retiring!=null){
+                waitedBeforeColdOpen = true;
                 if(!expectedIdentity.equals(retiring.leaseIdentity)){
                     try{
                         requireAuthorityOwnerCurrent(authority, resolved, expectedIdentity);
@@ -1087,6 +1099,7 @@ public final class GmsProviderRuntime {
                 continue;
             }
             if(existing!=null){
+                waitedBeforeColdOpen = true;
                 if(!expectedIdentity.equals(existing.leaseIdentity)){
                     try{
                         requireAuthorityOwnerCurrent(authority, resolved, expectedIdentity);
@@ -1371,8 +1384,12 @@ public final class GmsProviderRuntime {
             try{
                 final D2HandleTransport<IBinder> rawTransport = GmsM403Runtime.transport();
                 final TrackedBinding tracked = new TrackedBinding();
+                final boolean[] openAttempted = {false};
+                final boolean reusePrecheckBeforeOpen = !waitedBeforeColdOpen;
+                final int[] preOpenCurrentChecks = {0};
                 D2HandleTransport<IBinder> trackedTransport = new D2HandleTransport<IBinder>() {
                     @Override public Binding<IBinder> open(D2ServiceRouter.App caller, Kind kind, D2ServiceRouter.Target target, String action) throws IOException {
+                        openAttempted[0] = true;
                         Binding<IBinder> opened = rawTransport.open(caller, kind, target, action);
                         if (opened == null) return null;
                         tracked.raw = opened;
@@ -1384,10 +1401,27 @@ public final class GmsProviderRuntime {
                     }
                 };
                 D2ProviderClient.Catalogue catalogue=new D2ProviderClient.Catalogue(){
-                    public boolean crossUid(D2ServiceRouter.App caller,D2ProviderClient.Resolved provider){resolved.requireEnabledCurrent();return crossUidProviderTrusted(authority,session.identity,resolved);}
+                    public boolean crossUid(D2ServiceRouter.App caller,D2ProviderClient.Resolved provider){
+                        if(reusePrecheckBeforeOpen&&!openAttempted[0]&&resolved.identity.uid!=session.identity.uid){
+                            return true;
+                        }
+                        resolved.requireEnabledCurrent();
+                        return crossUidProviderTrusted(authority,session.identity,resolved);
+                    }
                     public D2ServiceRouter.App caller(){session.requireCurrent();return new D2ServiceRouter.App(session.identity.packageName,session.identity.uid);}
-                    public D2ProviderClient.Resolved resolve(String requested){if(!authority.equals(requested))throw new SecurityException("Authority changed");resolved.requireEnabledCurrent();return new D2ProviderClient.Resolved(target(resolved,authority),authority,resolved.identity.leaseIdentity(),resolved.enabled);}
-                    public boolean isCurrent(D2ProviderClient.Resolved provider){return isLeaseCurrent(session,resolved,provider);}
+                    public D2ProviderClient.Resolved resolve(String requested){
+                        if(!authority.equals(requested))throw new SecurityException("Authority changed");
+                        if(!reusePrecheckBeforeOpen||openAttempted[0])resolved.requireEnabledCurrent();
+                        return new D2ProviderClient.Resolved(target(resolved,authority),authority,resolved.identity.leaseIdentity(),resolved.enabled);
+                    }
+                    public boolean isCurrent(D2ProviderClient.Resolved provider){
+                        if(reusePrecheckBeforeOpen&&!openAttempted[0]&&preOpenCurrentChecks[0]++==0){
+                            session.requireCurrent();
+                            if(!isContentEnabled())return false;
+                            return provider.installation.equals(resolved.identity.leaseIdentity());
+                        }
+                        return isLeaseCurrent(session,resolved,provider);
+                    }
                 };
                 D2ProviderClient<IBinder> client=new D2ProviderClient<>(trackedTransport,catalogue);
                 D2ProviderClient<IBinder>.Lease lease;
@@ -1568,6 +1602,7 @@ public final class GmsProviderRuntime {
                     return null;
                 }
                 if(yieldedToIncumbent){
+                    waitedBeforeColdOpen = true;
                     try{
                         lease.close();
                         untrackPendingClose(lease);
