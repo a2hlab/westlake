@@ -2784,6 +2784,17 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             boolean servingPeer = d2Enabled && PEER_CALL.get() != null;
             final long bid = servingPeer ? Binder.clearCallingIdentity() : 0L;
             try {
+                if (d2Enabled && !servingPeer && Binder.getCallingUid() != android.os.Process.myUid()) {
+                    // Own authenticator discovery inside a non-AccountManager D2 handler (e.g. GMS broker
+                    // calling AccountManager during an inbound D2 service transaction) must run under
+                    // this process's own identity rather than the remote D2 caller's Binder UID.
+                    final long foreignBid = Binder.clearCallingIdentity();
+                    try {
+                        return discoverWithOwnIdentity(ctx, d2Enabled, false);
+                    } finally {
+                        Binder.restoreCallingIdentity(foreignBid);
+                    }
+                }
                 return discoverWithOwnIdentity(ctx, d2Enabled, servingPeer);
             } finally {
                 if (servingPeer) Binder.restoreCallingIdentity(bid);

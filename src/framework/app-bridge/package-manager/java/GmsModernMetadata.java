@@ -164,6 +164,19 @@ final class GmsModernMetadata {
                 parseTarget, 0);
         if (!parsed.isSuccess()) throw new IllegalStateException("Modern APK parse failed: " + parsed.getErrorMessage());
         ParsingPackage parsing = parsed.getResult();
+        // Official Play Store (com.android.vending) omits android:forceQueryable in its manifest;
+        // on Android GMS devices AOSP AppsFilterImpl makes it queryable via platform
+        // config_forceQueryablePackages so GooglePlayServicesUtilLight.isGooglePlayServicesAvailable
+        // succeeds for third-party GMS SDK apps without <queries><package android:name="com.android.vending"/>.
+        // Only the cryptographically pinned Play Store (verified below by verifySigningMatchesIdentity
+        // and apkClusterStamp) receives this flag; spoofed installs and unpinned GMS/GSF remain denied.
+        try {
+            if ("com.android.vending".equals(identity.packageName)
+                    && pin != null && pin.equals(identity.signerFingerprint)) {
+                parsing.getClass().getMethod("setForceQueryable", boolean.class)
+                        .invoke(parsing, Boolean.TRUE);
+            }
+        } catch (Throwable ignored) {}
         // Official GMS APKs (e.g. 264032035) declare android:forceQueryable="true" (0x01010608) on
         // the root <manifest> tag, whereas AOSP 17 ParsingPackageUtils only parses
         // AndroidManifestApplication_forceQueryable on <application>. Honor an explicit
@@ -235,6 +248,19 @@ final class GmsModernMetadata {
         }
         return result;
     }
+
+    /**
+     * Mirrors AOSP's platform config_forceQueryablePackages entry for official Google Play Store
+     * (com.android.vending), whose manifest omits android:forceQueryable while GMS SDK clients
+     * (GooglePlayServicesUtilLight) require getPackageInfo("com.android.vending", GET_SIGNATURES)
+     * without declaring a &lt;queries&gt; entry. Strictly gated on the pinned Play Store signer.
+     */
+    static boolean isPlatformForceQueryableCore(BmsInstallationIdentity identity) {
+        if (identity == null || !"com.android.vending".equals(identity.packageName)) return false;
+        String pin = GmsPackageTrust.corePin(identity.packageName);
+        return pin != null && pin.equals(identity.signerFingerprint);
+    }
+
     /**
      * Returns the single verified signing-certificate bytes for an already-verified foreign core
      * cluster in FOREIGN_CACHE when the live APK cluster stamp still matches byte-for-byte.
