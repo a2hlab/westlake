@@ -89,8 +89,16 @@ public final class UserManagerAdapter extends IUserManager.Stub implements IUser
     // on demand when a real App exercises them (No-Stub discipline, Phase 2+).
     // =====================================================================
 
-    @Override public int getCredentialOwnerProfile(int p0) { return 0; }
-    @Override public int getProfileParentId(int p0) { return 0; }
+    private static int currentUserId() {
+        return android.os.UserHandle.myUserId();
+    }
+
+    private static boolean isSingleUser(int userId) {
+        return userId >= 0 && (userId == 0 || userId == currentUserId());
+    }
+
+    @Override public int getCredentialOwnerProfile(int userId) { return isSingleUser(userId) ? userId : 0; }
+    @Override public int getProfileParentId(int userId) { return isSingleUser(userId) ? userId : 0; }
     @Override public android.content.pm.UserInfo createUserWithThrow(java.lang.String p0, java.lang.String p1, int p2) { return null; }
     @Override public android.content.pm.UserInfo preCreateUserWithThrow(java.lang.String p0) { return null; }
     @Override public android.content.pm.UserInfo createProfileForUserWithThrow(java.lang.String p0, java.lang.String p1, int p2, int p3, java.lang.String[] p4) { return null; }
@@ -113,12 +121,12 @@ public final class UserManagerAdapter extends IUserManager.Stub implements IUser
                         | android.content.pm.UserInfo.FLAG_INITIALIZED);
     }
 
-    @Override public android.content.pm.UserInfo getPrimaryUser() { return makePrimaryUserInfo(0); }
-    @Override public int getMainUserId() { return 0; }
+    @Override public android.content.pm.UserInfo getPrimaryUser() { return makePrimaryUserInfo(currentUserId()); }
+    @Override public int getMainUserId() { return currentUserId(); }
     // getPreviousFullUserToEnterForeground was removed in AOSP 17 (see
     // getPreviousUserToEnterForeground below).
     @Override public java.util.List<android.content.pm.UserInfo> getUsers(boolean excludeDying) {
-        return java.util.Collections.singletonList(makePrimaryUserInfo(0));
+        return java.util.Collections.singletonList(makePrimaryUserInfo(currentUserId()));
     }
     @Override public java.util.List<android.content.pm.UserInfo> getProfiles(int userId, boolean enabledOnly) {
         return java.util.Collections.singletonList(makePrimaryUserInfo(userId));
@@ -134,7 +142,9 @@ public final class UserManagerAdapter extends IUserManager.Stub implements IUser
     @Override public boolean isSameProfileGroup(int userId, int otherUserId) { return userId == otherUserId; }
     @Override public boolean isHeadlessSystemUserMode() { return false; }
     @Override public boolean isUserOfType(int p0, java.lang.String p1) { return false; }
-    @Override public android.content.pm.UserInfo getUserInfo(int p0) { return null; }
+    @Override public android.content.pm.UserInfo getUserInfo(int userId) {
+        return isSingleUser(userId) ? makePrimaryUserInfo(userId) : null;
+    }
     @Override public android.content.pm.UserProperties getUserPropertiesCopy(int p0) { return null; }
     @Override public java.lang.String getUserAccount(int p0) { return null; }
     @Override public void setUserAccount(int p0, java.lang.String p1) { }
@@ -143,8 +153,11 @@ public final class UserManagerAdapter extends IUserManager.Stub implements IUser
     @Override public boolean isUserSwitcherEnabled(boolean p0, int p1) { return false; }
     @Override public boolean isRestricted(int p0) { return false; }
     @Override public boolean canHaveRestrictedProfile(int p0) { return false; }
-    @Override public int getUserSerialNumber(int p0) { return 0; }
-    @Override public int getUserHandle(int p0) { return 0; }
+    @Override public int getUserSerialNumber(int userId) { return isSingleUser(userId) ? currentUserId() : -1; }
+    @Override public int getUserHandle(int serialNumber) {
+        return (serialNumber == 0 || serialNumber == currentUserId())
+                ? currentUserId() : android.os.UserHandle.USER_NULL;
+    }
     @Override public int getUserRestrictionSource(java.lang.String p0, int p1) { return 0; }
     @Override public java.util.List<android.os.UserManager.EnforcingUser> getUserRestrictionSources(java.lang.String p0, int p1) { return java.util.Collections.emptyList(); }
     @Override public boolean hasBaseUserRestriction(java.lang.String p0, int p1) { return false; }
@@ -169,7 +182,7 @@ public final class UserManagerAdapter extends IUserManager.Stub implements IUser
     @Override public boolean someUserHasAccount(java.lang.String p0, java.lang.String p1) { return false; }
     @Override public java.lang.String getProfileType(int p0) { return null; }
     @Override public boolean isDemoUser(int p0) { return false; }
-    @Override public boolean isAdminUser(int p0) { return false; }
+    @Override public boolean isAdminUser(int userId) { return isSingleUser(userId); }
     @Override public boolean isPreCreated(int p0) { return false; }
     @Override public android.content.pm.UserInfo createProfileForUserEvenWhenDisallowedWithThrow(java.lang.String p0, java.lang.String p1, int p2, int p3, java.lang.String[] p4) { return null; }
     @Override public int getUserIconBadgeResId(int p0) { return 0; }
@@ -190,7 +203,7 @@ public final class UserManagerAdapter extends IUserManager.Stub implements IUser
     @Override public long getUserUnlockRealtime() { return 0L; }
     @Override public boolean setUserEphemeral(int p0, boolean p1) { return false; }
     @Override public void setBootUser(int p0) { }
-    @Override public int getBootUser() { return 0; }
+    @Override public int getBootUser() { return currentUserId(); }
 
     // =====================================================================
     // AOSP 17 additions (R-030).  Answers follow the OH single-user model of
@@ -198,8 +211,8 @@ public final class UserManagerAdapter extends IUserManager.Stub implements IUser
     // foreground, no profiles.
     // =====================================================================
 
-    /** [BRIDGED] isMainUser - the single user is the main user. */
-    @Override public boolean isMainUser(int userId) { return true; }
+    /** [BRIDGED] isMainUser - the single user (0 or OH userId myUserId()) is the main user. */
+    @Override public boolean isMainUser(int userId) { return isSingleUser(userId); }
 
     /** [BRIDGED] isForegroundUserAdmin - the single foreground user is the admin. */
     @Override public boolean isForegroundUserAdmin() { return true; }

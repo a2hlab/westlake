@@ -43,8 +43,8 @@ PATCH_SOURCE = 'src/framework/zygote-x/java/OhZygoteConnection.java'
 FIXTURE_SOURCE = b'// Phase 0 source copy fixture\n'
 PHASE0_MARKER = 'aosp/.adapter_applied/aosp_fwk'
 PATCH_TARGET = 'frameworks/base/core/java/com/android/internal/os/OhZygoteConnection.java'
-PHASE0_MANIFEST = 'build/inner/aosp_fwk/aosp-fwk-5bd583be.sha256'
-PHASE0_SIGNATURE = '5bd583be10826e5ee2ea9af4552cc3ec'
+PHASE0_MANIFEST = 'build/inner/aosp_fwk/aosp-fwk-16e23a0e.sha256'
+PHASE0_SIGNATURE = '16e23a0e17c97b25d8a2dfa693547288'
 PHASE0_DRY_RUN_GATE = '        if [ "${DRY_RUN:-0}" = 1 ]; then\n            return 0\n        fi'
 DARWIN_GNUBIN = '/opt/homebrew/opt/coreutils/libexec/gnubin'
 BASH = os.environ.get('TEST_BASH') or shutil.which('bash')
@@ -82,12 +82,12 @@ def pin_phase0_fixture(td, source, wrong_target_digest):
                                   script, flags=re.M | re.S)
         if matches != 1:
             raise ValueError(f'expected one Phase 0 fixture roster for {name}')
-    if script.count(PHASE0_SIGNATURE) != 1 or script.count('local -r manifest_count=19') != 1:
+    if script.count(PHASE0_SIGNATURE) != 1 or script.count('local -r manifest_count=20') != 1:
         raise ValueError('Phase 0 fixture pins no longer match the real helper')
     target_digest = '0' * 64 if wrong_target_digest else hashlib.sha256(source).hexdigest()
     (td / PHASE0_MANIFEST).write_text(f'{target_digest}  {PATCH_TARGET}  -\n')
     helper.write_text(script.replace(PHASE0_SIGNATURE, hashlib.md5(source, usedforsecurity=False).hexdigest())
-                      .replace('local -r manifest_count=19', 'local -r manifest_count=1'))
+                      .replace('local -r manifest_count=20', 'local -r manifest_count=1'))
 
 
 def fixture(root, td, installed_mk=None, repo_mk_extra='', apply_phase0=False, corrupt_phase0=False,
