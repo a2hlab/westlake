@@ -94,7 +94,15 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
             try {
                 if (!adapter.core.GmsM403Runtime.principal(route.m403()).packageName.equals(callerPackage))
                     throw new SecurityException("Caller package not authenticated");
-                for (int i = 0; i < r.length; i++) r[i] = GmsPackageQueries.visible(targetPackages[i], route);
+                java.util.Set<String> batch = r.length > 1
+                        ? GmsPackageQueries.batchVisibleLocalCore(
+                                java.util.Arrays.asList(targetPackages), route, hasRemotePmScope())
+                        : null;
+                if (batch != null) {
+                    for (int i = 0; i < r.length; i++) r[i] = targetPackages[i] != null && batch.contains(targetPackages[i]);
+                } else {
+                    for (int i = 0; i < r.length; i++) r[i] = GmsPackageQueries.visible(targetPackages[i], route);
+                }
             } catch (IllegalStateException unverified) {
                 if (!localOrdinaryQuery(route)) throw unverified;
                 AdapterLog.w(TAG, "canPackageQuery: BMS evidence unavailable; using bound-self view");
@@ -1798,8 +1806,14 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         } else {
             List<ResolveInfo> parsed = AndroidPackageResolver.queryActivities(intent, resolvedType, flags, route);
             if (parsed != null && route.visibility()) {
+                List<String> cand = new ArrayList<>(parsed.size());
+                for (ResolveInfo ri : parsed) {
+                    if (ri != null && ri.activityInfo != null) cand.add(ri.activityInfo.packageName);
+                }
+                java.util.Set<String> batch = GmsPackageQueries.batchVisibleLocalCore(cand, route, hasRemotePmScope());
                 parsed.removeIf(ri -> ri == null || ri.activityInfo == null
-                        || !safeM403Visible(ri.activityInfo.packageName, route));
+                        || (batch != null ? !batch.contains(ri.activityInfo.packageName)
+                                : !safeM403Visible(ri.activityInfo.packageName, route)));
             }
             boolean targetResolvable = AndroidPackageResolver.targetsResolvable(intent, route);
             if (targetResolvable) {
@@ -2885,8 +2899,14 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         }
         List<ResolveInfo> parsed = AndroidPackageResolver.queryReceivers(arg0, arg1, arg2, route);
         if (parsed != null && route.visibility()) {
+            List<String> cand = new ArrayList<>(parsed.size());
+            for (ResolveInfo ri : parsed) {
+                if (ri != null && ri.activityInfo != null) cand.add(ri.activityInfo.packageName);
+            }
+            java.util.Set<String> batch = GmsPackageQueries.batchVisibleLocalCore(cand, route, hasRemotePmScope());
             parsed.removeIf(ri -> ri == null || ri.activityInfo == null
-                    || !safeM403Visible(ri.activityInfo.packageName, route));
+                    || (batch != null ? !batch.contains(ri.activityInfo.packageName)
+                            : !safeM403Visible(ri.activityInfo.packageName, route)));
         }
         PackageReadRoute postParsed = filterResolveInfosPost(parsed, targetUser, route);
         if (explicitTarget != null && postParsed != null && postParsed.visibility()
@@ -2935,8 +2955,14 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         }
         List<ResolveInfo> parsed = AndroidPackageResolver.queryServices(arg0, arg1, arg2, route);
         if (parsed != null && route.visibility()) {
+            List<String> cand = new ArrayList<>(parsed.size());
+            for (ResolveInfo ri : parsed) {
+                if (ri != null && ri.serviceInfo != null) cand.add(ri.serviceInfo.packageName);
+            }
+            java.util.Set<String> batch = GmsPackageQueries.batchVisibleLocalCore(cand, route, hasRemotePmScope());
             parsed.removeIf(ri -> ri == null || ri.serviceInfo == null
-                    || !safeM403Visible(ri.serviceInfo.packageName, route));
+                    || (batch != null ? !batch.contains(ri.serviceInfo.packageName)
+                            : !safeM403Visible(ri.serviceInfo.packageName, route)));
         }
         PackageReadRoute postParsed = filterResolveInfosPost(parsed, targetUser, route);
         if (explicitTarget != null && postParsed != null && postParsed.visibility()
@@ -3015,8 +3041,14 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         }
         List<ResolveInfo> parsed = AndroidPackageResolver.queryProviders(arg0, arg1, arg2, route);
         if (parsed != null && route.visibility()) {
+            List<String> cand = new ArrayList<>(parsed.size());
+            for (ResolveInfo ri : parsed) {
+                if (ri != null && ri.providerInfo != null) cand.add(ri.providerInfo.packageName);
+            }
+            java.util.Set<String> batch = GmsPackageQueries.batchVisibleLocalCore(cand, route, hasRemotePmScope());
             parsed.removeIf(ri -> ri == null || ri.providerInfo == null
-                    || !safeM403Visible(ri.providerInfo.packageName, route));
+                    || (batch != null ? !batch.contains(ri.providerInfo.packageName)
+                            : !safeM403Visible(ri.providerInfo.packageName, route)));
         }
         PackageReadRoute postParsed = filterResolveInfosPost(parsed, targetUser, route);
         if (explicitTarget != null && postParsed != null && postParsed.visibility()
@@ -3268,12 +3300,7 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
                     if (self != null && !self.isEmpty() && safeM403Visible(self, route)) pkgs.add(self);
                     String owner = GmsM403Runtime.preparedPackageName();
                     if (GmsPackageQueries.isCorePackage(owner)) {
-                        for (GmsBmsCatalogue.Entry e : GmsBmsCatalogue.current(route.m403()).all()) {
-                            if (android.os.UserHandle.getUserId(e.identity.uid) == targetUser
-                                    && safeM403Visible(e.identity.packageName, route)) {
-                                pkgs.add(e.identity.packageName);
-                            }
-                        }
+                        pkgs.addAll(GmsPackageQueries.visibleCoreCatalogueForUser(route, targetUser, hasRemotePmScope()));
                     } else {
                         for (BmsMinimalPackageRecord rec : GmsPackageQueries.admittedForeignCoreRecords(route)) {
                             pkgs.add(rec.identity().packageName);
@@ -3287,8 +3314,9 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
                 boolean wantsMeta = (flags & android.content.pm.PackageManager.GET_META_DATA) != 0;
                 int readFlags = (int) (metaDataKey != null
                         ? (flags | android.content.pm.PackageManager.GET_META_DATA) : flags);
+                java.util.Set<String> batchVisible = GmsPackageQueries.batchVisibleLocalCore(pkgs, route, hasRemotePmScope());
                 for (String pkg : pkgs) {
-                    if (!safeM403Visible(pkg, route)) continue;
+                    if (batchVisible != null ? !batchVisible.contains(pkg) : !safeM403Visible(pkg, route)) continue;
                     List<android.content.pm.ProviderInfo> rp;
                     try {
                         rp = AndroidPackageResolver.getProvidersForPackage(pkg, readFlags, route);
@@ -4407,9 +4435,15 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         post = post.forUser(targetUser);
         if (list == null || list.isEmpty()) return post;
         PackageReadRoute bound = post;
+        List<String> cand = new ArrayList<>(list.size());
+        for (ResolveInfo ri : list) {
+            android.content.pm.ComponentInfo ci = resolveComponentInfo(ri);
+            if (ci != null) cand.add(ci.packageName);
+        }
+        java.util.Set<String> batch = GmsPackageQueries.batchVisibleLocalCore(cand, bound, hasRemotePmScope());
         list.removeIf(ri -> {
             android.content.pm.ComponentInfo ci = resolveComponentInfo(ri);
-            if (ci == null || !safeM403Visible(ci.packageName, bound)) return true;
+            if (ci == null || (batch != null ? !batch.contains(ci.packageName) : !safeM403Visible(ci.packageName, bound))) return true;
             if (((bound.d2() && !initialRoute.d2()) || (bound.visibility() && !initialRoute.visibility()))
                     && ci.applicationInfo != null) {
                 if (ri.activityInfo != null) ci = ri.activityInfo = new ActivityInfo(ri.activityInfo);
@@ -4444,9 +4478,14 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         if (!post.visibility()) return;
         post = post.forUser(targetUser);
         PackageReadRoute bound = post;
+        List<String> cand = new ArrayList<>(list.size());
+        for (android.content.pm.ProviderInfo pi : list) {
+            if (pi != null) cand.add(pi.packageName);
+        }
+        java.util.Set<String> batch = GmsPackageQueries.batchVisibleLocalCore(cand, bound, hasRemotePmScope());
         for (int i = list.size() - 1; i >= 0; i--) {
             android.content.pm.ProviderInfo pi = list.get(i);
-            if (pi == null || !safeM403Visible(pi.packageName, bound)) {
+            if (pi == null || (batch != null ? !batch.contains(pi.packageName) : !safeM403Visible(pi.packageName, bound))) {
                 list.remove(i);
                 continue;
             }
