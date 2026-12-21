@@ -536,6 +536,30 @@ public final class AndroidPackageResolver {
                 installed.fingerprint());
     }
 
+    private static final class D2SigningDetailsCache {
+        record Key(String baseCodePath, int minimum, List<ApkMemberStamp> stamp) {}
+        private static final int CAP = 64;
+        private static final Map<Key, SigningDetails> ENTRIES =
+                new java.util.LinkedHashMap<>(16, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<Key, SigningDetails> eldest) {
+                        return size() > CAP;
+                    }
+                };
+
+        static synchronized SigningDetails get(Key key) {
+            return ENTRIES.get(key);
+        }
+
+        static synchronized void put(Key key, SigningDetails details) {
+            ENTRIES.put(key, details);
+        }
+
+        static synchronized void remove(Key key) {
+            ENTRIES.remove(key);
+        }
+    }
+
     /** The legacy parser verifies splits but drops modern signature scheme metadata. */
     public static SigningDetails d2VerifiedSigningDetails(PackageParser.Package apk) {
         try {
@@ -544,7 +568,25 @@ public final class AndroidPackageResolver {
             if (apk.applicationInfo.isStaticSharedLibrary()) {
                 minimum = SigningDetails.SignatureSchemeVersion.SIGNING_BLOCK_V2;
             }
-            SigningDetails details = verifiedSigningDetails(apk.baseCodePath, minimum);
+            String path = apk.baseCodePath;
+            File baseFile = path == null ? null : new File(path);
+            List<ApkMemberStamp> before = baseFile == null ? null : d2ManifestStamp(baseFile);
+            java.time.Instant stampedAt = D2ManifestCache.clock.get();
+            D2SigningDetailsCache.Key key = before == null ? null
+                    : new D2SigningDetailsCache.Key(path, minimum, before);
+            boolean racyNow = key != null && D2ManifestCache.racy(before, stampedAt);
+            if (racyNow) D2SigningDetailsCache.remove(key);
+            SigningDetails details = (key == null || racyNow) ? null : D2SigningDetailsCache.get(key);
+            if (details == null) {
+                details = verifiedSigningDetails(path, minimum);
+                boolean fresh = details != null && key != null
+                        && before.equals(d2ManifestStamp(baseFile))
+                        && !D2ManifestCache.racy(before, stampedAt)
+                        && !D2ManifestCache.racy(before, D2ManifestCache.clock.get());
+                if (fresh) {
+                    D2SigningDetailsCache.put(key, details);
+                }
+            }
             return details != null && Signature.areExactMatch(details, apk.mSigningDetails.signatures)
                     ? details : null;
         } catch (RuntimeException | LinkageError failure) {
@@ -841,6 +883,7 @@ public final class AndroidPackageResolver {
         }
         private record Cached(PackageParser.Package parsed, Map<String, Boolean> features) {}
         private static final int MAX = 64;
+        private static final int MAX_UNSIGNED = 512;
         private static final Map<Key, Cached> ENTRIES =
                 new java.util.LinkedHashMap<>(16, 0.75f, true) {
                     @Override
@@ -848,6 +891,17 @@ public final class AndroidPackageResolver {
                         return size() > MAX;
                     }
                 };
+        private static final Map<Key, Cached> UNSIGNED_ENTRIES =
+                new java.util.LinkedHashMap<>(64, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<Key, Cached> eldest) {
+                        return size() > MAX_UNSIGNED;
+                    }
+                };
+
+        private static Map<Key, Cached> mapFor(Key key) {
+            return key.verifySigning() ? ENTRIES : UNSIGNED_ENTRIES;
+        }
         static final class Recording {
             final Map<String, Boolean> answers = new java.util.TreeMap<>();
             boolean conflicted;
@@ -877,7 +931,7 @@ public final class AndroidPackageResolver {
         static PackageParser.Package get(Key key) {
             Cached entry;
             synchronized (D2ManifestCache.class) {
-                entry = ENTRIES.get(key);
+                entry = mapFor(key).get(key);
             }
             if (entry == null) return null;
             java.util.function.Predicate<String> source = featureSource;
@@ -888,11 +942,11 @@ public final class AndroidPackageResolver {
         }
 
         static synchronized void put(Key key, PackageParser.Package parsed, Map<String, Boolean> features) {
-            ENTRIES.put(key, new Cached(parsed, Map.copyOf(features)));
+            mapFor(key).put(key, new Cached(parsed, Map.copyOf(features)));
         }
 
         static synchronized void remove(Key key) {
-            ENTRIES.remove(key);
+            mapFor(key).remove(key);
         }
     }
 

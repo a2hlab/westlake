@@ -272,11 +272,12 @@ public final class GmsProviderRuntime {
                 if (!gservicesAdmitted) {
                 if(peer.uid!=session.identity.uid){requireObserverAccess(resolved.info,false);requireObserverAccess(resolved.info,true);}
                 }
+                if(!gservicesAdmitted)
                 if(peer.uid==session.identity.uid||!adapter.packagemanager.GmsPackageTrust.publicGmsChimeraProvider(authority,requester,resolved.identity,resolved.info.packageName,resolved.info.exported,true,true))
                 if(peer.uid!=session.identity.uid&&!adapter.packagemanager.GmsPackageTrust.provider(
                         requester,resolved.identity,resolved.info.exported))throw new SecurityException("UNSUPPORTED_CROSS_UID_PROVIDER_PERMISSION_BACKEND");
                 return new D2HandleTransport.Endpoint<IBinder>(){
-                    public IBinder handle(){session.requireCurrent();if(!adapter.core.GmsM403Flags.content())throw new SecurityException("Provider route disabled");resolved.requireEnabledCurrent();if(gservicesAdmitted&&!isAdmittedTriadGservicesProvider(authority,requester,resolved))throw new SecurityException("Provider caller revoked");if(peer.uid==session.identity.uid||!adapter.packagemanager.GmsPackageTrust.publicGmsChimeraProvider(authority,requester,resolved.identity,resolved.info.packageName,resolved.info.exported,true,true))if(peer.uid!=session.identity.uid&&!adapter.packagemanager.GmsPackageTrust.provider(requester,resolved.identity,resolved.info.exported))throw new SecurityException("Provider caller revoked");return holder.provider.asBinder();}
+                    public IBinder handle(){session.requireCurrent();if(!adapter.core.GmsM403Flags.content())throw new SecurityException("Provider route disabled");resolved.requireEnabledCurrent();if(gservicesAdmitted&&!isAdmittedTriadGservicesProvider(authority,requester,resolved))throw new SecurityException("Provider caller revoked");if(!gservicesAdmitted)if(peer.uid==session.identity.uid||!adapter.packagemanager.GmsPackageTrust.publicGmsChimeraProvider(authority,requester,resolved.identity,resolved.info.packageName,resolved.info.exported,true,true))if(peer.uid!=session.identity.uid&&!adapter.packagemanager.GmsPackageTrust.provider(requester,resolved.identity,resolved.info.exported))throw new SecurityException("Provider caller revoked");return holder.provider.asBinder();}
                     public void validate(){
                         if (peer.uid != session.identity.uid) resolved.requireEnabledCurrent();
                     }

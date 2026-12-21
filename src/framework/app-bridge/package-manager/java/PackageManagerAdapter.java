@@ -1474,6 +1474,31 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
                 || android.os.Binder.getCallingPid() != android.os.Process.myPid())
             return BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.DENIED);
         if (noPackageName(packageName)) return BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.READ_FAILED);
+        if (adapter.core.GmsM403Flags.anyEnabled()
+                && packageName.equals(adapter.core.GmsM403Runtime.preparedPackageName())) {
+            try {
+                org.json.JSONObject self = new org.json.JSONObject(gmsCommittedBundleInfo(packageName));
+                org.json.JSONObject app = self.getJSONObject("applicationInfo");
+                long uid = self.getLong("uid");
+                int user = android.os.Process.myUid() / 200000;
+                org.json.JSONObject normalized = new org.json.JSONObject()
+                        .put("status", "PRESENT")
+                        .put("name", self.getString("name"))
+                        .put("uid", uid)
+                        .put("user", uid / 200000)
+                        .put("appIndex", 0)
+                        .put("bundleType", app.getInt("bundleType"))
+                        .put("codePath", self.getString("codePath"))
+                        .put("fingerprint", self.getString("fingerprint"))
+                        .put("enabled", app.getBoolean("enabled"))
+                        .put("installTime", self.getLong("installTime"))
+                        .put("updateTime", self.getLong("updateTime"))
+                        .put("versionCode", self.getLong("versionCode"));
+                return BmsMinimalPackageRecord.parse(normalized.toString(), packageName, user);
+            } catch (RuntimeException | org.json.JSONException | LinkageError unavailable) {
+                return BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.READ_FAILED);
+            }
+        }
         try {
             return BmsMinimalPackageRecord.parse(nativeGetAdmittedPackageMinimalRecord(packageName),
                     packageName, android.os.Process.myUid() / 200000);
@@ -1542,6 +1567,9 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         }
     }
 
+    private record PermissionCatalogueMemo(String raw, List<D2PermissionPackage> packages) {}
+    private static volatile PermissionCatalogueMemo sLastPermissionCatalogue;
+
     /** Returns a complete catalogue, or null if BMS explicitly denied access. */
     public static List<D2PermissionPackage> d2PermissionPackages() throws java.io.IOException {
         try {
@@ -1550,6 +1578,8 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
             if (json == null || json.isEmpty()) {
                 throw new java.io.IOException("D2 permission catalogue unavailable");
             }
+            PermissionCatalogueMemo memo = sLastPermissionCatalogue;
+            if (memo != null && memo.raw().equals(json)) return memo.packages();
             org.json.JSONArray entries = new org.json.JSONArray(json);
             if (entries.length() == 0) throw new java.io.IOException("D2 permission catalogue empty");
             List<D2PermissionPackage> result = new ArrayList<>();
@@ -1560,7 +1590,9 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
                         entry.getLong("installTime"), entry.getLong("updateTime"), entry.getLong("version")));
             }
             result.sort(java.util.Comparator.comparing(D2PermissionPackage::bundle));
-            return List.copyOf(result);
+            List<D2PermissionPackage> frozen = List.copyOf(result);
+            sLastPermissionCatalogue = new PermissionCatalogueMemo(json, frozen);
+            return frozen;
         } catch (org.json.JSONException | LinkageError unavailable) {
             throw new java.io.IOException("D2 permission catalogue unavailable", unavailable);
         }

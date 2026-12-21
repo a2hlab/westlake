@@ -226,7 +226,14 @@ public final class GmsLocalSync {
     private void recordTerminal(Key key,String state){if(terminal.size()>=128&&!terminal.containsKey(key))terminal.clear();terminal.put(key,state);}
     private void poll(){
         try{
-            current();for(NotifySyncCoalescer.Scope scope:notifications.takeDue())for(Declaration d:declarations())if(d.authority.equals(scope.authority)&&d.descriptor.supportsUploading())for(Account a:AccountManagerAdapter.getInstance().getAccountsAsUser(d.type,session.user,session.identity.packageName)){
+            if(!adapter.core.GmsM403Flags.content()){
+                for(Job job:jobs.values()){job.cancelled=true;if(job.submission!=null)execution.cancel(job.submission);}
+                notifications.clear();
+                return;
+            }
+            List<NotifySyncCoalescer.Scope> due=notifications.takeDue();
+            if(due.isEmpty()&&jobs.isEmpty())return;
+            current();for(NotifySyncCoalescer.Scope scope:due)for(Declaration d:declarations())if(d.authority.equals(scope.authority)&&d.descriptor.supportsUploading())for(Account a:AccountManagerAdapter.getInstance().getAccountsAsUser(d.type,session.user,session.identity.packageName)){
                 Bundle extras=new Bundle();extras.putBoolean(ContentResolver.SYNC_EXTRAS_UPLOAD,true);request(a,d.authority,extras,session.identity.packageName);
             }
             for(Map.Entry<Key,Job> e:jobs.entrySet()){Job job=e.getValue();if(job.submission!=null&&job.submission.ticket.isDone()){

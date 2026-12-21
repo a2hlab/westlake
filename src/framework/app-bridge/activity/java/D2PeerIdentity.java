@@ -358,6 +358,37 @@ final class D2PeerIdentity {
 
         List<D2PermissionPackage> packages = PackageManagerAdapter.d2PermissionPackages();
         if (packages == null) return false;
+        if (packages.size() >= 8) {
+            int workers = Math.min(Math.max(4, Runtime.getRuntime().availableProcessors()), packages.size());
+            java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(0);
+            Thread[] threads = new Thread[workers];
+            for (int i = 0; i < workers; i++) {
+                threads[i] = new Thread(() -> {
+                    for (;;) {
+                        int idx = next.getAndIncrement();
+                        if (idx >= packages.size()) return;
+                        D2PermissionPackage pkg = packages.get(idx);
+                        if (!pkg.matches(caller)) {
+                            try {
+                                AndroidPackageResolver.d2ReadPermissionManifest(pkg, false);
+                            } catch (RuntimeException ignored) {
+                                // Authoritative serial loop below surfaces any error deterministically.
+                            }
+                        }
+                    }
+                }, "D2PermWarm-" + i);
+                threads[i].setDaemon(true);
+                threads[i].start();
+            }
+            for (Thread t : threads) {
+                try {
+                    t.join();
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
         D2PermissionPackage definingPackage = null;
         D2PermissionPackage secondaryGservicesDefiner = null;
         int protection = -1;
