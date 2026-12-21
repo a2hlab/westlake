@@ -74,6 +74,30 @@ public final class D2ObserverRuntime {
                 }
                 return;
             }
+        } else if (!write && scopedCaller == null && remoteObserverSender == null
+                && "media".equals(uri.getAuthority())) {
+            // Local read-only MediaStore observation (e.g. screenshot/photo observers in
+            // ordinary apps) routes to OH DataShare when no Android owner is resolved and
+            // the caller's own APK does not declare "media". Writes, cross-UID callers,
+            // Android-owned "media", and non-catalogue failures remain fail-closed.
+            try {
+                owner = GmsProviderDirectory.resolve(uri.getAuthority());
+            } catch (GmsProviderDirectory.IncompleteProviderCatalogue incomplete) {
+                if (!GmsProviderDirectory.ordinaryAcquisition())
+                    throw new SecurityException("Media observer owner evidence unavailable", incomplete);
+                owner = null;
+            } catch (IllegalStateException unavailable) {
+                throw new SecurityException("Media observer owner evidence unavailable", unavailable);
+            }
+            if (owner == null) {
+                try {
+                    if (adapter.packagemanager.AndroidPackageResolver.findCurrentDeclaredProvider(uri.getAuthority()) != null)
+                        throw new SecurityException("Android media observer owner unavailable");
+                } catch (IllegalStateException unavailable) {
+                    throw new SecurityException("Media observer declaration unavailable", unavailable);
+                }
+                return;
+            }
         } else {
             owner = GmsProviderDirectory.requireResolved(uri.getAuthority());
         }

@@ -1,0 +1,53 @@
+--- a/frameworks/base/core/java/android/app/ContextImpl.java
++++ b/frameworks/base/core/java/android/app/ContextImpl.java
+@@ -649,6 +649,10 @@
+         if (file == null) {
+             final boolean deviceProtected = d2StorageEnabled() && isDeviceProtectedStorage();
+             if (deviceProtected) checkD2StorageOwner();
++            if (d2StorageEnabled() && !deviceProtected && isRedactedGmsPlaceholder()) {
++                checkMode(mode);
++                return EMPTY_REDACTED_GMS_PREFS;
++            }
+             final File resolved;
+             try {
+                 if (deviceProtected) registerD2NamedPreference(name);
+@@ -668,6 +672,39 @@
+         return getSharedPreferences(file, mode);
+     }
+ 
++    // Redacted foreign GMS resource contexts carry a synthetic /nonexistent
++    // placeholder data dir. Returning an immutable in-memory empty preference
++    // view avoids disk I/O and leaks zero GMS state while keeping real foreign
++    // UIDs and device-protected lookups fail-closed.
++    private static final SharedPreferences.Editor EMPTY_REDACTED_GMS_EDITOR =
++            new SharedPreferences.Editor() {
++                @Override public SharedPreferences.Editor putString(String key, String value) { return this; }
++                @Override public SharedPreferences.Editor putStringSet(String key, java.util.Set<String> values) { return this; }
++                @Override public SharedPreferences.Editor putInt(String key, int value) { return this; }
++                @Override public SharedPreferences.Editor putLong(String key, long value) { return this; }
++                @Override public SharedPreferences.Editor putFloat(String key, float value) { return this; }
++                @Override public SharedPreferences.Editor putBoolean(String key, boolean value) { return this; }
++                @Override public SharedPreferences.Editor remove(String key) { return this; }
++                @Override public SharedPreferences.Editor clear() { return this; }
++                @Override public boolean commit() { return false; }
++                @Override public void apply() {}
++            };
++
++    private static final SharedPreferences EMPTY_REDACTED_GMS_PREFS =
++            new SharedPreferences() {
++                @Override public java.util.Map<String, ?> getAll() { return java.util.Collections.emptyMap(); }
++                @Override public String getString(String key, String defValue) { return defValue; }
++                @Override public java.util.Set<String> getStringSet(String key, java.util.Set<String> defValues) { return defValues; }
++                @Override public int getInt(String key, int defValue) { return defValue; }
++                @Override public long getLong(String key, long defValue) { return defValue; }
++                @Override public float getFloat(String key, float defValue) { return defValue; }
++                @Override public boolean getBoolean(String key, boolean defValue) { return defValue; }
++                @Override public boolean contains(String key) { return false; }
++                @Override public Editor edit() { return EMPTY_REDACTED_GMS_EDITOR; }
++                @Override public void registerOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener listener) {}
++                @Override public void unregisterOnSharedPreferenceChangeListener(OnSharedPreferenceChangeListener listener) {}
++            };
++
+     // These bindings preserve the path validation and cache behavior for a DE
+     // lookup, including when the files do not exist yet. Recovery authorization
+     // is checked separately using the identity of each file.
