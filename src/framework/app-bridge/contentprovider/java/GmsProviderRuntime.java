@@ -98,7 +98,24 @@ public final class GmsProviderRuntime {
     private static final ThreadLocal<Boolean> REUSING_HANDLE=new ThreadLocal<>();
     private static final ThreadLocal<RefState> REF_STATE=new ThreadLocal<>();
     private static D2ServiceRouter.Target target(GmsProviderDirectory.Resolved r,String authority){
-        return new D2ServiceRouter.Target(new D2ServiceRouter.App(r.identity.packageName,r.identity.uid),authority,r.info.processName,r.info.exported,null);
+        return new D2ServiceRouter.Target(new D2ServiceRouter.App(r.identity.packageName,r.identity.uid),authority,D2ServiceRouter.hostProcess(true,r.identity.packageName,r.info.processName),r.info.exported,null);
+    }
+    private static boolean isUnprotectedProvider(android.content.pm.ProviderInfo info) {
+        return info != null && !info.forceUriPermissions
+                && (info.readPermission == null || info.readPermission.isEmpty())
+                && (info.writePermission == null || info.writePermission.isEmpty())
+                && (info.pathPermissions == null || info.pathPermissions.length == 0);
+    }
+    private static boolean crossUidProviderTrusted(String authority,
+            adapter.packagemanager.BmsInstallationIdentity caller,
+            GmsProviderDirectory.Resolved resolved) {
+        if (adapter.packagemanager.GmsPackageTrust.publicGmsChimeraProvider(
+                authority, caller, resolved.identity, resolved.info.packageName,
+                resolved.info.exported, isUnprotectedProvider(resolved.info), false)) {
+            return true;
+        }
+        return adapter.packagemanager.GmsPackageTrust.provider(
+                caller, resolved.identity, resolved.info.exported);
     }
     public static void requireLocalEnabled(android.content.pm.ProviderInfo info) {
         GmsM403Runtime.Session session=GmsM403Runtime.session();session.requireCurrent();
@@ -117,7 +134,7 @@ public final class GmsProviderRuntime {
         }
         if(holder.info==null||holder.provider==null||holder.info.applicationInfo==null
                 ||!session.identity.packageName.equals(holder.info.packageName)||holder.info.applicationInfo.uid!=Process.myUid()
-                ||!session.process.equals(holder.info.processName))throw new SecurityException("Provider publication owner mismatch");
+                ||(!session.process.equals(holder.info.processName)&&!session.process.equals(D2ServiceRouter.hostProcess(true,holder.info.packageName,holder.info.processName))))throw new SecurityException("Provider publication owner mismatch");
         GmsProviderDirectory.Resolved resolved=GmsProviderDirectory.requireResolved(authority);
         if(!resolved.info.name.equals(holder.info.name)||!resolved.identity.equals(session.identity))throw new SecurityException("Provider not current enabled declaration");
         D2HandleTransport.Registration previous=publications.get(authority);
@@ -137,10 +154,11 @@ public final class GmsProviderRuntime {
                 adapter.packagemanager.BmsInstallationIdentity requester=peer.uid==session.identity.uid?session.identity:adapter.packagemanager.GmsPackageTrust.currentIdentity(caller.packageName);
                 if(requester.uid!=peer.uid)throw new SecurityException("Provider peer installation UID changed");
                 if(peer.uid!=session.identity.uid){requireObserverAccess(resolved.info,false);requireObserverAccess(resolved.info,true);}
+                if(peer.uid==session.identity.uid||!adapter.packagemanager.GmsPackageTrust.publicGmsChimeraProvider(authority,requester,resolved.identity,resolved.info.packageName,resolved.info.exported,true,true))
                 if(peer.uid!=session.identity.uid&&!adapter.packagemanager.GmsPackageTrust.provider(
                         requester,resolved.identity,resolved.info.exported))throw new SecurityException("UNSUPPORTED_CROSS_UID_PROVIDER_PERMISSION_BACKEND");
                 return new D2HandleTransport.Endpoint<IBinder>(){
-                    public IBinder handle(){session.requireCurrent();if(!adapter.core.GmsM403Flags.content())throw new SecurityException("Provider route disabled");resolved.requireEnabledCurrent();if(peer.uid!=session.identity.uid&&!adapter.packagemanager.GmsPackageTrust.provider(requester,resolved.identity,resolved.info.exported))throw new SecurityException("Provider caller revoked");return holder.provider.asBinder();}
+                    public IBinder handle(){session.requireCurrent();if(!adapter.core.GmsM403Flags.content())throw new SecurityException("Provider route disabled");resolved.requireEnabledCurrent();if(peer.uid==session.identity.uid||!adapter.packagemanager.GmsPackageTrust.publicGmsChimeraProvider(authority,requester,resolved.identity,resolved.info.packageName,resolved.info.exported,true,true))if(peer.uid!=session.identity.uid&&!adapter.packagemanager.GmsPackageTrust.provider(requester,resolved.identity,resolved.info.exported))throw new SecurityException("Provider caller revoked");return holder.provider.asBinder();}
                     public void validate(){
                         if (peer.uid != session.identity.uid) resolved.requireEnabledCurrent();
                     }
@@ -857,7 +875,7 @@ public final class GmsProviderRuntime {
         }
         try {
             if (resolved.identity.uid != session.identity.uid
-                    && !adapter.packagemanager.GmsPackageTrust.provider(session.identity, resolved.identity, resolved.info.exported))
+                    && !crossUidProviderTrusted(authority, session.identity, resolved))
                 throw new SecurityException("UNSUPPORTED_CROSS_UID_PROVIDER_PERMISSION_BACKEND");
             resolved.requireEnabledCurrent();
         } catch (SecurityException denied) {
@@ -1083,7 +1101,7 @@ public final class GmsProviderRuntime {
                                             throw new SecurityException("Provider authority owner changed");
                                         }
                                         if(resolved.identity.uid!=session.identity.uid
-                                                &&!adapter.packagemanager.GmsPackageTrust.provider(session.identity,resolved.identity,resolved.info.exported))
+                                                &&!crossUidProviderTrusted(authority,session.identity,resolved))
                                             throw new SecurityException("UNSUPPORTED_CROSS_UID_PROVIDER_PERMISSION_BACKEND");
                                         session.requireCurrent();
                                         boolean waitedForRef=false;
@@ -1254,7 +1272,7 @@ public final class GmsProviderRuntime {
                     }
                 };
                 D2ProviderClient.Catalogue catalogue=new D2ProviderClient.Catalogue(){
-                    public boolean crossUid(D2ServiceRouter.App caller,D2ProviderClient.Resolved provider){resolved.requireEnabledCurrent();return adapter.packagemanager.GmsPackageTrust.provider(session.identity,resolved.identity,resolved.info.exported);}
+                    public boolean crossUid(D2ServiceRouter.App caller,D2ProviderClient.Resolved provider){resolved.requireEnabledCurrent();return crossUidProviderTrusted(authority,session.identity,resolved);}
                     public D2ServiceRouter.App caller(){session.requireCurrent();return new D2ServiceRouter.App(session.identity.packageName,session.identity.uid);}
                     public D2ProviderClient.Resolved resolve(String requested){if(!authority.equals(requested))throw new SecurityException("Authority changed");resolved.requireEnabledCurrent();return new D2ProviderClient.Resolved(target(resolved,authority),authority,resolved.identity.leaseIdentity(),resolved.enabled);}
                     public boolean isCurrent(D2ProviderClient.Resolved provider){return isLeaseCurrent(session,resolved,provider);}

@@ -214,7 +214,9 @@ public class ContentProviderRegistry {
         if (ohSettings && local == null && own == null && Boolean.FALSE.equals(declaredEnabled)) return null;
         if (routeAndroid && local == null && own == null && declared != null) {
             try {
-                if (!adapter.core.GmsM403Runtime.session().process.equals(declared.processName)) {
+                String declaredHostProcess = adapter.activity.D2ServiceRouter.hostProcess(
+                        routeAndroid, declared.packageName, declared.processName);
+                if (!adapter.core.GmsM403Runtime.session().process.equals(declaredHostProcess)) {
                     // An own-package provider in another process requires D2.
                     declared = null;
                     declaredEnabled = null;

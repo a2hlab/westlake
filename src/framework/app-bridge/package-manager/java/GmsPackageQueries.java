@@ -315,6 +315,46 @@ final class GmsPackageQueries {
         }
     }
 
+    /**
+     * Scoped remote D2 peer metadata lookup inside an admitted Triad host process:
+     * only applies when an active SO_PEERPIDFD-authenticated D2OperationPermission scope
+     * is bound to the calling UID/PID; never lends the host's privileged single-record BMS IPC.
+     */
+    static boolean remotePeerRecordCandidate(PackageManagerAdapter.PackageReadRoute route) {
+        return route.admitted() && route.m403() && route.d2() && route.visibility()
+                && android.os.Binder.getCallingUid() != android.os.Process.myUid()
+                && adapter.activity.D2OperationPermission.authenticatedPackage() != null;
+    }
+
+    /**
+     * Resolves a package's BMS minimal record strictly within the remote D2 peer's own
+     * {@link View} visibility scope, re-verifying both peer identity and catalogue snapshot.
+     */
+    static BmsMinimalPackageRecord admittedRemotePeerRecord(String name, PackageManagerAdapter.PackageReadRoute route) {
+        BmsMinimalPackageRecord denied = BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.DENIED);
+        BmsMinimalPackageRecord absent = BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.ABSENT);
+        if (name == null || name.isEmpty() || !remotePeerRecordCandidate(route)) return denied;
+        String peer = adapter.activity.D2OperationPermission.authenticatedPackage();
+        if (peer == null) return denied;
+        try {
+            BmsInstallationIdentity peerId = GmsPackageTrust.currentIdentity(peer, route.m403());
+            if (peerId.uid != android.os.Binder.getCallingUid()) return denied;
+            View view = new View(peerId, route.m403(), route.d2(), route.targetUser());
+            if (!view.visible(name)) {
+                return absent;
+            }
+            GmsBmsCatalogue.Entry target = view.entries.get(name);
+            view.requireSnapshotCurrent();
+            return target == null ? absent
+                    : new BmsMinimalPackageRecord(BmsMinimalPackageRecord.Status.PRESENT,
+                            target.identity, target.enabled, target.versionCode);
+        } catch (SecurityException revoked) {
+            return denied;
+        } catch (IllegalStateException unavailable) {
+            return BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.READ_FAILED);
+        }
+    }
+
     /** PR-M4c: currently admitted foreign core installations for a local non-core caller under M403+D2+visibility. */
     static List<BmsMinimalPackageRecord> admittedForeignCoreRecords(PackageManagerAdapter.PackageReadRoute route) {
         if (!route.m403() || !route.d2() || !route.visibility()
