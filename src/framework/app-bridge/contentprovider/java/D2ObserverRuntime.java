@@ -127,7 +127,18 @@ public final class D2ObserverRuntime {
                 && "com.android.vending".equals(GmsM403Runtime.session().identity.packageName)
                 && (GservicesProviderPolicy.GSERVICES.equals(uri.getAuthority())
                     || GservicesProviderPolicy.SETTINGS.equals(uri.getAuthority()));
-        if(!admittedTriadReadCandidate&&owner.identity.uid!=Process.myUid()&&!adapter.packagemanager.GmsPackageTrust.provider(GmsM403Runtime.session().identity,owner.identity,owner.info.exported))throw new SecurityException("Observer provider permission UNKNOWN");
+        if (!admittedTriadReadCandidate && owner.identity.uid != Process.myUid()) {
+            boolean trustedProvider;
+            try {
+                trustedProvider = adapter.packagemanager.GmsPackageTrust.provider(
+                        GmsM403Runtime.session().identity, owner.identity, owner.info.exported);
+            } catch (IllegalStateException unavailable) {
+                throw new SecurityException("Observer provider permission UNKNOWN", unavailable);
+            }
+            if (!trustedProvider) {
+                throw new SecurityException("Observer provider permission UNKNOWN");
+            }
+        }
         // forceUriPermissions also applies within one UID; no authoritative URI grant is available.
         if(owner.info.forceUriPermissions)GmsProviderRuntime.requireObserverAccess(owner.info,write);
         if(owner.identity.uid!=Process.myUid()){

@@ -26,6 +26,9 @@
 #ifdef OH_BRIDGE_MOD_THERMAL
 #include "thermal_service_adapter.h"
 #endif
+#ifdef OH_BRIDGE_MOD_APPOPS
+#include "appops_service_adapter.h"
+#endif
 
 #undef LOG_DOMAIN
 #undef LOG_TAG
@@ -90,6 +93,20 @@ extern "C" void* OhNativeSmCreateService(const char* name) {
         // directly (no AIBinder_toPlatformBinder, unlike the NDK-AIDL services).
         ::android::sp<::android::IBinder> s =
                 adapter::thermal::ThermalServiceAdapter::platformBinder();
+        if (s != nullptr) {
+            s->incStrong(reinterpret_cast<void*>(&OhNativeSmCreateService));
+            raw = s.get();
+        }
+    }
+#endif
+#ifdef OH_BRIDGE_MOD_APPOPS
+    if (raw == nullptr && strcmp(name, "appops") == 0) {
+        // Process-wide singleton: native Tier-A "appops" (BnAppOpsService) backed
+        // by OH AccessTokenKit + PrivacyKit. Prevents libpermission's 10s
+        // AppOpsManager::getService() sleep(1) retry loop when checkService("appops")
+        // previously returned nullptr.
+        ::android::sp<::android::IBinder> s =
+                adapter::appops::AppOpsServiceAdapter::platformBinder();
         if (s != nullptr) {
             s->incStrong(reinterpret_cast<void*>(&OhNativeSmCreateService));
             raw = s.get();

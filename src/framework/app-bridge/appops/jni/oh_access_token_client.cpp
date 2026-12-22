@@ -18,6 +18,8 @@
  * No-Stub: real IPC to OH access_token (AccessTokenManager SA), not a stub.
  */
 
+#include "oh_access_token_client.h"
+
 #include <jni.h>
 
 #include <string>
@@ -75,19 +77,45 @@ AccessTokenID SelfToken() {
 }
 }  // namespace
 
+namespace adapter {
+namespace appops {
+
+int VerifyOhAccessToken(int uid, const std::string& packageName, const std::string& ohPermission) {
+    if (ohPermission.empty()) return kOhTokenUnknown;
+    AccessTokenID token = ResolveToken(uid, packageName);
+    if (token == 0) return kOhTokenUnknown;
+    return AccessTokenKit::VerifyAccessToken(token, ohPermission);
+}
+
+void AddOhPermissionUsedRecord(const std::string& ohPermission, bool success) {
+    if (ohPermission.empty()) return;
+    int32_t ok = success ? 1 : 0;
+    int32_t fail = success ? 0 : 1;
+    PrivacyKit::AddPermissionUsedRecord(SelfToken(), ohPermission, ok, fail);
+}
+
+void StartOhUsingPermission(const std::string& ohPermission) {
+    if (ohPermission.empty()) return;
+    PrivacyKit::StartUsingPermission(SelfToken(), ohPermission);
+}
+
+void StopOhUsingPermission(const std::string& ohPermission) {
+    if (ohPermission.empty()) return;
+    PrivacyKit::StopUsingPermission(SelfToken(), ohPermission);
+}
+
+}  // namespace appops
+}  // namespace adapter
+
 extern "C" {
 
 // Returns OH PermissionState: 0 = PERMISSION_GRANTED, -1 = PERMISSION_DENIED,
-// -2 = token unknown (caller treats as allow; permission system backstops).
+// -2 = token unknown (caller treats as MODE_ERRORED fail-closed).
 JNIEXPORT jint JNICALL
 Java_adapter_appops_AppOpsManagerAdapter_nativeVerifyAccessToken(
         JNIEnv* env, jclass /*clazz*/, jint uid, jstring jPkg, jstring jPerm) {
-    std::string perm = JStr(env, jPerm);
-    if (perm.empty()) return -2;
-    AccessTokenID token = ResolveToken(uid, JStr(env, jPkg));
-    if (token == 0) return -2;
-    int ret = AccessTokenKit::VerifyAccessToken(token, perm);
-    return static_cast<jint>(ret);
+    return static_cast<jint>(adapter::appops::VerifyOhAccessToken(
+            static_cast<int>(uid), JStr(env, jPkg), JStr(env, jPerm)));
 }
 
 JNIEXPORT jint JNICALL
@@ -111,27 +139,19 @@ Java_adapter_activity_D2PeerIdentity_nativePermissionState(JNIEnv* env, jclass, 
 JNIEXPORT void JNICALL
 Java_adapter_appops_AppOpsManagerAdapter_nativeAddPermissionUsedRecord(
         JNIEnv* env, jclass /*clazz*/, jstring jPerm, jboolean success) {
-    std::string perm = JStr(env, jPerm);
-    if (perm.empty()) return;
-    int32_t ok = (success == JNI_TRUE) ? 1 : 0;
-    int32_t fail = (success == JNI_TRUE) ? 0 : 1;
-    PrivacyKit::AddPermissionUsedRecord(SelfToken(), perm, ok, fail);
+    adapter::appops::AddOhPermissionUsedRecord(JStr(env, jPerm), success == JNI_TRUE);
 }
 
 JNIEXPORT void JNICALL
 Java_adapter_appops_AppOpsManagerAdapter_nativeStartUsingPermission(
         JNIEnv* env, jclass /*clazz*/, jstring jPerm) {
-    std::string perm = JStr(env, jPerm);
-    if (perm.empty()) return;
-    PrivacyKit::StartUsingPermission(SelfToken(), perm);
+    adapter::appops::StartOhUsingPermission(JStr(env, jPerm));
 }
 
 JNIEXPORT void JNICALL
 Java_adapter_appops_AppOpsManagerAdapter_nativeStopUsingPermission(
         JNIEnv* env, jclass /*clazz*/, jstring jPerm) {
-    std::string perm = JStr(env, jPerm);
-    if (perm.empty()) return;
-    PrivacyKit::StopUsingPermission(SelfToken(), perm);
+    adapter::appops::StopOhUsingPermission(JStr(env, jPerm));
 }
 
 }  // extern "C"

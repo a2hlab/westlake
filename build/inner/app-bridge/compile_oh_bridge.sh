@@ -705,15 +705,27 @@ for m in "${STAGE_MODULES[@]}"; do
             STAGE_LIBS+=(-L"$ADAPTER_ROOT/out/aosp_lib/core" -lutils)
             ;;
         APPOPS)
-            # 6.8 appops: AccessTokenKit gate + PrivacyKit accounting bridge.
+            # 6.8 appops: AccessTokenKit gate + PrivacyKit accounting bridge (JNI
+            # + native Tier-A "appops" BnAppOpsService).  BnAppOpsService::onTransact
+            # and vtables ship in libpermission.so (built by build_aosp_lib --group=spawn);
+            # AOSP 17 <binder/IAppOpsService.h> includes the AIDL-generated
+            # <com/android/internal/app/IAppOpsCallback.h>, already vendored under
+            # audio/gen-aidl/include (no -I into out/).
             [ -f "$SHIM_OUT/liboh_kit_accesstoken.so" ] || { log_error "liboh_kit_accesstoken.so missing — build --target=accesstoken first"; exit 1; }
+            [ -f "$ADAPTER_ROOT/out/aosp_lib/spawn/libpermission.so" ] || { log_error "out/aosp_lib/spawn/libpermission.so missing (build_aosp_lib --group=spawn)"; exit 1; }
             AT_STG="$SHIM_OUT/src-accesstoken"
             [ -d "$AT_STG" ] || { log_error "src-accesstoken staging missing — build --target=accesstoken first"; exit 1; }
             SRCS+=("$ADAPTER_ROOT/src/framework/app-bridge/appops/jni/oh_access_token_client.cpp")
+            SRCS+=("$ADAPTER_ROOT/src/framework/app-bridge/appops/jni/appops_service_adapter.cpp")
             STAGE_LIBS+=(-loh_kit_accesstoken)
+            STAGE_LIBS+=(-L"$ADAPTER_ROOT/out/aosp_lib/spawn" -lpermission -lbinder)
+            STAGE_LIBS+=(-L"$ADAPTER_ROOT/out/aosp_lib/core" -lutils)
             AT_AT="$AT_STG/base/security/access_token"
             STAGE_INC+=(
                 -I"$ADAPTER_ROOT/src/framework/app-bridge/appops/jni"
+                -I"$SHIM_AOSP/frameworks/native/libs/permission/include"
+                -I"$SHIM_AOSP/frameworks/native/libs/binder/include"
+                -I"$ADAPTER_ROOT/src/framework/app-bridge/audio/gen-aidl/include"
                 -I"$AT_AT/interfaces/innerkits/accesstoken/include"
                 -I"$AT_AT/interfaces/innerkits/privacy/include"
                 -I"$AT_AT/interfaces/innerkits/token_setproc/include"
@@ -1035,7 +1047,7 @@ done
 # Compiled whenever a Tier-A native domain is staged; its domain includes come
 # from that domain's STAGE_INC block above.
 case " ${STAGE_MODULES[*]} " in
-    *" AUDIO "*|*" SENSOR "*|*" MEDIA "*|*" GRALLOC "*) SRCS+=("$CORE/oh_native_sm_provider.cpp") ;;
+    *" AUDIO "*|*" SENSOR "*|*" MEDIA "*|*" GRALLOC "*|*" THERMAL "*|*" APPOPS "*) SRCS+=("$CORE/oh_native_sm_provider.cpp") ;;
 esac
 
 IPCM="$ADAPTER_ROOT/src/framework/oh-kit/ipc/pristine/foundation/communication/ipc"
@@ -1164,7 +1176,13 @@ for n in $needed; do
             if [ "$_ipc_soname" != "libipc_single.z.so" ]; then
                 log_error "closure: DT_NEEDED 'libipc_single.z.so' but out/oh-kit/liboh_kit_ipc.so has SONAME '${_ipc_soname:-<none>}'"; bad=1
             fi ;;
-        libc.so|libm.so|libdl.so|libc++.so|liblog.so|libz.so|libinput.so|libbinder.so|libutils.so|libsensor.so|libmedia.so|libbinder_ndk.so) ;;
+        # libpermission.so passes the same test as libsensor.so/libmedia.so:
+        # AOSP-built (build_aosp_lib --group=spawn), ships in /system/android/lib64
+        # (85432 B measured on device) and is already loaded in app processes by
+        # libaudioclient.so / libmedia.so / libcamera_client.so. It provides
+        # BnAppOpsService::onTransact and vtables for the in-process Tier-A "appops"
+        # service (APPOPS module).
+        libc.so|libm.so|libdl.so|libc++.so|liblog.so|libz.so|libinput.so|libbinder.so|libutils.so|libsensor.so|libmedia.so|libbinder_ndk.so|libpermission.so) ;;
         android.hardware.graphics.allocator-V2-ndk.so|android.hardware.graphics.common-V7-ndk.so|android.hardware.common-V2-ndk.so) ;;
         liboh_kit_*.so) ;;
         *) log_error "closure: forbidden DT_NEEDED '$n' in liboh_adapter_bridge.so"; bad=1 ;;
