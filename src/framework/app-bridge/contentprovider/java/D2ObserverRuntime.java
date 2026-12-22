@@ -122,7 +122,12 @@ public final class D2ObserverRuntime {
             }
             return;
         }
-        if (owner.identity.uid != Process.myUid()) {
+        final boolean admittedTriadReadCandidate = !write && !owner.info.forceUriPermissions
+                && owner.identity.uid != Process.myUid()
+                && "com.android.vending".equals(GmsM403Runtime.session().identity.packageName)
+                && (GservicesProviderPolicy.GSERVICES.equals(uri.getAuthority())
+                    || GservicesProviderPolicy.SETTINGS.equals(uri.getAuthority()));
+        if (!admittedTriadReadCandidate && owner.identity.uid != Process.myUid()) {
             boolean trustedProvider;
             try {
                 trustedProvider = adapter.packagemanager.GmsPackageTrust.provider(

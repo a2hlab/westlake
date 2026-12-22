@@ -75,7 +75,7 @@ public final class GmsProviderDirectory {
             }
         }
         if (targets.size() < 4) return;
-        int workers = Math.min(4, targets.size());
+        int workers = Math.min(Math.max(4, Runtime.getRuntime().availableProcessors()), targets.size());
         java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(0);
         Thread[] threads = new Thread[workers];
         for (int i = 0; i < workers; i++) {
@@ -412,7 +412,12 @@ public final class GmsProviderDirectory {
         try {
             Resolved owner = resolve(authority);
             if (owner == null) throw new SecurityException("Provider owner unavailable");
-            owner.requireEnabledCurrent();
+            if (!owner.enabled) throw new SecurityException("Provider owner disabled/unproven");
+            if (!owner.catalogueBacked || owner.foreignCore) {
+                owner.requireEnabledCurrent();
+            } else if (!AndroidPackageResolver.isEnabledNow(owner.info)) {
+                throw new SecurityException("Provider component disabled");
+            }
             return owner;
         } catch (IllegalStateException unavailable) {
             throw new SecurityException("Provider owner evidence unavailable", unavailable);
@@ -489,7 +494,13 @@ public final class GmsProviderDirectory {
             if(view.foreignCoreUnreadable&&(selected.foreignCore||GservicesProviderPolicy.GSERVICES.equals(authority)||GservicesProviderPolicy.SETTINGS.equals(authority))){
                 throw new SecurityException("Provider authority ambiguous with unreadable foreign core peer");
             }
-            if(selected.enabled)selected.requireEnabledCurrent();
+            if(selected.enabled){
+                if(selected.catalogueBacked&&!selected.foreignCore){
+                    if(!AndroidPackageResolver.isEnabledNow(selected.info))throw new SecurityException("Provider component disabled");
+                }else{
+                    selected.requireEnabledCurrent();
+                }
+            }
         }
         return selected;
     }

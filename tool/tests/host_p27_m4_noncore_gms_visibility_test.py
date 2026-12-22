@@ -243,6 +243,9 @@ public final class PackageManagerAdapter {
     }
     public record D2Installation(String bundle, int uid, int user, int token, String codePath,
             String fingerprint, long installTime, long updateTime, long version, List<String> uidMembers) {}
+    static BmsMinimalPackageRecord readAdmittedPackageMinimalRecord(String n, PackageReadRoute r) {
+        return BmsMinimalPackageRecord.failed(BmsMinimalPackageRecord.Status.DISABLED);
+    }
     public static final Map<String, D2Installation> discovered = new HashMap<>();
     public static final Map<String, BmsInstallationIdentity> selfIdentities = new HashMap<>();
     public static volatile int discoverCalls = 0;

@@ -585,7 +585,7 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         if (ownPkg == null || ownPkg.isEmpty() || proc == null || proc.isEmpty()) return;
         int ownUid = android.os.Process.myUid();
         boolean ownsAny = false;
-        for (AccountLogic.Authenticator a : mHost.authenticators()) {
+        for (AccountLogic.Authenticator a : ownAuthenticatorsForPublish()) {
             if (a.uid == ownUid && ownPkg.equals(a.packageName) && proc.equals(processNameOf(a))) {
                 ownsAny = true;
                 break;
@@ -665,6 +665,10 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         }
     }
 
+    private List<AccountLogic.Authenticator> ownAuthenticatorsForPublish() {
+        return mHost.ownAuthenticators();
+    }
+
     private void ensurePublishedIfOwner() {
         if (!isAccountPublicationLive() && adapter.core.GmsD2Feature.enabled() && PEER_CALL.get() == null) {
             publishD2AccountEndpointIfOwner();
@@ -683,16 +687,25 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         return auth;
     }
 
-    private List<AccountLogic.Authenticator> remoteOwners() {
+    private List<AccountLogic.Authenticator> discoverAuthenticatorsForRemoteRouting() {
+        return discoverAuthenticatorsForRemoteRouting(null);
+    }
+
+    private List<AccountLogic.Authenticator> discoverAuthenticatorsForRemoteRouting(
+            List<AccountLogic.Authenticator> preDiscovered) {
         if (!adapter.core.GmsD2Feature.enabled()) {
             closeAllClientBindings();
             return Collections.emptyList();
         }
         ensurePublishedIfOwner();
         if (PEER_CALL.get() != null) return Collections.emptyList();
+        return preDiscovered != null ? preDiscovered : mHost.authenticators();
+    }
+
+    private List<AccountLogic.Authenticator> remoteOwnersFrom(List<AccountLogic.Authenticator> all) {
         List<AccountLogic.Authenticator> out = new ArrayList<>();
         java.util.Set<String> seenKeys = new java.util.HashSet<>();
-        for (AccountLogic.Authenticator a : mHost.authenticators()) {
+        for (AccountLogic.Authenticator a : all) {
             if (!mHost.isLocalAuthenticatorOwner(a) && a.packageName != null
                     && seenKeys.add(bindingKeyOf(a.packageName, processNameOf(a)))) {
                 out.add(a);
@@ -701,20 +714,25 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         return out;
     }
 
-    private java.util.Set<String> remoteManagedTypes() {
+    private List<AccountLogic.Authenticator> remoteOwners() {
+        return remoteOwnersFrom(discoverAuthenticatorsForRemoteRouting());
+    }
+
+    private java.util.Set<String> remoteManagedTypesFrom(List<AccountLogic.Authenticator> all) {
         if (!adapter.core.GmsD2Feature.enabled() || PEER_CALL.get() != null) return Collections.emptySet();
         java.util.Set<String> types = new java.util.HashSet<>();
-        for (AccountLogic.Authenticator a : mHost.authenticators()) {
+        for (AccountLogic.Authenticator a : all) {
             if (!mHost.isLocalAuthenticatorOwner(a) && a.type != null) types.add(a.type);
         }
         return types;
     }
 
-    private java.util.Set<String> typesOwnedBy(AccountLogic.Authenticator owner) {
+    private java.util.Set<String> typesOwnedByFrom(AccountLogic.Authenticator owner,
+            List<AccountLogic.Authenticator> all) {
         java.util.Set<String> types = new java.util.HashSet<>();
         if (owner == null || owner.packageName == null) return types;
         String ownerProc = processNameOf(owner);
-        for (AccountLogic.Authenticator a : mHost.authenticators()) {
+        for (AccountLogic.Authenticator a : all) {
             if (a.uid == owner.uid
                     && owner.packageName.equals(a.packageName)
                     && java.util.Objects.equals(ownerProc, processNameOf(a))
@@ -1708,8 +1726,16 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
 
     @Override
     public AuthenticatorDescription[] getAuthenticatorTypes(int userId) {
-        List<AccountLogic.Authenticator> list = mLogic.getAuthenticatorTypes(userId);
-        List<AccountLogic.Authenticator> remotes = userId == mHost.userId() ? remoteOwners() : Collections.emptyList();
+        final java.util.concurrent.atomic.AtomicReference<List<AccountLogic.Authenticator>> captured =
+                new java.util.concurrent.atomic.AtomicReference<>();
+        boolean capture = userId == mHost.userId()
+                && adapter.core.GmsD2Feature.enabled() && PEER_CALL.get() == null;
+        List<AccountLogic.Authenticator> list = capture
+                ? mHost.captureAuthenticators(captured, () -> mLogic.getAuthenticatorTypes(userId))
+                : mLogic.getAuthenticatorTypes(userId);
+        List<AccountLogic.Authenticator> discovered = userId == mHost.userId()
+                ? discoverAuthenticatorsForRemoteRouting(captured.get()) : Collections.emptyList();
+        List<AccountLogic.Authenticator> remotes = remoteOwnersFrom(discovered);
         if (remotes.isEmpty()) {
             AuthenticatorDescription[] out = new AuthenticatorDescription[list.size()];
             for (int i = 0; i < out.length; i++) out[i] = ((Info) list.get(i).info).description;
@@ -1721,7 +1747,7 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             if (d != null && d.type != null) merged.putIfAbsent(d.type, d);
         }
         for (AccountLogic.Authenticator owner : remotes) {
-            java.util.Set<String> ownerTypes = typesOwnedBy(owner);
+            java.util.Set<String> ownerTypes = typesOwnedByFrom(owner, discovered);
             ClientBindingEntry entry = openRemoteEntry(owner);
             IAccountManager mgr = remoteManagerOf(entry);
             if (mgr == null) continue;
@@ -1768,14 +1794,17 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             }
             return accounts(mLogic.getAccountsByTypeForPackage(type, packageName, opPackageName));
         }
-        List<AccountLogic.Authenticator> remotes = remoteOwners();
+        List<AccountLogic.Authenticator> discovered = discoverAuthenticatorsForRemoteRouting();
+        List<AccountLogic.Authenticator> remotes = remoteOwnersFrom(discovered);
         if (remotes.isEmpty()) {
             return accounts(mLogic.getAccountsByTypeForPackage(type, packageName, opPackageName));
         }
         mLogic.checkPackage(opPackageName);
-        java.util.Set<String> managedRemote = remoteManagedTypes();
+        java.util.Set<String> managedRemote = remoteManagedTypesFrom(discovered);
         java.util.LinkedHashMap<String, Account> merged = new java.util.LinkedHashMap<>();
-        for (AccountLogic.Acct a : mLogic.getAccountsByTypeForPackage(null, packageName, opPackageName)) {
+        List<AccountLogic.Acct> localAccts = mHost.runWithCallScopedAuthenticators(
+                discovered, () -> mLogic.getAccountsByTypeForPackage(null, packageName, opPackageName));
+        for (AccountLogic.Acct a : localAccts) {
             if (!managedRemote.contains(a.type)) {
                 merged.put(a.type + "\u0000" + a.name, account(a));
             }
@@ -1784,7 +1813,7 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             return merged.values().toArray(new Account[0]);
         }
         for (AccountLogic.Authenticator owner : remotes) {
-            java.util.Set<String> ownerTypes = typesOwnedBy(owner);
+            java.util.Set<String> ownerTypes = typesOwnedByFrom(owner, discovered);
             ClientBindingEntry entry = openRemoteEntry(owner);
             IAccountManager mgr = remoteManagerOf(entry);
             if (mgr == null) continue;
@@ -1824,15 +1853,18 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             }
             return accounts(mLogic.getAccountsAsUser(accountType, userId, opPackageName));
         }
-        List<AccountLogic.Authenticator> remotes = remoteOwners();
+        List<AccountLogic.Authenticator> discovered = discoverAuthenticatorsForRemoteRouting();
+        List<AccountLogic.Authenticator> remotes = remoteOwnersFrom(discovered);
         if (remotes.isEmpty() || userId != mHost.userId()) {
             return accounts(mLogic.getAccountsAsUser(accountType, userId, opPackageName));
         }
         mLogic.checkPackage(opPackageName);
         checkRemoteCrossUser(userId, "get account");
-        java.util.Set<String> managedRemote = remoteManagedTypes();
+        java.util.Set<String> managedRemote = remoteManagedTypesFrom(discovered);
         java.util.LinkedHashMap<String, Account> merged = new java.util.LinkedHashMap<>();
-        for (AccountLogic.Acct a : mLogic.getAccountsAsUser(null, userId, opPackageName)) {
+        List<AccountLogic.Acct> localAccts = mHost.runWithCallScopedAuthenticators(
+                discovered, () -> mLogic.getAccountsAsUser(null, userId, opPackageName));
+        for (AccountLogic.Acct a : localAccts) {
             if (!managedRemote.contains(a.type)) {
                 merged.put(a.type + "\u0000" + a.name, account(a));
             }
@@ -1841,7 +1873,7 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             return merged.values().toArray(new Account[0]);
         }
         for (AccountLogic.Authenticator owner : remotes) {
-            java.util.Set<String> ownerTypes = typesOwnedBy(owner);
+            java.util.Set<String> ownerTypes = typesOwnedByFrom(owner, discovered);
             ClientBindingEntry entry = openRemoteEntry(owner);
             IAccountManager mgr = remoteManagerOf(entry);
             if (mgr == null) continue;
@@ -2748,8 +2780,51 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             runWithSessionPeer(s, action);
         }
 
+        private final ThreadLocal<List<AccountLogic.Authenticator>> mScopedAuthenticators = new ThreadLocal<>();
+        private final ThreadLocal<java.util.concurrent.atomic.AtomicReference<List<AccountLogic.Authenticator>>> mCaptureAuthenticators = new ThreadLocal<>();
+
+        <T> T runWithCallScopedAuthenticators(List<AccountLogic.Authenticator> snapshot,
+                java.util.function.Supplier<T> action) {
+            if (snapshot == null) return action.get();
+            List<AccountLogic.Authenticator> prev = mScopedAuthenticators.get();
+            mScopedAuthenticators.set(snapshot);
+            try {
+                return action.get();
+            } finally {
+                if (prev == null) mScopedAuthenticators.remove();
+                else mScopedAuthenticators.set(prev);
+            }
+        }
+
+        <T> T captureAuthenticators(java.util.concurrent.atomic.AtomicReference<List<AccountLogic.Authenticator>> slot,
+                java.util.function.Supplier<T> action) {
+            java.util.concurrent.atomic.AtomicReference<List<AccountLogic.Authenticator>> prev = mCaptureAuthenticators.get();
+            mCaptureAuthenticators.set(slot);
+            try {
+                return action.get();
+            } finally {
+                if (prev == null) mCaptureAuthenticators.remove();
+                else mCaptureAuthenticators.set(prev);
+            }
+        }
+
+        List<AccountLogic.Authenticator> ownAuthenticators() {
+            return discover(false);
+        }
+
         @Override
         public List<AccountLogic.Authenticator> authenticators() {
+            List<AccountLogic.Authenticator> scoped = mScopedAuthenticators.get();
+            if (scoped != null) return scoped;
+            List<AccountLogic.Authenticator> result = authenticatorsUncached();
+            java.util.concurrent.atomic.AtomicReference<List<AccountLogic.Authenticator>> slot = mCaptureAuthenticators.get();
+            if (slot != null && adapter.core.GmsD2Feature.enabled() && PEER_CALL.get() == null) {
+                slot.set(result);
+            }
+            return result;
+        }
+
+        private List<AccountLogic.Authenticator> authenticatorsUncached() {
             if (!adapter.core.GmsD2Feature.enabled()) {
                 List<AccountLogic.Authenticator> cached = mOffAuthenticators;
                 if (cached != null) return cached;

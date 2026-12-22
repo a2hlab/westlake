@@ -35,8 +35,12 @@ final class GmsBmsCatalogue {
         self.requireSame(PackageManagerAdapter.d2InstalledIdentity(self.packageName));
         return snapshot;
     }
+    private record ParsedMemo(String raw, BmsInstallationIdentity self, GmsBmsCatalogue snapshot) {}
+    private static volatile ParsedMemo sLastParsed;
     static GmsBmsCatalogue parse(String raw,BmsInstallationIdentity self) {
         if(raw==null||raw.isEmpty()||raw.length()>16*1024*1024)throw new IllegalStateException("UNKNOWN_BMS_CATALOGUE");
+        ParsedMemo memo=sLastParsed;
+        if(memo!=null&&self!=null&&memo.raw().equals(raw)&&memo.self().equals(self))return memo.snapshot();
         try {
             JSONObject envelope=new JSONObject(raw);
             if(!"COMPLETE_CATALOGUE".equals(envelope.get("status")))throw new IllegalStateException("UNKNOWN_BMS_CATALOGUE");
@@ -57,7 +61,9 @@ final class GmsBmsCatalogue {
             Entry own=entries.get(self.packageName);
             if(own==null)throw new IllegalStateException("Catalogue missing self");
             self.requireSame(own.identity);
-            return new GmsBmsCatalogue(self,entries);
+            GmsBmsCatalogue snapshot=new GmsBmsCatalogue(self,entries);
+            sLastParsed=new ParsedMemo(raw,self,snapshot);
+            return snapshot;
         } catch(JSONException invalid) {throw new IllegalStateException("UNKNOWN_BMS_CATALOGUE",invalid);}
     }
     private static String text(JSONObject object,String key)throws JSONException {

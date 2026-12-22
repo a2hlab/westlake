@@ -499,6 +499,98 @@ final class GmsPackageQueries {
         identity.requireSame(current.identity());
     }
 
+    /**
+     * Evaluates visibility for a batch of candidate packages for a local core caller against
+     * ONE atomic BMS catalogue snapshot ({@link View} + {@link View#requireSnapshotCurrent()}),
+     * eliminating O(N^2) GetBundleInfosV9 IPC amplification on multi-package queries while
+     * preserving fail-closed semantics on snapshot drift or BMS unavailability.
+     *
+     * Returns {@code null} when the caller is not a local core package or the batch has
+     * {@code <= 1} distinct candidates so callers fall back to per-package checks.
+     */
+    static Set<String> batchVisibleLocalCore(java.util.Collection<String> candidates,
+            PackageManagerAdapter.PackageReadRoute route) {
+        return batchVisibleLocalCore(candidates, route,
+                adapter.activity.D2OperationPermission.authenticatedPackage() != null);
+    }
+
+    static Set<String> batchVisibleLocalCore(java.util.Collection<String> candidates,
+            PackageManagerAdapter.PackageReadRoute route, boolean hasRemoteScope) {
+        if (hasRemoteScope || candidates == null || candidates.size() <= 1
+                || route == null || !route.visibility() || !route.m403()
+                || android.os.Binder.getCallingUid() != Process.myUid()) {
+            return null;
+        }
+        java.util.LinkedHashSet<String> unique = new java.util.LinkedHashSet<>(candidates.size());
+        for (String name : candidates) {
+            if (name != null && !name.isEmpty()) unique.add(name);
+        }
+        if (unique.size() <= 1) return null;
+        String caller = GmsM403Runtime.preparedPackageName();
+        if (caller == null) caller = android.app.ActivityThread.currentPackageName();
+        if (caller == null || !core(caller)) return null;
+        int callerUser = UserHandle.getUserId(Process.myUid());
+        if (route.hasTargetUser() && route.targetUser() != callerUser) return Collections.emptySet();
+        try {
+            BmsInstallationIdentity self = GmsM403Runtime.principal(route.m403());
+            if (route.hasTargetUser() && route.targetUser() != UserHandle.getUserId(self.uid)) {
+                return Collections.emptySet();
+            }
+            if (!core(self.packageName)) return null;
+            View view = new View(self, route.m403(), route.d2(), route.targetUser(), true);
+            Set<String> visible = new HashSet<>(unique.size());
+            for (String pkg : unique) {
+                if (AndroidPackageResolver.PLATFORM_PACKAGE.equals(pkg)) {
+                    if (AndroidPackageResolver.canResolve(pkg, route)) visible.add(pkg);
+                } else if (adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkg) != null) {
+                    if (AndroidPackageResolver.verifiedPreinstalledApk(pkg)) visible.add(pkg);
+                } else if (self.packageName.equals(pkg) || view.visible(pkg)) {
+                    visible.add(pkg);
+                }
+            }
+            view.requireSnapshotCurrent();
+            return visible;
+        } catch (IllegalStateException | SecurityException unverified) {
+            return Collections.emptySet();
+        }
+    }
+
+    /**
+     * Enumerates all visible packages in a local core caller's complete catalogue for
+     * {@code targetUser} using a single atomic {@link View} snapshot + re-verification.
+     */
+    static List<String> visibleCoreCatalogueForUser(PackageManagerAdapter.PackageReadRoute route,
+            int targetUser, boolean hasRemoteScope) {
+        if (hasRemoteScope || route == null || !route.visibility() || !route.m403()
+                || android.os.Binder.getCallingUid() != Process.myUid()) {
+            return Collections.emptyList();
+        }
+        String caller = GmsM403Runtime.preparedPackageName();
+        if (caller == null) caller = android.app.ActivityThread.currentPackageName();
+        if (caller == null || !core(caller)) return Collections.emptyList();
+        int callerUser = UserHandle.getUserId(Process.myUid());
+        if (targetUser != callerUser) return Collections.emptyList();
+        try {
+            BmsInstallationIdentity self = GmsM403Runtime.principal(route.m403());
+            if (!core(self.packageName) || UserHandle.getUserId(self.uid) != targetUser) {
+                return Collections.emptyList();
+            }
+            View view = new View(self, route.m403(), route.d2(), targetUser, true);
+            if (!view.complete || view.targetUser != view.user) return Collections.emptyList();
+            List<String> out = new ArrayList<>();
+            for (GmsBmsCatalogue.Entry e : view.entries.values()) {
+                if (UserHandle.getUserId(e.identity.uid) == targetUser
+                        && view.visible(e.identity.packageName)) {
+                    out.add(e.identity.packageName);
+                }
+            }
+            view.requireSnapshotCurrent();
+            return out;
+        } catch (IllegalStateException | SecurityException unverified) {
+            return Collections.emptyList();
+        }
+    }
+
     static boolean visible(String name, PackageManagerAdapter.PackageReadRoute route) {
         int callerUser = UserHandle.getUserId(Process.myUid());
         if (route.hasTargetUser() && route.targetUser() != callerUser) return false;
@@ -510,6 +602,39 @@ final class GmsPackageQueries {
             if (self.packageName.equals(name)) return true;
             // Non-core callers can only query GMS core packages under M403+D2 via BMS-verified <queries> or a pinned force-queryable target.
             if (!core(self.packageName) && !(route.m403() && route.d2() && name != null && core(name))) return false;
+            // Fast path for a local admitted core caller whose manifest already grants QUERY_ALL_PACKAGES,
+            // explicit <queries><package>, or targetSdk < 30: verify the single target via GetBundleInfoV9
+            // before and after instead of pulling two full-device GetBundleInfosV9 catalogues.
+            if (route.admitted() && route.m403() && route.d2() && core(self.packageName)
+                    && name != null && !name.isEmpty()
+                    && (!route.hasTargetUser() || route.targetUser() == UserHandle.getUserId(self.uid))
+                    && android.os.Binder.getCallingUid() == Process.myUid()
+                    && adapter.activity.D2OperationPermission.authenticatedPackage() == null) {
+                AndroidPackage own = GmsModernMetadata.read(self,
+                        () -> self.requireSame(GmsM403Runtime.principal(route.m403())));
+                if (own.getTargetSdkVersion() < 30
+                        || own.getRequestedPermissions().contains(GmsPackageVisibility.QUERY_ALL)
+                        || own.getQueriesPackages().contains(name)) {
+                    BmsMinimalPackageRecord before = PackageManagerAdapter.readAdmittedPackageMinimalRecord(name, route);
+                    if (before.status() == BmsMinimalPackageRecord.Status.PRESENT) {
+                        boolean sameUser = UserHandle.getUserId(before.identity().uid) == UserHandle.getUserId(self.uid);
+                        self.requireSame(GmsM403Runtime.principal(route.m403()));
+                        BmsMinimalPackageRecord after = PackageManagerAdapter.readAdmittedPackageMinimalRecord(name, route);
+                        if (after.status() != BmsMinimalPackageRecord.Status.PRESENT
+                                || after.enabled() != before.enabled()) {
+                            throw new SecurityException("Target package installation/enable changed");
+                        }
+                        before.identity().requireSame(after.identity());
+                        return sameUser;
+                    }
+                    if (before.status() == BmsMinimalPackageRecord.Status.ABSENT) {
+                        self.requireSame(GmsM403Runtime.principal(route.m403()));
+                        BmsMinimalPackageRecord after = PackageManagerAdapter.readAdmittedPackageMinimalRecord(name, route);
+                        if (after.status() == BmsMinimalPackageRecord.Status.ABSENT) return false;
+                        throw new SecurityException("Target package installation changed");
+                    }
+                }
+            }
             View view = new View(self, route.m403(), route.d2(), route.targetUser(), true);
             boolean visible = view.visible(name);
             view.requireSnapshotCurrent();

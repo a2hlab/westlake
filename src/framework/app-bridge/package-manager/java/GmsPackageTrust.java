@@ -15,25 +15,44 @@ public final class GmsPackageTrust {
         return "com.google.android.gms".equals(name)?"5f2391277b1dbd489000467e4c2fa6af802430080457dce2f618992e9dfb5402":
                 ("com.google.android.gsf".equals(name)||"com.android.vending".equals(name))?"7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053":null;
     }
+    private static final ThreadLocal<GmsBmsCatalogue[]> PROVIDER_BRACKET = new ThreadLocal<>();
     public static boolean signedCore(String name,int uid,boolean m403Enabled) {
         String pin=corePin(name);
         if(pin==null)return false;
-        GmsBmsCatalogue.Entry first=GmsBmsCatalogue.current(m403Enabled).get(name);
+        GmsBmsCatalogue[] bracket=PROVIDER_BRACKET.get();
+        GmsBmsCatalogue.Entry first=(bracket!=null?bracket[0]:GmsBmsCatalogue.current(m403Enabled)).get(name);
         if(first==null||!first.enabled||first.identity.uid!=uid||!pin.equals(first.fingerprint))return false;
-        first.identity.requireSame(currentIdentity(name,m403Enabled));
-        GmsBmsCatalogue.Entry last=GmsBmsCatalogue.current(m403Enabled).get(name);
+        if(bracket==null)first.identity.requireSame(currentIdentity(name,m403Enabled));
+        GmsBmsCatalogue.Entry last=(bracket!=null?bracket[1]:GmsBmsCatalogue.current(m403Enabled)).get(name);
         return last!=null&&last.enabled&&first.identity.equals(last.identity)&&pin.equals(last.fingerprint);
     }
     public static boolean signedCore(String name,int uid) {
         return signedCore(name, uid, adapter.core.GmsM403Flags.anyEnabled());
     }
     public static boolean provider(BmsInstallationIdentity caller,BmsInstallationIdentity owner,boolean exported) {
-        caller.requireSame(currentIdentity(caller.packageName));
-        owner.requireSame(currentIdentity(owner.packageName));
-        boolean allowed=exported&&caller.uid/200000==owner.uid/200000&&signedCore(caller.packageName,caller.uid)&&signedCore(owner.packageName,owner.uid);
-        caller.requireSame(currentIdentity(caller.packageName));
-        owner.requireSame(currentIdentity(owner.packageName));
-        return allowed;
+        boolean m403=adapter.core.GmsM403Flags.anyEnabled();
+        GmsBmsCatalogue before=GmsBmsCatalogue.current(m403);
+        GmsBmsCatalogue.Entry cBefore=before.get(caller.packageName);
+        if(cBefore==null)throw new IllegalStateException("Installation absent from complete catalogue");
+        caller.requireSame(cBefore.identity);
+        GmsBmsCatalogue.Entry oBefore=before.get(owner.packageName);
+        if(oBefore==null)throw new IllegalStateException("Installation absent from complete catalogue");
+        owner.requireSame(oBefore.identity);
+        GmsBmsCatalogue after=GmsBmsCatalogue.current(m403);
+        GmsBmsCatalogue[] prev=PROVIDER_BRACKET.get();
+        PROVIDER_BRACKET.set(new GmsBmsCatalogue[]{before,after});
+        try {
+            boolean allowed=exported&&caller.uid/200000==owner.uid/200000&&signedCore(caller.packageName,caller.uid,m403)&&signedCore(owner.packageName,owner.uid,m403);
+            GmsBmsCatalogue.Entry cAfter=after.get(caller.packageName);
+            if(cAfter==null)throw new IllegalStateException("Installation absent from complete catalogue");
+            caller.requireSame(cAfter.identity);
+            GmsBmsCatalogue.Entry oAfter=after.get(owner.packageName);
+            if(oAfter==null)throw new IllegalStateException("Installation absent from complete catalogue");
+            owner.requireSame(oAfter.identity);
+            return allowed;
+        } finally {
+            if(prev==null)PROVIDER_BRACKET.remove(); else PROVIDER_BRACKET.set(prev);
+        }
     }
     /**
      * Narrow, fail-closed public admission for official GMS's manifest-public, zero-permission
@@ -60,16 +79,32 @@ public final class GmsPackageTrust {
         String gmsPin = corePin("com.google.android.gms");
         if (completeCatalogue) {
             boolean m403 = adapter.core.GmsM403Flags.anyEnabled();
-            caller.requireSame(currentIdentity(caller.packageName, m403));
-            owner.requireSame(currentIdentity(owner.packageName, m403));
-            GmsBmsCatalogue.Entry callerEntry = GmsBmsCatalogue.current(m403).get(caller.packageName);
+            GmsBmsCatalogue before = GmsBmsCatalogue.current(m403);
+            GmsBmsCatalogue.Entry callerBefore = before.get(caller.packageName);
+            if (callerBefore == null) throw new IllegalStateException("Installation absent from complete catalogue");
+            caller.requireSame(callerBefore.identity);
+            GmsBmsCatalogue.Entry ownerBefore = before.get(owner.packageName);
+            if (ownerBefore == null) throw new IllegalStateException("Installation absent from complete catalogue");
+            owner.requireSame(ownerBefore.identity);
+            GmsBmsCatalogue after = GmsBmsCatalogue.current(m403);
+            GmsBmsCatalogue.Entry callerEntry = after.get(caller.packageName);
+            GmsBmsCatalogue[] prev = PROVIDER_BRACKET.get();
+            PROVIDER_BRACKET.set(new GmsBmsCatalogue[]{before, after});
+            try {
             boolean allowed = callerEntry != null && callerEntry.enabled
+                    && callerBefore.enabled == callerEntry.enabled
                     && callerEntry.identity.uid == caller.uid
                     && callerEntry.fingerprint != null && !callerEntry.fingerprint.isEmpty()
                     && signedCore("com.google.android.gms", owner.uid, m403);
-            caller.requireSame(currentIdentity(caller.packageName, m403));
-            owner.requireSame(currentIdentity(owner.packageName, m403));
-            return allowed;
+                if (callerEntry == null) throw new IllegalStateException("Installation absent from complete catalogue");
+                caller.requireSame(callerEntry.identity);
+                GmsBmsCatalogue.Entry ownerAfter = after.get(owner.packageName);
+                if (ownerAfter == null) throw new IllegalStateException("Installation absent from complete catalogue");
+                owner.requireSame(ownerAfter.identity);
+                return allowed;
+            } finally {
+                if (prev == null) PROVIDER_BRACKET.remove(); else PROVIDER_BRACKET.set(prev);
+            }
         }
         return caller.signerFingerprint != null && !caller.signerFingerprint.isEmpty()
                 && gmsPin != null && gmsPin.equals(owner.signerFingerprint);
