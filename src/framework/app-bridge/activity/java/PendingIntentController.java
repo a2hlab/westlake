@@ -39,18 +39,25 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcel;
 import android.os.Process;
 import android.os.RemoteCallbackList;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.os.UserHandle;
+import android.util.Base64;
 import adapter.core.AdapterLog;
 import com.android.internal.os.IResultReceiver;
 
 import java.lang.ref.ReferenceQueue;
 import java.lang.ref.WeakReference;
+import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 public final class PendingIntentController {
@@ -73,12 +80,49 @@ public final class PendingIntentController {
         return sInstance;
     }
 
+    // r4y: Framework-private binder transaction on PendingIntentRecord (creator process)
+    // to mint an unforgeable creator-return Want redemption token when a D2 peer
+    // (e.g. Play Store) passes a PendingIntent back to its creator (e.g. GMS
+    // UnpackingRedirectActivity) via an OpenHarmony Want.
+    static final int TRANSACTION_MINT_WANT_TOKEN =
+            ('_' << 24) | ('W' << 16) | ('P' << 8) | 'I';
+    static final String WANT_TOKEN_DESCRIPTOR = "adapter.activity.IPendingIntentWantToken";
+    static final int MAX_WANT_TOKENS = 256;
+    static final long WANT_TOKEN_TTL_MS = 120_000L;
+
+    private static final class WantTokenEntry {
+        final PendingIntentRecord record;
+        final String destPackage;
+        final long expiresAtMs;
+
+        WantTokenEntry(PendingIntentRecord record, String destPackage, long expiresAtMs) {
+            this.record = record;
+            this.destPackage = destPackage;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
+
+    private static final class LocalExtraEntry {
+        final Object value;
+        final String destPackage;
+        final long expiresAtMs;
+
+        LocalExtraEntry(Object value, String destPackage, long expiresAtMs) {
+            this.value = value;
+            this.destPackage = destPackage;
+            this.expiresAtMs = expiresAtMs;
+        }
+    }
+
     private final Object mLock = new Object();
     private final HashMap<Key, WeakReference<PendingIntentRecord>> mRecords = new HashMap<>();
     private final ReferenceQueue<PendingIntentRecord> mQueue = new ReferenceQueue<>();
     // ACTIVITY_RESULT records hosted by an activity token (ActivityRecord.pendingResults).
     private final HashMap<IBinder, List<WeakReference<PendingIntentRecord>>> mActivityResults =
             new HashMap<>();
+    private final LinkedHashMap<String, WantTokenEntry> mWantTokens = new LinkedHashMap<>();
+    private final LinkedHashMap<String, LocalExtraEntry> mLocalExtras = new LinkedHashMap<>();
+    private final SecureRandom mRandom = new SecureRandom();
     private Handler mHandler;
 
     private PendingIntentController() {
@@ -220,6 +264,20 @@ public final class PendingIntentController {
         }
 
         @Override
+        public boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                throws RemoteException {
+            if (code == TRANSACTION_MINT_WANT_TOKEN) {
+                data.enforceInterface(WANT_TOKEN_DESCRIPTOR);
+                String destPackage = data.readString();
+                String token = sInstance.mintWantTokenForRecord(this, destPackage);
+                reply.writeNoException();
+                reply.writeString(token);
+                return true;
+            }
+            return super.onTransact(code, data, reply, flags);
+        }
+
+        @Override
         public String toString() {
             return "PendingIntentRecord{" + Integer.toHexString(System.identityHashCode(this))
                     + " " + key + (canceled ? " CANCELED" : "") + "}";
@@ -247,6 +305,153 @@ public final class PendingIntentController {
 
     static PendingIntentRecord asRecord(IIntentSender sender) {
         return (sender instanceof PendingIntentRecord) ? (PendingIntentRecord) sender : null;
+    }
+
+    // =====================================================================
+    // Want redemption tokens (r4y: creator-owned PendingIntent + same-process
+    // binder-bearing extra preservation across OpenHarmony Want JSON)
+    // =====================================================================
+    private String generateOpaqueToken() {
+        byte[] bytes = new byte[32];
+        mRandom.nextBytes(bytes);
+        return Base64.encodeToString(bytes, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
+    }
+
+    private void pruneWantTokensLocked(long nowMs) {
+        Iterator<Map.Entry<String, WantTokenEntry>> it = mWantTokens.entrySet().iterator();
+        while (it.hasNext()) {
+            WantTokenEntry e = it.next().getValue();
+            if (e.expiresAtMs < nowMs || e.record.canceled) {
+                it.remove();
+            }
+        }
+        while (mWantTokens.size() >= MAX_WANT_TOKENS) {
+            Iterator<String> oldest = mWantTokens.keySet().iterator();
+            if (!oldest.hasNext()) break;
+            oldest.next();
+            oldest.remove();
+        }
+    }
+
+    private void pruneLocalExtrasLocked(long nowMs) {
+        Iterator<Map.Entry<String, LocalExtraEntry>> it = mLocalExtras.entrySet().iterator();
+        while (it.hasNext()) {
+            if (it.next().getValue().expiresAtMs < nowMs) {
+                it.remove();
+            }
+        }
+        while (mLocalExtras.size() >= MAX_WANT_TOKENS) {
+            Iterator<String> oldest = mLocalExtras.keySet().iterator();
+            if (!oldest.hasNext()) break;
+            oldest.next();
+            oldest.remove();
+        }
+    }
+
+    String mintWantTokenForRecord(PendingIntentRecord rec, String destPackage) {
+        if (rec == null || destPackage == null || destPackage.isEmpty()) return null;
+        String ownPkg = ActivityThread.currentPackageName();
+        if (ownPkg == null || !ownPkg.equals(destPackage)) {
+            return null;
+        }
+        long now = SystemClock.elapsedRealtime();
+        synchronized (mLock) {
+            if (rec.canceled) return null;
+            pruneWantTokensLocked(now);
+            String token = generateOpaqueToken();
+            mWantTokens.put(token, new WantTokenEntry(rec, destPackage, now + WANT_TOKEN_TTL_MS));
+            return token;
+        }
+    }
+
+    /**
+     * Mint a creator-owned opaque redemption token for {@code sender} targeted
+     * at {@code destPackage}.  Local records require {@code destPackage} to match
+     * this process; remote {@link D2BinderProxy} records query the creator process
+     * over the authenticated D2 channel (which itself enforces destPackage == creator).
+     */
+    public String mintWantToken(IIntentSender sender, String destPackage) {
+        if (sender == null || destPackage == null || destPackage.isEmpty()) return null;
+        PendingIntentRecord local = asRecord(sender);
+        if (local != null) {
+            return mintWantTokenForRecord(local, destPackage);
+        }
+        IBinder binder = sender.asBinder();
+        if (!(binder instanceof D2BinderProxy)) {
+            return null;
+        }
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(WANT_TOKEN_DESCRIPTOR);
+            data.writeString(destPackage);
+            if (!binder.transact(TRANSACTION_MINT_WANT_TOKEN, data, reply, 0)) {
+                return null;
+            }
+            reply.readException();
+            String token = reply.readString();
+            return (token != null && !token.isEmpty()) ? token : null;
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "mintWantToken(remote) failed for dest=" + destPackage + ": " + t);
+            return null;
+        } finally {
+            reply.recycle();
+            data.recycle();
+        }
+    }
+
+    /** Redeem a creator-owned PendingIntent token previously minted for this package. */
+    public PendingIntentRecord redeemWantToken(String token) {
+        if (token == null || token.isEmpty()) return null;
+        String ownPkg = ActivityThread.currentPackageName();
+        if (ownPkg == null) return null;
+        long now = SystemClock.elapsedRealtime();
+        synchronized (mLock) {
+            WantTokenEntry entry = mWantTokens.get(token);
+            if (entry == null) return null;
+            if (entry.expiresAtMs < now || entry.record.canceled
+                    || !ownPkg.equals(entry.destPackage)) {
+                mWantTokens.remove(token);
+                return null;
+            }
+            return entry.record;
+        }
+    }
+
+    int wantTokenCount() {
+        synchronized (mLock) {
+            return mWantTokens.size();
+        }
+    }
+
+    /** Same-process stash for non-PendingIntent binder-bearing extras across OH Want. */
+    public String mintLocalExtraToken(Object value, String destPackage) {
+        if (value == null || destPackage == null || destPackage.isEmpty()) return null;
+        String ownPkg = ActivityThread.currentPackageName();
+        if (ownPkg == null || !ownPkg.equals(destPackage)) return null;
+        long now = SystemClock.elapsedRealtime();
+        synchronized (mLock) {
+            pruneLocalExtrasLocked(now);
+            String token = generateOpaqueToken();
+            mLocalExtras.put(token, new LocalExtraEntry(value, destPackage, now + WANT_TOKEN_TTL_MS));
+            return token;
+        }
+    }
+
+    public Object redeemLocalExtraToken(String token) {
+        if (token == null || token.isEmpty()) return null;
+        String ownPkg = ActivityThread.currentPackageName();
+        if (ownPkg == null) return null;
+        long now = SystemClock.elapsedRealtime();
+        synchronized (mLock) {
+            LocalExtraEntry entry = mLocalExtras.get(token);
+            if (entry == null) return null;
+            if (entry.expiresAtMs < now || !ownPkg.equals(entry.destPackage)) {
+                mLocalExtras.remove(token);
+                return null;
+            }
+            return entry.value;
+        }
     }
 
     // =====================================================================
@@ -399,6 +604,12 @@ public final class PendingIntentController {
         if (!rec.canceled) {
             rec.canceled = true;
             rec.cancelReason = reason;
+        }
+        Iterator<Map.Entry<String, WantTokenEntry>> wit = mWantTokens.entrySet().iterator();
+        while (wit.hasNext()) {
+            if (wit.next().getValue().record == rec) {
+                wit.remove();
+            }
         }
         WeakReference<PendingIntentRecord> cur = mRecords.get(rec.key);
         if (cur == rec.ref) mRecords.remove(rec.key);

@@ -8,13 +8,20 @@
  */
 package adapter.activity;
 
+import android.app.ActivityThread;
+import android.app.PendingIntent;
 import android.content.ComponentName;
+import android.content.IIntentSender;
 import android.content.Intent;
+import android.content.IntentSender;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.os.Parcel;
+import android.os.Parcelable;
 import adapter.core.AdapterLog;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -59,6 +66,15 @@ public class IntentWantConverter {
      * - Intent.extras (Bundle)        -> Want.parameters (JSON)
      */
     public static WantParams intentToWant(Intent intent) {
+        return intentToWant(intent, true);
+    }
+
+    /** Target-only conversion without serializing extras (avoids wasted Parcel/D2 work). */
+    public static WantParams intentToWantTargetOnly(Intent intent) {
+        return intentToWant(intent, false);
+    }
+
+    private static WantParams intentToWant(Intent intent, boolean includeExtras) {
         WantParams params = new WantParams();
 
         // 1. Component mapping
@@ -94,9 +110,11 @@ public class IntentWantConverter {
         }
 
         // 4. Extras -> JSON
-        Bundle extras = intent.getExtras();
-        if (extras != null) {
-            params.extrasJson = bundleToJson(extras);
+        if (includeExtras) {
+            Bundle extras = intent.getExtras();
+            if (extras != null) {
+                params.extrasJson = bundleToJson(extras, params.bundleName);
+            }
         }
 
         AdapterLog.d(TAG, "Intent -> Want: bundle=" + params.bundleName
@@ -429,6 +447,10 @@ public class IntentWantConverter {
     /** Reserved key carrying the losslessly encoded extras. */
     private static final String PARCEL_KEY = "__oh_extras_parcel";
 
+    /** Reserved key carrying opaque creator-owned PendingIntent / local binder tokens (r4y). */
+    private static final String PENDING_INTENT_KEY = "__oh_pending_intents";
+    private static final int MAX_EXTRACT_DEPTH = 8;
+
     /** Base64 payload above this size is dropped rather than pushed into a Want. */
     private static final int PARCEL_MAX_CHARS = 512 * 1024;
 
@@ -499,14 +521,173 @@ public class IntentWantConverter {
         }
     }
 
+    private static IIntentSender extractIntentSenderTarget(IntentSender is) {
+        if (is == null) return null;
+        try {
+            java.lang.reflect.Method m = IntentSender.class.getMethod("getTarget");
+            Object res = m.invoke(is);
+            return (res instanceof IIntentSender) ? (IIntentSender) res : null;
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    private static boolean canParcelMarshallValue(Object value) {
+        Parcel p = null;
+        try {
+            p = Parcel.obtain();
+            p.writeValue(value);
+            p.marshall();
+            return true;
+        } catch (Throwable t) {
+            return false;
+        } finally {
+            if (p != null) p.recycle();
+        }
+    }
+
+    private static Bundle extractBinderExtras(Bundle src, String destBundleName,
+            boolean sameProcess, List<String> path, JSONArray outTokens, int depth)
+            throws JSONException {
+        if (src == null || depth > MAX_EXTRACT_DEPTH) return src;
+        Bundle copy = new Bundle(src);
+        Set<String> keys = new java.util.LinkedHashSet<>(copy.keySet());
+        for (String key : keys) {
+            Object value = copy.get(key);
+            if (value == null) continue;
+            if (value instanceof PendingIntent) {
+                IIntentSender target = ((PendingIntent) value).getTarget();
+                String tok = PendingIntentController.getInstance()
+                        .mintWantToken(target, destBundleName);
+                if (tok != null) {
+                    copy.remove(key);
+                    outTokens.put(makeTokenEntry(path, key, "pi", tok));
+                }
+            } else if (value instanceof IntentSender) {
+                IIntentSender target = extractIntentSenderTarget((IntentSender) value);
+                String tok = PendingIntentController.getInstance()
+                        .mintWantToken(target, destBundleName);
+                if (tok != null) {
+                    copy.remove(key);
+                    outTokens.put(makeTokenEntry(path, key, "is", tok));
+                }
+            } else if (value instanceof Bundle) {
+                List<String> childPath = new ArrayList<>(path);
+                childPath.add(key);
+                int before = outTokens.length();
+                Bundle sanitizedChild = extractBinderExtras((Bundle) value, destBundleName,
+                        sameProcess, childPath, outTokens, depth + 1);
+                if (outTokens.length() > before) {
+                    copy.putBundle(key, sanitizedChild);
+                }
+            } else if (sameProcess && !(value instanceof String) && !(value instanceof Integer)
+                    && !(value instanceof Long) && !(value instanceof Boolean)
+                    && !(value instanceof Double) && !canParcelMarshallValue(value)) {
+                String tok = PendingIntentController.getInstance()
+                        .mintLocalExtraToken(value, destBundleName);
+                if (tok != null) {
+                    copy.remove(key);
+                    outTokens.put(makeTokenEntry(path, key, "loc", tok));
+                }
+            }
+        }
+        return copy;
+    }
+
+    private static JSONObject makeTokenEntry(List<String> parentPath, String key,
+            String kind, String token) throws JSONException {
+        JSONArray p = new JSONArray();
+        for (String seg : parentPath) p.put(seg);
+        p.put(key);
+        JSONObject obj = new JSONObject();
+        obj.put("p", p);
+        obj.put("k", kind);
+        obj.put("t", token);
+        return obj;
+    }
+
+    private static void restorePendingIntents(JSONObject json, Bundle target) {
+        JSONArray arr = json.optJSONArray(PENDING_INTENT_KEY);
+        if (arr == null || arr.length() == 0) return;
+        PendingIntentController pic = PendingIntentController.getInstance();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject entry = arr.optJSONObject(i);
+            if (entry == null) continue;
+            JSONArray path = entry.optJSONArray("p");
+            String kind = entry.optString("k", "");
+            String tok = entry.optString("t", "");
+            if (path == null || path.length() == 0 || path.length() > MAX_EXTRACT_DEPTH + 1
+                    || tok.isEmpty()) {
+                continue;
+            }
+            Object restored = null;
+            if ("pi".equals(kind) || "is".equals(kind)) {
+                PendingIntentController.PendingIntentRecord rec = pic.redeemWantToken(tok);
+                if (rec != null) {
+                    PendingIntent pi = new PendingIntent(rec);
+                    restored = "is".equals(kind) ? pi.getIntentSender() : pi;
+                }
+            } else if ("loc".equals(kind)) {
+                restored = pic.redeemLocalExtraToken(tok);
+            }
+            if (restored == null) continue;
+            Bundle cur = target;
+            boolean ok = true;
+            for (int d = 0; d < path.length() - 1; d++) {
+                String seg = path.optString(d, null);
+                if (seg == null) {
+                    ok = false;
+                    break;
+                }
+                Bundle next = cur.getBundle(seg);
+                if (next == null) {
+                    next = new Bundle();
+                    cur.putBundle(seg, next);
+                }
+                cur = next;
+            }
+            if (!ok) continue;
+            String leaf = path.optString(path.length() - 1, null);
+            if (leaf == null) continue;
+            if (restored instanceof Parcelable) {
+                cur.putParcelable(leaf, (Parcelable) restored);
+            } else if (restored instanceof IBinder) {
+                cur.putBinder(leaf, (IBinder) restored);
+            }
+        }
+    }
+
     private static String bundleToJson(Bundle bundle) {
+        return bundleToJson(bundle, null);
+    }
+
+    private static String bundleToJson(Bundle bundle, String destBundleName) {
         JSONObject json = new JSONObject();
         try {
+            Bundle effective = bundle;
             String parcel = marshalExtras(bundle);
+            if (parcel == null && destBundleName != null && !destBundleName.isEmpty()) {
+                String ownPkg = null;
+                try {
+                    ownPkg = ActivityThread.currentPackageName();
+                } catch (Throwable ignored) { }
+                boolean sameProcess = ownPkg != null && ownPkg.equals(destBundleName);
+                JSONArray extracted = new JSONArray();
+                Bundle sanitized = extractBinderExtras(bundle, destBundleName, sameProcess,
+                        new ArrayList<>(), extracted, 0);
+                if (extracted.length() > 0) {
+                    json.put(PENDING_INTENT_KEY, extracted);
+                    effective = sanitized;
+                    parcel = marshalExtras(sanitized);
+                    AdapterLog.i(TAG, "[EXTRA-PARCEL] preserved " + extracted.length()
+                            + " binder/PendingIntent extra(s) for " + destBundleName
+                            + " parcelOk=" + (parcel != null));
+                }
+            }
             if (parcel != null) json.put(PARCEL_KEY, parcel);
-            Set<String> keys = bundle.keySet();
+            Set<String> keys = effective.keySet();
             for (String key : keys) {
-                Object value = bundle.get(key);
+                Object value = effective.get(key);
                 if (value instanceof String) {
                     json.put(key, (String) value);
                 } else if (value instanceof Integer) {
@@ -542,7 +723,12 @@ public class IntentWantConverter {
      */
     public static String encodeExtrasJson(Bundle bundle) {
         if (bundle == null) return null;
-        return bundleToJson(bundle);
+        return bundleToJson(bundle, null);
+    }
+
+    public static String encodeExtrasJsonForTarget(Bundle bundle, String destBundleName) {
+        if (bundle == null) return null;
+        return bundleToJson(bundle, destBundleName);
     }
 
     public static Bundle decodeExtrasJson(String jsonStr) {
@@ -554,37 +740,39 @@ public class IntentWantConverter {
         try {
             JSONObject json = new JSONObject(jsonStr);
             String parcel = json.optString(PARCEL_KEY, null);
+            Bundle result = null;
             if (parcel != null && parcel.length() > 0) {
-                Bundle restored = unmarshalExtras(parcel);
-                // The parcelled copy is a superset of the JSON fields; only fall
-                // through to the scalar path when it could not be rebuilt.
-                if (restored != null) return restored;
+                result = unmarshalExtras(parcel);
             }
-            java.util.Iterator<String> keys = json.keys();
-            while (keys.hasNext()) {
-                String key = keys.next();
-                if (PARCEL_KEY.equals(key)) continue;
-                Object value = json.get(key);
-                // JSON does not preserve the numeric width: a long that fits in an
-                // int comes back as Integer, and Bundle.getLong() on an Integer
-                // returns the default instead of coercing -- which is how a group
-                // id can arrive as 0.  Log what each key is restored as.
-                if (value instanceof String) {
-                    bundle.putString(key, (String) value);
-                } else if (value instanceof Integer) {
-                    bundle.putInt(key, (int) value);
-                } else if (value instanceof Long) {
-                    bundle.putLong(key, (long) value);
-                } else if (value instanceof Boolean) {
-                    bundle.putBoolean(key, (boolean) value);
-                } else if (value instanceof Double) {
-                    bundle.putDouble(key, (double) value);
+            if (result == null) {
+                result = bundle;
+                java.util.Iterator<String> keys = json.keys();
+                while (keys.hasNext()) {
+                    String key = keys.next();
+                    if (PARCEL_KEY.equals(key) || PENDING_INTENT_KEY.equals(key)) continue;
+                    Object value = json.get(key);
+                    // JSON does not preserve the numeric width: a long that fits in an
+                    // int comes back as Integer, and Bundle.getLong() on an Integer
+                    // returns the default instead of coercing -- which is how a group
+                    // id can arrive as 0.  Log what each key is restored as.
+                    if (value instanceof String) {
+                        result.putString(key, (String) value);
+                    } else if (value instanceof Integer) {
+                        result.putInt(key, (int) value);
+                    } else if (value instanceof Long) {
+                        result.putLong(key, (long) value);
+                    } else if (value instanceof Boolean) {
+                        result.putBoolean(key, (boolean) value);
+                    } else if (value instanceof Double) {
+                        result.putDouble(key, (double) value);
+                    }
                 }
             }
+            restorePendingIntents(json, result);
+            return result;
         } catch (JSONException e) {
             AdapterLog.e(TAG, "Failed to convert JSON to Bundle", e);
             return null;
         }
-        return bundle;
     }
 }

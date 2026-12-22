@@ -401,6 +401,7 @@ STUBS = {
                 return Integer.MIN_VALUE;
             }
             public static void flushPendingHeadlessTerminate(long ohAddr, boolean isInitial) {}
+            public static int ensureSessionForegroundForStart(long ohAddr) { return 0; }
         }""",
 }
 CASES = ("P1", "P2", "P3", "P4", "P5", "N1", "N2", "N3", "N4", "EDGES", "DIRECT_REFUSAL",

@@ -52,6 +52,7 @@ public class TrampolineTest {
         Intent(String bundle) { if (bundle != null) component = new ComponentName(bundle, "Target"); }
         int getFlags() { return flags; }
         void setFlags(int value) { flags = value; }
+        android.os.Bundle getExtras() { return null; }
         void addFlags(int value) { flags |= value; }
         ComponentName getComponent() { return component; }
         void setComponent(ComponentName value) { component = value; }
@@ -64,6 +65,7 @@ public class TrampolineTest {
         void addCategory(String value) { throw new AssertionError(value); }
         void setData(android.net.Uri value) { throw new AssertionError(value); }
         void setType(String value) { throw new AssertionError(value); }
+        void setDataAndType(android.net.Uri u, String t) { throw new AssertionError(u + ":" + t); }
         void putExtras(android.os.Bundle value) { throw new AssertionError(value); }
     }
 
@@ -113,10 +115,15 @@ public class TrampolineTest {
     static class IntentWantConverter {
         static String abilityNameToClassName(String pkg, String name) { return pkg + "." + name; }
         static android.os.Bundle decodeExtrasJson(String json) { throw new AssertionError(json); }
+        static String encodeExtrasJsonForTarget(android.os.Bundle b, String dest) { return null; }
 
         static class WantParams {
             String bundleName, abilityName, action, uri, type, extrasJson;
             String[] entities, ohParams;
+        }
+
+        static WantParams intentToWantTargetOnly(Intent intent) {
+            return intentToWant(intent);
         }
 
         static WantParams intentToWant(Intent intent) {

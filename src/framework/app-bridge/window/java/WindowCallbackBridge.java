@@ -31,6 +31,9 @@ public class WindowCallbackBridge {
     private final Object mAndroidWindow; // Android IWindow proxy
     private IWindow mIWindow; // Typed reference (resolved lazily)
 
+    /** Lightweight binder token used when pre-connecting a SceneSession before addToDisplay. */
+    static final class PreconnectPlaceholder extends android.os.Binder {}
+
     // RC-56: when ActivityRelaunchItem(preserveWindow=false) reuses an OH
     // SceneSession across a recreated Activity, the native OhSessionStage keeps
     // its original WindowCallbackBridge (which was constructed with the old
@@ -108,6 +111,7 @@ public class WindowCallbackBridge {
             }
         } else {
             Object wObj = activeWindowObject();
+            if (wObj == null || wObj instanceof PreconnectPlaceholder) return;
             try {
                 java.lang.reflect.Method method = wObj.getClass()
                         .getMethod("dispatchAppVisibility", boolean.class);
@@ -184,6 +188,7 @@ public class WindowCallbackBridge {
     }
 
     private static IWindow asIWindow(android.os.IBinder b) {
+        if (b == null || b instanceof PreconnectPlaceholder) return null;
         if (b instanceof IWindow) return (IWindow) b;
         try {
             return IWindow.Stub.asInterface(b);
@@ -215,7 +220,7 @@ public class WindowCallbackBridge {
      * to move focus between the windows of one task session.
      */
     static void dispatchWindowFocus(Object androidWindow, boolean focused) {
-        if (androidWindow == null) return;
+        if (androidWindow == null || androidWindow instanceof PreconnectPlaceholder) return;
         try {
             java.lang.reflect.Field viewAncestorField = androidWindow.getClass()
                     .getDeclaredField("mViewAncestor");

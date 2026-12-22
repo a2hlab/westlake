@@ -233,14 +233,54 @@ public class AppSchedulerBridge {
         }
     }
 
+    private static final java.util.concurrent.atomic.AtomicInteger sPendingForegroundRecordId =
+            new java.util.concurrent.atomic.AtomicInteger(Integer.MIN_VALUE);
+    private static final java.util.concurrent.atomic.AtomicInteger sSessionInfoWaiters =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+
     public static void notifyForegroundDeferred(final int recordId) {
+        sPendingForegroundRecordId.set(recordId);
+        if (sSessionInfoWaiters.get() > 0) {
+            Thread t = new Thread(() -> {
+                if (sPendingForegroundRecordId.compareAndSet(recordId, Integer.MIN_VALUE)) {
+                    AdapterLog.i(TAG, "[r4y] waiter-active flush ApplicationForegrounded(recordId=" + recordId + ")");
+                    nativeNotifyApplicationForegrounded(recordId);
+                }
+            }, "oh-fg-flush");
+            t.setDaemon(true);
+            t.start();
+            return;
+        }
         Handler h = new Handler(Looper.getMainLooper());
         h.post(new Runnable() {
             @Override public void run() {
-                AdapterLog.i(TAG, "[G2.14i] main-looper iter: ApplicationForegrounded(recordId=" + recordId + ")");
-                nativeNotifyApplicationForegrounded(recordId);
+                if (sPendingForegroundRecordId.compareAndSet(recordId, Integer.MIN_VALUE)) {
+                    AdapterLog.i(TAG, "[G2.14i] main-looper iter: ApplicationForegrounded(recordId=" + recordId + ")");
+                    nativeNotifyApplicationForegrounded(recordId);
+                }
             }
         });
+    }
+
+    /**
+     * r4y: Flush any queued ScheduleForegroundApplication ack before a trampoline
+     * Activity waits for OH AMS's ScheduleAbilityTransaction(SessionInfo).
+     */
+    public static void flushPendingApplicationForegrounded() {
+        int recordId = sPendingForegroundRecordId.getAndSet(Integer.MIN_VALUE);
+        if (recordId != Integer.MIN_VALUE) {
+            AdapterLog.i(TAG, "[r4y] early flush ApplicationForegrounded(recordId=" + recordId + ")");
+            nativeNotifyApplicationForegrounded(recordId);
+        }
+    }
+
+    public static void beginSessionInfoWait() {
+        sSessionInfoWaiters.incrementAndGet();
+        flushPendingApplicationForegrounded();
+    }
+
+    public static void endSessionInfoWait() {
+        sSessionInfoWaiters.decrementAndGet();
     }
 
     // ============================================================

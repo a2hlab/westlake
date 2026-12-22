@@ -62,6 +62,9 @@ public final class GmsProviderDirectory {
             }
         }
     }
+    private static final java.util.Set<String> PREWARMED_LEASES =
+            java.util.concurrent.ConcurrentHashMap.newKeySet();
+
     private static void prewarmCompleteView(GmsPackageQueries.View view) {
         if (!view.complete || view.entries.size() < 8) return;
         List<GmsBmsCatalogue.Entry> targets = new ArrayList<>();
@@ -70,11 +73,13 @@ public final class GmsProviderDirectory {
                     && android.os.UserHandle.getUserId(e.identity.uid) != view.targetUser) {
                 continue;
             }
-            if (!view.metadata.containsKey(e.identity.packageName)) {
+            if (!view.metadata.containsKey(e.identity.packageName)
+                    && !PREWARMED_LEASES.contains(e.identity.leaseIdentity())) {
                 targets.add(e);
             }
         }
         if (targets.size() < 4) return;
+        if (PREWARMED_LEASES.size() > 1024) PREWARMED_LEASES.clear();
         int workers = Math.min(Math.max(4, Runtime.getRuntime().availableProcessors()), targets.size());
         java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(0);
         Thread[] threads = new Thread[workers];
@@ -85,7 +90,14 @@ public final class GmsProviderDirectory {
                     if (idx >= targets.size()) return;
                     GmsBmsCatalogue.Entry entry = targets.get(idx);
                     try {
-                        GmsModernMetadata.read(entry.identity, () -> view.requireEntryCurrent(entry));
+                        com.android.server.pm.pkg.AndroidPackage parsed =
+                                GmsModernMetadata.read(entry.identity, () -> view.requireEntryCurrent(entry));
+                        if (parsed != null) {
+                            PREWARMED_LEASES.add(entry.identity.leaseIdentity());
+                            synchronized (view.metadata) {
+                                view.metadata.putIfAbsent(entry.identity.packageName, parsed);
+                            }
+                        }
                     } catch (RuntimeException ignored) {
                         // Serial caller view.parsed() re-runs and surfaces any real error deterministically.
                     }
