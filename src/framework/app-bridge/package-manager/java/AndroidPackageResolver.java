@@ -1621,7 +1621,41 @@ public final class AndroidPackageResolver {
                     out.add(fc.pkg());
                 }
             }
+            List<String> unparsedCore = new ArrayList<>();
             for (String visiblePkg : GmsPackageQueries.visibleCoreCataloguePackages(route)) {
+                if (seenPackages.contains(visiblePkg)) continue;
+                unparsedCore.add(visiblePkg);
+            }
+            if (unparsedCore.size() >= 4) {
+                int workers = Math.min(8, Math.min(
+                        Math.max(4, Runtime.getRuntime().availableProcessors()), unparsedCore.size()));
+                java.util.concurrent.atomic.AtomicInteger next = new java.util.concurrent.atomic.AtomicInteger(0);
+                Thread[] threads = new Thread[workers];
+                for (int i = 0; i < workers; i++) {
+                    threads[i] = new Thread(() -> {
+                        for (;;) {
+                            int idx = next.getAndIncrement();
+                            if (idx >= unparsedCore.size()) return;
+                            try {
+                                getParsedPackage(unparsedCore.get(idx), route);
+                            } catch (Throwable ignored) {
+                                // Serial collection below observes any real failure deterministically.
+                            }
+                        }
+                    }, "AprPkgWarm-" + i);
+                    threads[i].setDaemon(true);
+                    threads[i].start();
+                }
+                for (Thread t : threads) {
+                    try {
+                        t.join();
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+            for (String visiblePkg : unparsedCore) {
                 if (seenPackages.contains(visiblePkg)) continue;
                 try {
                     PackageParser.Package visParsed = getParsedPackage(visiblePkg, route);

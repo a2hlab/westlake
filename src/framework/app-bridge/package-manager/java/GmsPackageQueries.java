@@ -180,6 +180,28 @@ final class GmsPackageQueries {
             if(remote)self.requireSame(GmsPackageTrust.currentIdentity(self.packageName,m403Enabled));else self.requireSame(GmsM403Runtime.principal(m403Enabled));
             return visible;
         }
+        /** Snapshot-scoped visibility check for batch callers that verify {@link #requireSnapshotCurrent()} immediately after scanning. */
+        boolean visibleInSnapshot(String name) {
+            if(name==null||name.isEmpty())return false;
+            if(targetUser!=user)return false;
+            if(self.packageName.equals(name))return true;
+            GmsBmsCatalogue.Entry target=entries.get(name);
+            if(!complete)return visible(name);
+            if(target==null)return false;
+            GmsBmsCatalogue.Entry calling=entries.get(self.packageName);
+            if(calling==null||calling.identity.uid!=self.uid||calling.identity.installTime!=self.installTime){
+                throw new SecurityException("Caller identity or installation changed");
+            }
+            if(target.identity.uid==self.uid)return true;
+            AndroidPackage own=parsed(self.packageName);
+            if(own.getTargetSdkVersion()<30
+                    ||own.getRequestedPermissions().contains(GmsPackageVisibility.QUERY_ALL)
+                    ||own.getQueriesPackages().contains(name)){
+                return true;
+            }
+            if(policy==null)buildPolicy();
+            return policy.canQuery(new GmsPackageVisibility.Caller(self.uid,user,self.packageName,self.installTime),targetUser,name);
+        }
         private void buildPolicy() {
             List<GmsPackageVisibility.PackageFacts> facts=new ArrayList<>();
             Set<String> protectedBroadcasts=new HashSet<>();
@@ -215,7 +237,7 @@ final class GmsPackageQueries {
             if (!complete) return boundOwnNames();
             if (targetUser != user) { requireSnapshotCurrent(); return Collections.emptyList(); }
             List<String> result=new ArrayList<>();
-            for(String name:entries.keySet())if(visible(name))result.add(name);
+            for(String name:entries.keySet())if(visibleInSnapshot(name))result.add(name);
             requireSnapshotCurrent();return result;
         }
     }
@@ -387,7 +409,7 @@ final class GmsPackageQueries {
             List<String> out = new ArrayList<>();
             for (String pkg : view.entries.keySet()) {
                 try {
-                    if (view.visible(pkg)) out.add(pkg);
+                    if (view.visibleInSnapshot(pkg)) out.add(pkg);
                 } catch (IllegalStateException | SecurityException skip) {
                     // Unreadable sibling catalogue entry must not abort unrelated visible entries.
                 }
@@ -580,7 +602,7 @@ final class GmsPackageQueries {
             List<String> out = new ArrayList<>();
             for (GmsBmsCatalogue.Entry e : view.entries.values()) {
                 if (UserHandle.getUserId(e.identity.uid) == targetUser
-                        && view.visible(e.identity.packageName)) {
+                        && view.visibleInSnapshot(e.identity.packageName)) {
                     out.add(e.identity.packageName);
                 }
             }

@@ -857,10 +857,15 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                 WindowSessionRecord reuseRec = new WindowSessionRecord(window.asBinder(), reuseInfo);
                 reuseRec.activityToken = attrs.token;
                 reuseRec.requestedVisibleTypes = requestedVisibleTypes;
+                if (ohTokenAddr != 0L) sPreconnectedSessions.remove(ohTokenAddr);
                 if (adapter.activity.AdapterTaskManager.getInstance().taskOf(attrs.token) != null) {
                     reuseRec.taskSessionId = existing;
                     reuseRec.taskRootWindow = true;
                     mTaskRootWindows.put(window.asBinder(), existing);
+                    if (adapter.activity.AdapterTaskManager.getInstance().sessionIdOf(attrs.token) <= 0) {
+                        adapter.activity.AdapterTaskManager.getInstance()
+                                .onRootWindowConnected(attrs.token, existing);
+                    }
                 }
                 indexSession(reuseRec);
                 rememberAttrs(existing, attrs);
@@ -1615,6 +1620,117 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
 
     private static final java.util.concurrent.ConcurrentHashMap<Long, PendingHeadlessTerminate>
             sPendingHeadlessTerminates = new java.util.concurrent.ConcurrentHashMap<>();
+    // r4y: Main SceneSessions pre-connected + foregrounded before an early
+    // onCreate() StartAbility (trampoline) so SceneBoard sees STATE_FOREGROUND
+    // instead of STATE_DISCONNECT (DisallowActivationFromPendingBackground).
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Integer>
+            sPreconnectedSessions = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Object>
+            sSessionInfoSignals = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final long PRECONNECT_SESSION_WAIT_MS = 1000L;
+
+    /**
+     * r4y: Ensure the caller's OH SceneSession is connected and FOREGROUND
+     * before issuing OH StartAbility.  A trampoline Activity (such as Google
+     * Play's AssetBrowserActivity) calling startActivity() inside onCreate()
+     * before adding any Android window leaves its SceneBoard SceneSession in
+     * STATE_DISCONNECT (0), causing SceneBoard to reject NotifySCBPendingActivation
+     * with DisallowActivationFromPendingBackground.
+     *
+     * Fast-path no-op when a main window or pre-connected session already exists.
+     */
+    public static int ensureSessionForegroundForStart(long ohTokenAddr) {
+        if (ohTokenAddr == 0L) return 0;
+        IBinder activityToken = adapter.core.OhTokenRegistry.findByOhToken(ohTokenAddr);
+        if (activityToken == null || adapter.core.OhTokenRegistry.isDestroying(activityToken)) {
+            return 0;
+        }
+        WindowSessionAdapter self = sInstance;
+        if (self != null && self.mainWindowRecordOf(activityToken) != null) {
+            return 0;
+        }
+        adapter.activity.AdapterTaskManager tasks = adapter.activity.AdapterTaskManager.getInstance();
+        if (tasks != null && tasks.sessionIdOf(activityToken) > 0) {
+            return 0;
+        }
+        Integer already = sPreconnectedSessions.get(ohTokenAddr);
+        if (already != null && already > 0) {
+            return already;
+        }
+        int existing = adapter.core.OhTokenRegistry.getMainSessionId(activityToken);
+        if (existing > 0) {
+            try {
+                nativeShowWindow(existing);
+            } catch (Throwable ignored) { }
+            return existing;
+        }
+        int pid = persistentIdForOhToken(ohTokenAddr);
+        if (pid <= 0) {
+            Object signal = sSessionInfoSignals.computeIfAbsent(ohTokenAddr, k -> new Object());
+            adapter.activity.AppSchedulerBridge.beginSessionInfoWait();
+            try {
+                long deadline = android.os.SystemClock.uptimeMillis() + PRECONNECT_SESSION_WAIT_MS;
+                synchronized (signal) {
+                    while ((pid = persistentIdForOhToken(ohTokenAddr)) <= 0) {
+                        long rem = deadline - android.os.SystemClock.uptimeMillis();
+                        if (rem <= 0L) break;
+                        try {
+                            signal.wait(rem);
+                        } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                    }
+                }
+            } finally {
+                adapter.activity.AppSchedulerBridge.endSessionInfoWait();
+                sSessionInfoSignals.remove(ohTokenAddr, signal);
+            }
+        }
+        if (pid <= 0) {
+            AdapterLog.d(TAG, "ensureSessionForegroundForStart: no SessionInfo for ohToken=0x"
+                    + Long.toHexString(ohTokenAddr));
+            return 0;
+        }
+        String pkg = android.app.ActivityThread.currentPackageName();
+        String b = (pkg != null && !pkg.isEmpty()) ? pkg : "android";
+        String a = "MainAbility";
+        android.app.ActivityThread at = android.app.ActivityThread.currentActivityThread();
+        if (at != null) {
+            android.app.Activity act = at.getActivity(activityToken);
+            if (act != null && act.getComponentName() != null
+                    && act.getComponentName().getClassName() != null) {
+                a = act.getComponentName().getClassName();
+            }
+        }
+        int[] dispWH = self != null ? self.getDefaultDisplaySize() : new int[] { 1080, 2400 };
+        WindowCallbackBridge.PreconnectPlaceholder placeholder =
+                new WindowCallbackBridge.PreconnectPlaceholder();
+        try {
+            int[] info = nativeCreateSession(placeholder, b, a, "entry", "PreConnectStart",
+                    WindowManager.LayoutParams.TYPE_BASE_APPLICATION, 0, dispWH[0], dispWH[1],
+                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
+                    0, ohTokenAddr, -1);
+            if (info == null || info.length < 6 || info[0] <= 0) {
+                AdapterLog.w(TAG, "ensureSessionForegroundForStart: connect failed ohToken=0x"
+                        + Long.toHexString(ohTokenAddr) + " persistentId=" + pid);
+                return 0;
+            }
+            int sessionId = info[0];
+            int showRc = nativeShowWindow(sessionId);
+            sPreconnectedSessions.put(ohTokenAddr, sessionId);
+            adapter.core.OhTokenRegistry.setMainSessionId(activityToken, sessionId);
+            WindowCallbackBridge.rememberRebindOrigin(sessionId, placeholder);
+            AdapterLog.i(TAG, "ensureSessionForegroundForStart: connected & foregrounded persistentId="
+                    + sessionId + " ohToken=0x" + Long.toHexString(ohTokenAddr)
+                    + " showRc=" + showRc);
+            return sessionId;
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "ensureSessionForegroundForStart failed for ohToken=0x"
+                    + Long.toHexString(ohTokenAddr) + ": " + t);
+            return 0;
+        }
+    }
 
     public static int terminateUnconnectedSession(long ohTokenAddr, String bundleName,
             String abilityName, int resultCode) {
@@ -1625,6 +1741,21 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
     public static int terminateUnconnectedSessionWithResult(long ohTokenAddr, String bundleName,
             String abilityName, int resultCode, android.content.Intent resultData) {
         if (ohTokenAddr == 0L) return Integer.MIN_VALUE;
+        Integer preId = sPreconnectedSessions.remove(ohTokenAddr);
+        if (preId != null && preId > 0) {
+            IBinder actToken = adapter.core.OhTokenRegistry.findByOhToken(ohTokenAddr);
+            if (actToken != null && adapter.core.OhTokenRegistry.getMainSessionId(actToken) == preId) {
+                adapter.core.OhTokenRegistry.setMainSessionId(actToken, -1);
+            }
+            WindowCallbackBridge.clearRebindForSession(preId);
+            int rc = resultData != null
+                    ? terminateSessionWithResult(preId, resultCode, resultData)
+                    : nativeTerminateSession(preId, resultCode);
+            AdapterLog.i(TAG, "terminateUnconnectedSession: terminated pre-connected persistentId="
+                    + preId + " code=" + resultCode + " hasData=" + (resultData != null)
+                    + " rc=" + rc);
+            return rc;
+        }
         String b = (bundleName != null && !bundleName.isEmpty()) ? bundleName : "android";
         String a = (abilityName != null && !abilityName.isEmpty()) ? abilityName : "MainAbility";
         int pid = persistentIdForOhToken(ohTokenAddr);
@@ -1671,7 +1802,27 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
      * registers SessionInfo in OhSessionRegistry (or removes it on INITIAL).
      */
     public static void flushPendingHeadlessTerminate(long ohTokenAddr, boolean isInitial) {
-        if (ohTokenAddr == 0L || sPendingHeadlessTerminates.isEmpty()) return;
+        if (ohTokenAddr == 0L) return;
+        Object signal = sSessionInfoSignals.get(ohTokenAddr);
+        if (signal != null) {
+            synchronized (signal) {
+                signal.notifyAll();
+            }
+        }
+        if (isInitial) {
+            Integer preId = sPreconnectedSessions.remove(ohTokenAddr);
+            if (preId != null && preId > 0) {
+                IBinder actToken = adapter.core.OhTokenRegistry.findByOhToken(ohTokenAddr);
+                if (actToken != null && adapter.core.OhTokenRegistry.getMainSessionId(actToken) == preId) {
+                    adapter.core.OhTokenRegistry.setMainSessionId(actToken, -1);
+                }
+                WindowCallbackBridge.clearRebindForSession(preId);
+                try {
+                    nativeDestroySession(preId);
+                } catch (Throwable ignored) { }
+            }
+        }
+        if (sPendingHeadlessTerminates.isEmpty()) return;
         PendingHeadlessTerminate pending = sPendingHeadlessTerminates.remove(ohTokenAddr);
         if (pending == null) return;
         android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());

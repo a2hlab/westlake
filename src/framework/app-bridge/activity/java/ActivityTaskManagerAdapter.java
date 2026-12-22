@@ -466,7 +466,7 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
     private static boolean resolvesThroughOh(Intent intent) {
         if (intent == null) return false;
         try {
-            IntentWantConverter.WantParams want = IntentWantConverter.intentToWant(intent);
+            IntentWantConverter.WantParams want = IntentWantConverter.intentToWantTargetOnly(intent);
             android.content.pm.IPackageManager pm = android.app.ActivityThread.getPackageManager();
             if (want.bundleName != null && !want.bundleName.isEmpty()
                     && want.abilityName != null && !want.abilityName.isEmpty()) {
@@ -1353,6 +1353,10 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
                     want.bundleName = ri.activityInfo.packageName;
                     want.abilityName = ri.activityInfo.name;
                     explicit = true;
+                    if (intent.getExtras() != null) {
+                        want.extrasJson = IntentWantConverter.encodeExtrasJsonForTarget(
+                                intent.getExtras(), want.bundleName);
+                    }
                     AdapterLog.i(TAG, "bridgeStartAbility [RC-57]: resolved implicit action="
                             + intent.getAction() + " -> " + want.bundleName
                             + "/" + want.abilityName);
@@ -1440,6 +1444,9 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
     }
 
     static int startFromWant(IntentWantConverter.WantParams want, long callerOhTokenAddr, int launchFlags) {
+        if (callerOhTokenAddr != 0L) {
+            adapter.window.WindowSessionAdapter.ensureSessionForegroundForStart(callerOhTokenAddr);
+        }
         // An implicit Want can resolve in this process, so give it the same bounded window.
         boolean sameApp = PendingOhLaunchGate.couldBeSameApp(want.bundleName);
         String launchId = null;

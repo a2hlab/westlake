@@ -307,8 +307,6 @@ final class GmsModernMetadata {
     }
     static AndroidPackage read(BmsInstallationIdentity identity,Runnable requireCurrent) {
         final Context context=parsingContext();
-        File base=committedBase(identity);
-        String path=base.getAbsolutePath();
         requireCurrent.run();
         String cfgKey = String.valueOf(context.getResources().getConfiguration());
         int winIdx = cfgKey.indexOf(" winConfig={");
@@ -322,11 +320,28 @@ final class GmsModernMetadata {
             }
             if (depth == 0) cfgKey = cfgKey.substring(0, winIdx) + cfgKey.substring(end);
         }
-        cfgKey = cfgKey.replaceAll(" s\\.\\d+", "");
+        int seqIdx = cfgKey.indexOf(" s.");
+        while (seqIdx >= 0) {
+            int seqEnd = seqIdx + 3;
+            while (seqEnd < cfgKey.length() && cfgKey.charAt(seqEnd) >= '0' && cfgKey.charAt(seqEnd) <= '9') seqEnd++;
+            if (seqEnd > seqIdx + 3) {
+                cfgKey = cfgKey.substring(0, seqIdx) + cfgKey.substring(seqEnd);
+                seqIdx = cfgKey.indexOf(" s.", seqIdx);
+            } else {
+                seqIdx = cfgKey.indexOf(" s.", seqEnd);
+            }
+        }
+        String fastKey = identity.leaseIdentity() + "::" + cfgKey;
+        synchronized (CACHE) {
+            AndroidPackage cached = CACHE.get(fastKey);
+            if (cached != null) return cached;
+        }
+        File base=committedBase(identity);
+        String path=base.getAbsolutePath();
         String key=identity.leaseIdentity()+":"+path+":"+cfgKey;
         synchronized (CACHE) {
             AndroidPackage cached=CACHE.get(key);
-            if(cached!=null)return cached;
+            if(cached!=null){CACHE.put(fastKey,cached);return cached;}
         }
         AndroidPackageResolver.invalidate(identity.packageName);
         PermissionManager permissions=context.getSystemService(PermissionManager.class);
@@ -372,7 +387,7 @@ final class GmsModernMetadata {
         result.setSigningDetails(signing.getResult());
         result.hideAsFinal();
         requireCurrent.run();
-        synchronized(CACHE){if(CACHE.size()>=512)CACHE.clear();CACHE.put(key,result);}
+        synchronized(CACHE){if(CACHE.size()>=1024)CACHE.clear();CACHE.put(key,result);CACHE.put(fastKey,result);}
         return result;
     }
     static Context parsingContext() {
