@@ -1,0 +1,22 @@
+--- a/frameworks/base/core/java/android/os/UserManager.java
++++ b/frameworks/base/core/java/android/os/UserManager.java
+@@ -3139,7 +3139,18 @@
+      */
+     @UserHandleAware(enabledSinceTargetSdkVersion = Build.VERSION_CODES.TIRAMISU)
+     public boolean isSystemUser() {
+-        return getContextUserIfAppropriate() == UserHandle.USER_SYSTEM;
++        final int userId = getContextUserIfAppropriate();
++        if (userId == UserHandle.USER_SYSTEM) {
++            return true;
++        }
++        // OpenHarmony single-user model: OH user 100 maps to Android userId 200
++        // (uid 20010xxx / 100000); delegate to IUserManager.isMainUser so Play Store
++        // and other apps recognize the primary user profile.
++        try {
++            return mService != null && mService.isMainUser(userId);
++        } catch (RemoteException re) {
++            throw re.rethrowFromSystemServer();
++        }
+     }
+ 
+     /**

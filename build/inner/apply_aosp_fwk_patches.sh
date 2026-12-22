@@ -27,6 +27,7 @@ apply_aosp_fwk_patches() {
         "frameworks/base/core/java/android/content/AttributionSource.java.patch"
         "frameworks/base/core/java/android/content/pm/PackageManager.java.patch"
         "frameworks/base/core/java/android/os/Binder.java.patch"
+        "frameworks/base/core/java/android/os/UserManager.java.patch"
         "frameworks/base/core/java/android/permission/PermissionManager.java.patch"
         "frameworks/base/core/java/android/view/WindowManagerGlobal.java.patch"
         # 2026-08-18: LayoutParams.ohSurfaceInsets side field — original
@@ -89,11 +90,11 @@ apply_aosp_fwk_patches() {
     sig=$( { for rel in "${FWK_PATCHES[@]}"; do cat "$ADAPTER_ROOT/src/aosp_patches/$rel" 2>/dev/null; done
              for rel in "${FWK_COPIES[@]}"; do cat "$ADAPTER_ROOT/${rel%%|*}" 2>/dev/null; done
            } | md5sum | awk '{print $1}')
-    local targets_manifest="$ADAPTER_ROOT/build/inner/aosp_fwk/aosp-fwk-5bd583be.sha256"
+    local targets_manifest="$ADAPTER_ROOT/build/inner/aosp_fwk/aosp-fwk-16e23a0e.sha256"
     local activity_thread="frameworks/base/core/java/android/app/ActivityThread.java"
     local patch_targets manifest_content manifest_identity
-    local -r manifest_count=19
-    if [ "$sig" != "5bd583be10826e5ee2ea9af4552cc3ec" ]; then
+    local -r manifest_count=20
+    if [ "$sig" != "16e23a0e17c97b25d8a2dfa693547288" ]; then
         log_warn "fwk-java FAIL: patch inputs do not match the pinned target manifest"
         return 1
     fi
