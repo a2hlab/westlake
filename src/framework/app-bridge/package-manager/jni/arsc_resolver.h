@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace oh_adapter {
 
@@ -49,6 +50,19 @@ bool ResolveResourceIdToFile(const std::string& apkPath, uint32_t resId,
 // arsc cannot be read/parsed, the id is absent, or the entry is not a string.
 bool ResolveResourceIdToString(const std::string& apkPath, uint32_t resId,
                                std::string& outValue);
+
+enum class ArscStringScanStatus {
+    kAbsent,              // valid APK/arsc (or no resources.arsc entry), resId not defined here
+    kResolvedAllStrings,  // every config variant of resId resolved cleanly to a string
+    kError,               // corrupt ZIP/arsc, complex/non-string value, or invalid reference
+};
+
+// Exhaustively resolve `resId` across EVERY ResTable_type config variant
+// (all locales, densities, qualifiers) in `apkPath`'s resources.arsc.
+// Follows RES_VALUE_TYPE_REFERENCE chains up to 8 hops within the same table.
+// Fails closed (kError) on corrupt arsc, complex/non-string entries, or cycles.
+ArscStringScanStatus ResolveAllResourceStringsForId(
+    const std::string& apkPath, uint32_t resId, std::vector<std::string>& outValues);
 
 // ---- Starting window (splash) theme resolution ------------------------------
 //

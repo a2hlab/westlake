@@ -1096,6 +1096,23 @@ std::string OHBundleMgrClient::getD2PermissionPackages() {
     return hasSelf ? result.dump() : "";
 }
 
+bool OHBundleMgrClient::attestAndroidSettingsAbsent() {
+    constexpr int32_t userRange = 200000;  // OH Constants::BASE_USER_RANGE
+    constexpr int32_t kAttestSettingsAbsentFlag = 0x40000000;
+    const int32_t uid = static_cast<int32_t>(getuid());
+    const int32_t user = uid / userRange;
+    if (uid < 0 || !connect()) return false;
+    OHOS::sptr<OHOS::AppExecFwk::IBundleMgr> mgr;
+    {
+        std::lock_guard<std::mutex> lock(sMutex);
+        mgr = bundleMgr_;
+    }
+    if (!mgr) return false;
+    std::vector<OHOS::AppExecFwk::BundleInfo> records;
+    const auto status = mgr->GetBundleInfosV9(kAttestSettingsAbsentFlag, records, user);
+    return status == 0 && records.empty();
+}
+
 int32_t OHBundleMgrClient::checkPermission(const std::string& bundleName,
                                              const std::string& permission) {
     if (!connect()) return -1;
@@ -1139,6 +1156,11 @@ JNIEXPORT jstring JNICALL
 Java_adapter_packagemanager_PackageManagerAdapter_nativeGetD2PermissionPackages(JNIEnv* env, jclass) {
     std::string result = OHBundleMgrClient::getInstance().getD2PermissionPackages();
     return env->NewStringUTF(result.c_str());
+}
+
+JNIEXPORT jboolean JNICALL
+Java_adapter_packagemanager_PackageManagerAdapter_nativeAttestSettingsAbsent(JNIEnv*, jclass) {
+    return OHBundleMgrClient::getInstance().attestAndroidSettingsAbsent() ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jstring JNICALL

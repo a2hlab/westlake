@@ -1,0 +1,232 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
+@@ -66,6 +66,14 @@
+ #include "user_auth_client_impl.h"
+ #endif
+ #include "xcollie_helper.h"
++#ifdef OH_ADAPTER_ANDROID
++#include <algorithm>
++#include <dirent.h>
++#include <dlfcn.h>
++#include <mutex>
++#include <sys/stat.h>
++#include <unordered_map>
++#endif
+ 
+ namespace OHOS {
+ namespace AppExecFwk {
+@@ -157,6 +165,203 @@
+     reply = std::move(candidate);
+     return ERR_OK;
+ }
++
++constexpr int32_t ADAPTER_FLAG_ATTEST_SETTINGS_ABSENT = 0x40000000;
++using AdapterDirHasProviderAuthorityFn = int (*)(const char *, const char *);
++
++struct AdapterSettingsAttestRow {
++    std::string bundleName;
++    std::string codePath;
++    int64_t installTime = 0;
++    int64_t updateTime = 0;
++    bool operator==(const AdapterSettingsAttestRow &o) const
++    {
++        return bundleName == o.bundleName && codePath == o.codePath &&
++            installTime == o.installTime && updateTime == o.updateTime;
++    }
++};
++
++struct AdapterSettingsCacheEntry {
++    std::string codePath;
++    int64_t installTime = 0;
++    int64_t updateTime = 0;
++    std::string dirStamp;
++    bool hasSettings = true;
++};
++
++bool ComputeAdapterApkDirStamp(const std::string &codePath, std::string &outStamp)
++{
++    struct stat dirSt {};
++    if (codePath.empty() || stat(codePath.c_str(), &dirSt) != 0 || !S_ISDIR(dirSt.st_mode)) {
++        return false;
++    }
++    DIR *dir = opendir(codePath.c_str());
++    if (dir == nullptr) {
++        return false;
++    }
++    std::vector<std::string> names;
++    bool hasBase = false;
++    while (struct dirent *ent = readdir(dir)) {
++        if (ent->d_name[0] == '.') {
++            continue;
++        }
++        std::string name(ent->d_name);
++        if (name.size() <= 4 || name.compare(name.size() - 4, 4, ".apk") != 0) {
++            continue;
++        }
++        if (name == "base.apk") {
++            hasBase = true;
++        }
++        names.push_back(std::move(name));
++    }
++    closedir(dir);
++    if (!hasBase || names.empty()) {
++        return false;
++    }
++    std::sort(names.begin(), names.end());
++    std::string stamp = std::to_string(dirSt.st_dev) + ":" + std::to_string(dirSt.st_ino) + ":" +
++        std::to_string(dirSt.st_mtim.tv_sec) + ":" + std::to_string(dirSt.st_mtim.tv_nsec) + ":" +
++        std::to_string(dirSt.st_ctim.tv_sec) + ":" + std::to_string(dirSt.st_ctim.tv_nsec) + "|";
++    for (const auto &name : names) {
++        std::string full = codePath + "/" + name;
++        struct stat st {};
++        if (stat(full.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
++            return false;
++        }
++        stamp += name + ":" + std::to_string(st.st_dev) + ":" + std::to_string(st.st_ino) + ":" +
++            std::to_string(st.st_size) + ":" + std::to_string(st.st_mtim.tv_sec) + ":" +
++            std::to_string(st.st_mtim.tv_nsec) + ":" + std::to_string(st.st_ctim.tv_sec) + ":" +
++            std::to_string(st.st_ctim.tv_nsec) + ";";
++    }
++    outStamp = std::move(stamp);
++    return true;
++}
++
++bool SnapshotAndroidBundlesForSettings(const std::shared_ptr<BundleDataMgr> &dataMgr, int32_t userId,
++    int32_t requireCallerUid, uint32_t requireCallerToken, bool &callerVerified,
++    std::vector<AdapterSettingsAttestRow> &outRows)
++{
++    outRows.clear();
++    callerVerified = false;
++    auto catalogueRead = dataMgr->ReadAdapterAndroidCatalogue();
++    const auto &lockedInfos = catalogueRead.infos;
++    // Read only in-memory committed fields; never invoke bundle extensions under the catalogue lock.
++    for (const auto &item : lockedInfos) {
++        const auto &inner = item.second;
++        if (inner.GetApplicationBundleType() != BundleType::APP_ANDROID || inner.GetUid(userId) < 0) {
++            continue;
++        }
++        InnerBundleUserInfo user;
++        if (!inner.GetInnerBundleUserInfo(userId, user) || user.bundleUserInfo.userId != userId) {
++            return false;
++        }
++        const auto &baseBundle = inner.GetBaseBundleInfo();
++        const auto &baseApp = inner.GetBaseApplicationInfo();
++        if (baseBundle.name != item.first || baseApp.bundleName != item.first ||
++            baseApp.codePath.empty() || user.installTime <= 0 || user.updateTime < user.installTime) {
++            return false;
++        }
++        if (requireCallerUid >= 0 && user.uid == requireCallerUid &&
++            AdapterTokenMatches(requireCallerUid, requireCallerToken, user.accessTokenId) &&
++            baseBundle.appIndex == 0 && baseApp.appIndex == 0 &&
++            !inner.IsDisabled() && user.bundleUserInfo.enabled) {
++            callerVerified = true;
++        }
++        outRows.push_back({item.first, baseApp.codePath, user.installTime, user.updateTime});
++    }
++    std::sort(outRows.begin(), outRows.end(), [](const AdapterSettingsAttestRow &a, const AdapterSettingsAttestRow &b) {
++        return a.bundleName < b.bundleName;
++    });
++    return !outRows.empty();
++}
++
++ErrCode AttestAndroidSettingsAbsent(const std::shared_ptr<BundleDataMgr> &dataMgr, int32_t userId)
++{
++    const int32_t callingUid = IPCSkeleton::GetCallingUid();
++    const uint32_t callingToken = IPCSkeleton::GetCallingTokenID();
++    if (callingUid < 0) {
++        return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++    }
++    const int32_t callerUser = callingUid / Constants::BASE_USER_RANGE;
++    if (userId != callerUser) {
++        return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++    }
++    bool callerVerified = false;
++    std::vector<AdapterSettingsAttestRow> beforeRows;
++    if (!SnapshotAndroidBundlesForSettings(dataMgr, callerUser, callingUid, callingToken, callerVerified, beforeRows)) {
++        APP_LOGW("AttestAndroidSettingsAbsent: snapshot failed for user=%{public}d", callerUser);
++        return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++    }
++    if (!callerVerified) {
++        return ERR_BUNDLE_MANAGER_SYSTEM_API_DENIED;
++    }
++    static std::mutex sCacheMu;
++    static std::unordered_map<std::string, AdapterSettingsCacheEntry> sCache;
++    static AdapterDirHasProviderAuthorityFn sHasAuthFn = nullptr;
++    AdapterDirHasProviderAuthorityFn hasAuthFn = nullptr;
++    {
++        std::lock_guard<std::mutex> lk(sCacheMu);
++        if (sHasAuthFn == nullptr) {
++            void *handle = dlopen("libapk_installer.so", RTLD_NOW | RTLD_GLOBAL);
++            if (handle != nullptr) {
++                sHasAuthFn = reinterpret_cast<AdapterDirHasProviderAuthorityFn>(
++                    dlsym(handle, "oh_adapter_dir_has_provider_authority"));
++            }
++        }
++        hasAuthFn = sHasAuthFn;
++    }
++    if (hasAuthFn == nullptr) {
++        APP_LOGW("AttestAndroidSettingsAbsent: oh_adapter_dir_has_provider_authority unavailable");
++        return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++    }
++    for (const auto &row : beforeRows) {
++        std::string stamp;
++        if (!ComputeAdapterApkDirStamp(row.codePath, stamp)) {
++            APP_LOGW("AttestAndroidSettingsAbsent: unreadable APK dir for %{public}s", row.bundleName.c_str());
++            return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++        }
++        bool hit = false;
++        bool hasSettings = true;
++        {
++            std::lock_guard<std::mutex> lk(sCacheMu);
++            auto it = sCache.find(row.bundleName);
++            if (it != sCache.end() && it->second.codePath == row.codePath &&
++                it->second.installTime == row.installTime && it->second.updateTime == row.updateTime &&
++                it->second.dirStamp == stamp) {
++                hit = true;
++                hasSettings = it->second.hasSettings;
++            }
++        }
++        if (!hit) {
++            int rc = hasAuthFn(row.codePath.c_str(), "settings");
++            if (rc < 0) {
++                APP_LOGW("AttestAndroidSettingsAbsent: AXML scan error for %{public}s", row.bundleName.c_str());
++                return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++            }
++            std::string afterStamp;
++            if (!ComputeAdapterApkDirStamp(row.codePath, afterStamp) || afterStamp != stamp) {
++                return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++            }
++            hasSettings = (rc != 0);
++            std::lock_guard<std::mutex> lk(sCacheMu);
++            if (sCache.size() > 1024) {
++                sCache.clear();
++            }
++            sCache[row.bundleName] = {row.codePath, row.installTime, row.updateTime, stamp, hasSettings};
++        }
++        if (hasSettings) {
++            APP_LOGW("AttestAndroidSettingsAbsent: Android bundle %{public}s claims settings", row.bundleName.c_str());
++            return ERR_BUNDLE_MANAGER_PERMISSION_DENIED;
++        }
++    }
++    bool callerStillVerified = false;
++    std::vector<AdapterSettingsAttestRow> afterRows;
++    if (!SnapshotAndroidBundlesForSettings(dataMgr, callerUser, callingUid, callingToken,
++            callerStillVerified, afterRows) || !callerStillVerified || afterRows != beforeRows) {
++        return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++    }
++    return ERR_OK;
++}
+ #endif
+ std::atomic<uint32_t> g_tempDirUniqueCounter{0};
+ constexpr const char* SYSTEM_APP = "system";
+@@ -1071,6 +1276,10 @@
+         if (androidDataMgr == nullptr) {
+             return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
+         }
++        if (flags == ADAPTER_FLAG_ATTEST_SETTINGS_ABSENT) {
++            bundleInfos.clear();
++            return AttestAndroidSettingsAbsent(androidDataMgr, userId);
++        }
+         auto catalogueRead = androidDataMgr->ReadAdapterAndroidCatalogue();
+         const auto &lockedInfos = catalogueRead.infos;
+         // Both admission and result rows use this exact protected generation. No nested dataMgr lock.

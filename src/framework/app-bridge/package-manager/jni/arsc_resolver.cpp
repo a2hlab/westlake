@@ -513,6 +513,216 @@ bool ResolveResourceIdToString(const std::string& apkPath, uint32_t resId,
     return false;
 }
 
+namespace {
+
+bool ReadPoolStringUtf8Safe(const Reader& r, size_t poolOff, uint32_t index, std::string& out) {
+    uint32_t count = 0, flags = 0, strStart = 0;
+    if (!r.u32(poolOff + 8, count) || !r.u32(poolOff + 16, flags) ||
+        !r.u32(poolOff + 20, strStart)) {
+        return false;
+    }
+    if (index >= count) return false;
+    uint32_t entryOff = 0;
+    if (!r.u32(poolOff + 28 + 4 * index, entryOff)) return false;
+    size_t p = poolOff + strStart + entryOff;
+    if (flags & STRING_POOL_UTF8_FLAG) {
+        uint8_t b = 0;
+        if (!r.u8(p, b)) return false;
+        p += 1;
+        if (b & 0x80) { p += 1; }
+        uint8_t bl0 = 0;
+        if (!r.u8(p, bl0)) return false;
+        p += 1;
+        uint32_t byteLen = bl0;
+        if (bl0 & 0x80) {
+            uint8_t bl1 = 0;
+            if (!r.u8(p, bl1)) return false;
+            byteLen = ((static_cast<uint32_t>(bl0) & 0x7f) << 8) | bl1;
+            p += 1;
+        }
+        if (p + byteLen > r.size()) return false;
+        out.assign(reinterpret_cast<const char*>(r.at(p)), byteLen);
+        return true;
+    }
+    uint16_t l0 = 0;
+    if (!r.u16(p, l0)) return false;
+    p += 2;
+    uint32_t charLen = l0;
+    if (l0 & 0x8000) {
+        uint16_t l1 = 0;
+        if (!r.u16(p, l1)) return false;
+        charLen = ((static_cast<uint32_t>(l0) & 0x7fff) << 16) | l1;
+        p += 2;
+    }
+    if (p + static_cast<size_t>(charLen) * 2 > r.size()) return false;
+    out.clear();
+    out.reserve(charLen);
+    for (uint32_t i = 0; i < charLen; ++i) {
+        uint16_t c = 0;
+        if (!r.u16(p + 2 * i, c)) return false;
+        if (c < 0x80) {
+            out.push_back(static_cast<char>(c));
+        } else if (c < 0x800) {
+            out.push_back(static_cast<char>(0xC0 | (c >> 6)));
+            out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+        } else {
+            out.push_back(static_cast<char>(0xE0 | (c >> 12)));
+            out.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
+            out.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+        }
+    }
+    return true;
+}
+
+ArscStringScanStatus ScanAllStringsInTable(
+    const Reader& r, uint16_t tableHeaderSize, uint32_t resId, int depth,
+    std::vector<std::string>& outValues) {
+    if (depth > 8 || resId == 0) {
+        return ArscStringScanStatus::kError;
+    }
+    const uint32_t wantPkg = (resId >> 24) & 0xff;
+    const uint32_t wantType = (resId >> 16) & 0xff;
+    const uint32_t wantEntry = resId & 0xffff;
+
+    size_t globalPoolOff = 0;
+    bool haveGlobalPool = false;
+    bool foundAny = false;
+
+    size_t o = tableHeaderSize;
+    while (o + 8 <= r.size()) {
+        uint16_t ctype = 0, chsize = 0;
+        uint32_t csize = 0;
+        if (!r.u16(o, ctype) || !r.u16(o + 2, chsize) || !r.u32(o + 4, csize)) {
+            return ArscStringScanStatus::kError;
+        }
+        if (csize < 8 || chsize < 8 || chsize > csize || o + csize > r.size()) {
+            return ArscStringScanStatus::kError;
+        }
+        if (ctype == RES_STRING_POOL_TYPE && !haveGlobalPool) {
+            globalPoolOff = o;
+            haveGlobalPool = true;
+        } else if (ctype == RES_TABLE_PACKAGE_TYPE) {
+            uint32_t pkgId = 0;
+            if (!r.u32(o + 8, pkgId)) {
+                return ArscStringScanStatus::kError;
+            }
+            if ((pkgId & 0xff) == wantPkg) {
+                size_t no = o + chsize;
+                const size_t end = o + csize;
+                while (no + 8 <= end) {
+                    uint16_t nt = 0, nh = 0;
+                    uint32_t nsz = 0;
+                    if (!r.u16(no, nt) || !r.u16(no + 2, nh) || !r.u32(no + 4, nsz) ||
+                        nsz < 8 || nh < 8 || nh > nsz || no + nsz > end) {
+                        return ArscStringScanStatus::kError;
+                    }
+                    if (nt == RES_TABLE_TYPE_TYPE) {
+                        uint8_t typeId = 0;
+                        if (!r.u8(no + 8, typeId)) {
+                            return ArscStringScanStatus::kError;
+                        }
+                        if (typeId == wantType) {
+                            uint32_t eoff = 0;
+                            if (EntryOffsetFor(r, no, wantEntry, eoff)) {
+                                uint32_t entriesStart = 0;
+                                if (!r.u32(no + 16, entriesStart)) {
+                                    return ArscStringScanStatus::kError;
+                                }
+                                const size_t ent = no + entriesStart + eoff;
+                                uint16_t esize = 0, eflags = 0;
+                                if (!r.u16(ent, esize) || !r.u16(ent + 2, eflags) ||
+                                    esize < 8 || (eflags & ENTRY_FLAG_COMPLEX) != 0) {
+                                    return ArscStringScanStatus::kError;
+                                }
+                                const size_t val = ent + esize;
+                                uint8_t vtype = 0;
+                                uint32_t vdata = 0;
+                                if (!r.u8(val + 3, vtype) || !r.u32(val + 4, vdata)) {
+                                    return ArscStringScanStatus::kError;
+                                }
+                                if (vtype == RES_VALUE_TYPE_STRING) {
+                                    if (!haveGlobalPool) {
+                                        return ArscStringScanStatus::kError;
+                                    }
+                                    std::string s;
+                                    if (!ReadPoolStringUtf8Safe(r, globalPoolOff, vdata, s)) {
+                                        return ArscStringScanStatus::kError;
+                                    }
+                                    outValues.push_back(std::move(s));
+                                    foundAny = true;
+                                } else if (vtype == 0x01 /* TYPE_REFERENCE */) {
+                                    if (vdata == 0 || vdata == resId) {
+                                        return ArscStringScanStatus::kError;
+                                    }
+                                    auto sub = ScanAllStringsInTable(
+                                        r, tableHeaderSize, vdata, depth + 1, outValues);
+                                    if (sub != ArscStringScanStatus::kResolvedAllStrings) {
+                                        return ArscStringScanStatus::kError;
+                                    }
+                                    foundAny = true;
+                                } else {
+                                    return ArscStringScanStatus::kError;
+                                }
+                            }
+                        }
+                    }
+                    no += nsz;
+                }
+            }
+        }
+        o += csize;
+    }
+    if (!haveGlobalPool) {
+        return ArscStringScanStatus::kError;
+    }
+    return foundAny ? ArscStringScanStatus::kResolvedAllStrings : ArscStringScanStatus::kAbsent;
+}
+
+}  // namespace
+
+ArscStringScanStatus ResolveAllResourceStringsForId(
+    const std::string& apkPath, uint32_t resId, std::vector<std::string>& outValues) {
+    if (resId == 0) {
+        return ArscStringScanStatus::kError;
+    }
+    unzFile zf = unzOpen(apkPath.c_str());
+    if (zf == nullptr) {
+        return ArscStringScanStatus::kError;
+    }
+    const int loc = unzLocateFile(zf, "resources.arsc", 0);
+    if (loc == UNZ_END_OF_LIST_OF_FILE) {
+        unzClose(zf);
+        return ArscStringScanStatus::kAbsent;
+    }
+    if (loc != UNZ_OK) {
+        unzClose(zf);
+        return ArscStringScanStatus::kError;
+    }
+    unz_file_info info{};
+    if (unzGetCurrentFileInfo(zf, &info, nullptr, 0, nullptr, 0, nullptr, 0) != UNZ_OK ||
+        info.uncompressed_size < 12 || info.uncompressed_size > (64u * 1024u * 1024u) ||
+        unzOpenCurrentFile(zf) != UNZ_OK) {
+        unzClose(zf);
+        return ArscStringScanStatus::kError;
+    }
+    std::vector<uint8_t> arsc(info.uncompressed_size);
+    const int n = unzReadCurrentFile(zf, arsc.data(), static_cast<unsigned int>(arsc.size()));
+    unzCloseCurrentFile(zf);
+    unzClose(zf);
+    if (n < 0 || static_cast<size_t>(n) != arsc.size()) {
+        return ArscStringScanStatus::kError;
+    }
+    const Reader r(arsc.data(), arsc.size());
+    uint16_t tableType = 0, tableHeaderSize = 0;
+    uint32_t tableSize = 0;
+    if (!r.u16(0, tableType) || !r.u16(2, tableHeaderSize) || !r.u32(4, tableSize) ||
+        tableType != RES_TABLE_TYPE || tableHeaderSize < 12 || tableHeaderSize > arsc.size() ||
+        tableSize > arsc.size()) {
+        return ArscStringScanStatus::kError;
+    }
+    return ScanAllStringsInTable(r, tableHeaderSize, resId, 0, outValues);
+}
+
 // ============================================================================
 // Starting window (splash) theme resolution
 // ============================================================================
