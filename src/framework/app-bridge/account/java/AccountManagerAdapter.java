@@ -2361,6 +2361,16 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
      * Transport turns its exceptions into response.onError (AbstractAccountAuthenticator handleException).
      */
     private static void invoke(AccountServiceCall.Body<RemoteException> body) throws AccountLogic.RemoteFailure {
+        // Outgoing oneway call into this process's own IAccountAuthenticator: in AOSP,
+        // AccountManagerService calls across Binder into the authenticator's process, so
+        // the authenticator executes under its OWN process identity (never inheriting the
+        // remote client's PEER_CALL). AuthResponse.onResult/onError re-establishes the
+        // client's SESSION_PEERS context via runWithSessionPeer(mSession, ...) when the
+        // authenticator replies (even synchronously), and finally restores prev so any
+        // RemoteFailure -> Session.onError still runs under the client peer context.
+        PeerCallContext prev = PEER_CALL.get();
+        if (prev != null) PEER_CALL.remove();
+        final long bid = prev != null ? Binder.clearCallingIdentity() : 0L;
         try {
             AccountServiceCall.run(body);
         } catch (RemoteException e) {
@@ -2368,6 +2378,11 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         } catch (RuntimeException e) {
             AdapterLog.e(TAG, "[account] authenticator call threw: " + e + " -> onError(1, remote exception)");
             throw new AccountLogic.RemoteFailure(String.valueOf(e));
+        } finally {
+            if (prev != null) {
+                Binder.restoreCallingIdentity(bid);
+                PEER_CALL.set(prev);
+            }
         }
     }
 

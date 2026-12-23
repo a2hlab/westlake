@@ -884,6 +884,7 @@ public final class AndroidPackageResolver {
         private record Cached(PackageParser.Package parsed, Map<String, Boolean> features) {}
         private static final int MAX = 64;
         private static final int MAX_UNSIGNED = 512;
+        private static final int MAX_ADMITTED_SIGNED = 512;
         private static final Map<Key, Cached> ENTRIES =
                 new java.util.LinkedHashMap<>(16, 0.75f, true) {
                     @Override
@@ -896,6 +897,13 @@ public final class AndroidPackageResolver {
                     @Override
                     protected boolean removeEldestEntry(Map.Entry<Key, Cached> eldest) {
                         return size() > MAX_UNSIGNED;
+                    }
+                };
+        private static final Map<Key, Cached> ADMITTED_SIGNED_ENTRIES =
+                new java.util.LinkedHashMap<>(64, 0.75f, true) {
+                    @Override
+                    protected boolean removeEldestEntry(Map.Entry<Key, Cached> eldest) {
+                        return size() > MAX_ADMITTED_SIGNED;
                     }
                 };
 
@@ -928,11 +936,7 @@ public final class AndroidPackageResolver {
             if (previous != null && previous != answer) recording.conflicted = true;
         }
 
-        static PackageParser.Package get(Key key) {
-            Cached entry;
-            synchronized (D2ManifestCache.class) {
-                entry = mapFor(key).get(key);
-            }
+        private static PackageParser.Package verifyCachedFeatures(Cached entry) {
             if (entry == null) return null;
             java.util.function.Predicate<String> source = featureSource;
             for (Map.Entry<String, Boolean> asked : entry.features().entrySet()) {
@@ -941,12 +945,41 @@ public final class AndroidPackageResolver {
             return entry.parsed();
         }
 
+        static PackageParser.Package get(Key key) {
+            Cached entry;
+            synchronized (D2ManifestCache.class) {
+                entry = mapFor(key).get(key);
+            }
+            return verifyCachedFeatures(entry);
+        }
+
         static synchronized void put(Key key, PackageParser.Package parsed, Map<String, Boolean> features) {
             mapFor(key).put(key, new Cached(parsed, Map.copyOf(features)));
         }
 
         static synchronized void remove(Key key) {
             mapFor(key).remove(key);
+            ADMITTED_SIGNED_ENTRIES.remove(key);
+        }
+
+        static PackageParser.Package getAdmitted(Key key) {
+            Cached entry;
+            synchronized (D2ManifestCache.class) {
+                entry = ADMITTED_SIGNED_ENTRIES.get(key);
+            }
+            return verifyCachedFeatures(entry);
+        }
+
+        static synchronized void promoteToAdmitted(Key key) {
+            if (key == null || !key.verifySigning()) return;
+            Cached entry = ENTRIES.get(key);
+            if (entry != null) {
+                ADMITTED_SIGNED_ENTRIES.put(key, entry);
+            }
+        }
+
+        static synchronized void removeAdmitted(Key key) {
+            ADMITTED_SIGNED_ENTRIES.remove(key);
         }
     }
 
@@ -2693,8 +2726,25 @@ public final class AndroidPackageResolver {
             // recorded feature answers) so repeated getPackageInfo/getApplicationInfo on large bundles
             // (e.g. 220 MB GMS) do not re-hash every APK on the main thread while retaining full
             // before/after cluster stamps, signer SHA-256 verification, and BMS re-checks.
-            PackageParser.Package parsed = d2ReadManifest(name, identity.codePath, record.versionCode(), true,
-                    identity.signerFingerprint);
+            // Bounded L2 (512 entries in ADMITTED_SIGNED_ENTRIES) prevents 64-slot LRU thrashing on
+            // devices with >64 installed APKs while inheriting identical stamp/racy/feature invariants.
+            File admittedCode = new File(identity.codePath);
+            List<ApkMemberStamp> admittedStamp = d2ManifestStamp(admittedCode);
+            java.time.Instant admittedStampedAt = D2ManifestCache.clock.get();
+            boolean hasBmsFp = identity.signerFingerprint != null
+                    && !identity.signerFingerprint.replace(":", "").isEmpty();
+            D2ManifestCache.Key admittedKey = (hasBmsFp && admittedStamp != null)
+                    ? new D2ManifestCache.Key(name, identity.codePath, record.versionCode(), true, admittedStamp)
+                    : null;
+            boolean admittedRacy = admittedKey != null && D2ManifestCache.racy(admittedStamp, admittedStampedAt);
+            if (admittedRacy) D2ManifestCache.removeAdmitted(admittedKey);
+            PackageParser.Package parsed = (admittedKey == null || admittedRacy)
+                    ? null : D2ManifestCache.getAdmitted(admittedKey);
+            boolean admittedCacheHit = parsed != null;
+            if (!admittedCacheHit) {
+                parsed = d2ReadManifest(name, identity.codePath, record.versionCode(), true,
+                        identity.signerFingerprint);
+            }
             if (parsed == null || parsed.mSigningDetails.signatures == null || parsed.mSigningDetails.signatures.length != 1)
                 throw new IllegalStateException("Installed APK verification failed");
             if (!beforeCluster.equals(admittedApkStamp(canonicalCode))) {
@@ -2707,6 +2757,10 @@ public final class AndroidPackageResolver {
                 for (byte b : digest) hex.append(String.format(java.util.Locale.ROOT, "%02x", b & 255));
                 if (!identity.signerFingerprint.equals(hex.toString())) throw new SecurityException("APK signer changed");
             } catch (java.security.NoSuchAlgorithmException unavailable) { throw new IllegalStateException(unavailable); }
+            if (!admittedCacheHit && admittedKey != null && !admittedRacy
+                    && !D2ManifestCache.racy(admittedStamp, D2ManifestCache.clock.get())) {
+                D2ManifestCache.promoteToAdmitted(admittedKey);
+            }
             synchronized (sAdmittedLibsApplied) {
                 if (sAdmittedLibsApplied.add(parsed)) {
                     markSystemPartition(parsed.applicationInfo, identity.codePath);
@@ -2725,7 +2779,7 @@ public final class AndroidPackageResolver {
             DevicePaths admittedPaths = sAdmittedDevicePaths.get(dpKey);
             if (admittedPaths == null) {
                 admittedPaths = readDevicePaths(name, apk, parsed, identity, route);
-                if (sAdmittedDevicePaths.size() >= 64) sAdmittedDevicePaths.clear();
+                if (sAdmittedDevicePaths.size() >= 512) sAdmittedDevicePaths.clear();
                 sAdmittedDevicePaths.put(dpKey, admittedPaths);
             }
             if ((info.applicationInfo.privateFlags & ApplicationInfo.PRIVATE_FLAG_ISOLATED_SPLIT_LOADING) != 0
