@@ -19,11 +19,15 @@
 #include "apk_installer.h"
 #include "apk_manifest_parser.h"
 #include "apk_page_process.h"
+#include "apk_read_view.h"
 #include "apk_xuser_grant.h"
 #include "arsc_resolver.h"   // ResolveSplashSpec (starting window theme rules)
+#include "axml_parser.h"
 #include "json_utf8.h"         // JsonFindInvalidUtf8 (a manifest string dump() would refuse)
 #include "permission_mapper.h"
 
+#include <dirent.h>
+#include <sys/stat.h>
 #include <hilog/log.h>
 #include <nlohmann/json.hpp>
 #include <algorithm>
@@ -645,6 +649,216 @@ extern "C" int oh_adapter_extract_native_libs(const char* apkPath,
             std::string(outLibDir), std::string(abi))) {
         ENTRY_LOGE("oh_adapter_extract_native_libs: ExtractNativeLibs failed");
         return -2;
+    }
+    return 0;
+}
+
+namespace {
+
+constexpr uint32_t kAttrAuthorities = 0x01010018;
+constexpr size_t kMaxManifestBytes = 16u * 1024u * 1024u;
+
+bool AuthorityListContains(const std::string& rawList, const std::string& target)
+{
+    size_t start = 0;
+    while (start <= rawList.size()) {
+        size_t semi = rawList.find(';', start);
+        size_t end = (semi == std::string::npos) ? rawList.size() : semi;
+        while (start < end && (rawList[start] == ' ' || rawList[start] == '\t' ||
+                               rawList[start] == '\r' || rawList[start] == '\n')) {
+            ++start;
+        }
+        while (end > start && (rawList[end - 1] == ' ' || rawList[end - 1] == '\t' ||
+                               rawList[end - 1] == '\r' || rawList[end - 1] == '\n')) {
+            --end;
+        }
+        if (end - start == target.size() && rawList.compare(start, end - start, target) == 0) {
+            return true;
+        }
+        if (semi == std::string::npos) {
+            break;
+        }
+        start = semi + 1;
+    }
+    return false;
+}
+
+// Returns: 0 = parsed cleanly and authority absent; 1 = authority present or
+// non-string/unresolvable provider authority (fail-closed); -1 = ZIP/AXML error.
+int ApkFileHasProviderAuthority(const std::string& apkPath,
+    const std::vector<std::string>& allApks, const std::string& authority)
+{
+    unzFile zip = oh_adapter::OpenApkInput(apkPath.c_str());
+    if (zip == nullptr) {
+        return -1;
+    }
+    if (unzLocateFile(zip, "AndroidManifest.xml", 0) != UNZ_OK) {
+        unzClose(zip);
+        return -1;
+    }
+    unz_file_info fileInfo{};
+    if (unzGetCurrentFileInfo(zip, &fileInfo, nullptr, 0, nullptr, 0, nullptr, 0) != UNZ_OK ||
+        fileInfo.uncompressed_size == 0 || fileInfo.uncompressed_size > kMaxManifestBytes) {
+        unzClose(zip);
+        return -1;
+    }
+    if (unzOpenCurrentFile(zip) != UNZ_OK) {
+        unzClose(zip);
+        return -1;
+    }
+    std::vector<uint8_t> xml(fileInfo.uncompressed_size);
+    int bytesRead = unzReadCurrentFile(zip, xml.data(), static_cast<unsigned int>(xml.size()));
+    unzCloseCurrentFile(zip);
+    unzClose(zip);
+    if (bytesRead < 0 || static_cast<size_t>(bytesRead) != xml.size()) {
+        return -1;
+    }
+    oh_adapter::AxmlParser parser;
+    if (parser.setTo(xml.data(), xml.size()) != 0) {
+        return -1;
+    }
+    int depth = 0;
+    bool inManifest = false;
+    bool inApplication = false;
+    for (;;) {
+        auto ev = parser.next();
+        if (ev == oh_adapter::AxmlParser::EC_END_DOCUMENT) {
+            break;
+        }
+        if (ev == oh_adapter::AxmlParser::EC_BAD_DOCUMENT) {
+            return -1;
+        }
+        if (ev == oh_adapter::AxmlParser::EC_START_TAG) {
+            ++depth;
+            size_t len = 0;
+            const char* rawName = parser.getElementName(&len);
+            std::string name = (rawName != nullptr && len > 0) ? std::string(rawName, len) : std::string();
+            if (depth == 1 && name == "manifest") {
+                inManifest = true;
+            } else if (depth == 2 && inManifest && name == "application") {
+                inApplication = true;
+            } else if (depth == 3 && inApplication && name == "provider") {
+                const size_t nAttrs = parser.getAttributeCount();
+                for (size_t i = 0; i < nAttrs; ++i) {
+                    if (parser.getAttributeNameResID(i) != kAttrAuthorities) {
+                        continue;
+                    }
+                    oh_adapter::ResValue val{};
+                    if (parser.getAttributeValue(i, &val) < 0) {
+                        return 1;
+                    }
+                    if (val.dataType == oh_adapter::ResValue::TYPE_NULL) {
+                        continue;
+                    }
+                    if (val.dataType == oh_adapter::ResValue::TYPE_STRING) {
+                        size_t sLen = 0;
+                        const char* s = parser.getAttributeStringValue(i, &sLen);
+                        if (s == nullptr) {
+                            return 1;
+                        }
+                        if (AuthorityListContains(std::string(s, sLen), authority)) {
+                            return 1;
+                        }
+                    } else if (val.dataType == oh_adapter::ResValue::TYPE_REFERENCE) {
+                        const uint32_t resId = val.data;
+                        if (resId == 0) {
+                            return 1;
+                        }
+                        std::vector<std::string> resolvedValues;
+                        const uint8_t pkgId = static_cast<uint8_t>((resId >> 24) & 0xff);
+                        if (pkgId == 0x01) {
+                            if (oh_adapter::ResolveAllResourceStringsForId(
+                                    oh_adapter::kFrameworkResApkPath, resId, resolvedValues) !=
+                                oh_adapter::ArscStringScanStatus::kResolvedAllStrings) {
+                                return 1;
+                            }
+                        } else {
+                            for (const auto& candApk : allApks) {
+                                auto st = oh_adapter::ResolveAllResourceStringsForId(
+                                    candApk, resId, resolvedValues);
+                                if (st == oh_adapter::ArscStringScanStatus::kError) {
+                                    return 1;
+                                }
+                            }
+                        }
+                        if (resolvedValues.empty()) {
+                            return 1;
+                        }
+                        for (const auto& resolved : resolvedValues) {
+                            if (AuthorityListContains(resolved, authority)) {
+                                return 1;
+                            }
+                        }
+                    } else {
+                        // Non-string / non-reference authorities attribute: fail closed.
+                        return 1;
+                    }
+                }
+            }
+        } else if (ev == oh_adapter::AxmlParser::EC_END_TAG) {
+            if (depth == 2) {
+                inApplication = false;
+            } else if (depth == 1) {
+                inManifest = false;
+            }
+            if (depth > 0) {
+                --depth;
+            }
+        }
+    }
+    return 0;
+}
+
+}  // namespace
+
+// Authoritative server-side scan for OH BMS (libbms.z.so): checks every *.apk
+// in `apkDir` (requiring a readable base.apk) for any <application><provider>
+// declaring `authority` in android:authorities.
+// Returns:
+//   0  -> every *.apk parsed cleanly and NONE declares `authority`
+//   1  -> at least one *.apk declares `authority` (or non-string authorities)
+//  -1  -> directory/file/ZIP/AXML error (fail closed)
+extern "C" int oh_adapter_dir_has_provider_authority(const char* apkDir, const char* authority)
+{
+    if (apkDir == nullptr || apkDir[0] == '\0' || authority == nullptr || authority[0] == '\0') {
+        return -1;
+    }
+    DIR* dir = opendir(apkDir);
+    if (dir == nullptr) {
+        return -1;
+    }
+    std::vector<std::string> apkFiles;
+    bool hasBase = false;
+    while (struct dirent* ent = readdir(dir)) {
+        if (ent->d_name[0] == '.') {
+            continue;
+        }
+        std::string name(ent->d_name);
+        if (name.size() <= 4 || name.compare(name.size() - 4, 4, ".apk") != 0) {
+            continue;
+        }
+        std::string full = std::string(apkDir) + "/" + name;
+        struct stat st{};
+        if (stat(full.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) {
+            closedir(dir);
+            return -1;
+        }
+        if (name == "base.apk") {
+            hasBase = true;
+        }
+        apkFiles.push_back(std::move(full));
+    }
+    closedir(dir);
+    if (!hasBase || apkFiles.empty()) {
+        return -1;
+    }
+    std::sort(apkFiles.begin(), apkFiles.end());
+    const std::string target(authority);
+    for (const auto& apk : apkFiles) {
+        int rc = ApkFileHasProviderAuthority(apk, apkFiles, target);
+        if (rc != 0) {
+            return rc;
+        }
     }
     return 0;
 }

@@ -310,3 +310,10 @@ if ! readelf --dyn-syms --wide "$O/libapk_installer.so" | awk '$7 != "UND" && $8
     exit 1
 fi
 echo "OK"
+
+echo -n "  Verifying entry symbol oh_adapter_dir_has_provider_authority... "
+if ! readelf --dyn-syms --wide "$O/libapk_installer.so" | awk '$7 != "UND" && $8 == "oh_adapter_dir_has_provider_authority" { found=1 } END { exit !found }'; then
+    echo "missing"
+    exit 1
+fi
+echo "OK"

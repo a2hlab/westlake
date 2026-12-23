@@ -122,6 +122,15 @@ public:
     int32_t checkPermission(const std::string& bundleName, const std::string& permission);
 
     /**
+     * Authoritative server-side check via OH BMS (GetBundleInfosV9 with
+     * ADAPTER_FLAG_ATTEST_SETTINGS_ABSENT) verifying that NO installed Android
+     * bundle in the calling user's profile declares ContentProvider authority
+     * "settings". Returns true ONLY on explicit ERR_OK with empty BundleInfo
+     * list; fails closed (false) on any denial, unsupported BMS, or error.
+     */
+    bool attestAndroidSettingsAbsent();
+
+    /**
      * Stream-install staged APK files into OH BMS via IBundleInstaller::CreateStreamInstaller.
      * Authorized server-side by OH BMS strictly for pinned official Vending under gms_d2=true.
      * Returns 0 on success or OH BMS ErrCode on failure; writes status details into outMsg.

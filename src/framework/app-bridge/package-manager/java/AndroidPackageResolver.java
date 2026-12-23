@@ -2944,7 +2944,52 @@ public final class AndroidPackageResolver {
     }
 
     public static ApplicationInfo getApplicationInfo(String pkgName, int flags) {
-        return getApplicationInfo(pkgName, flags, PackageManagerAdapter.packageReadRoute());
+        PackageManagerAdapter.PackageReadRoute route = PackageManagerAdapter.packageReadRoute();
+        if (flags == 0 && route.visibility()
+                && pkgName != null && !pkgName.isEmpty()
+                && !PLATFORM_PACKAGE.equals(pkgName)
+                && android.app.ActivityThread.currentActivityThread() == null) {
+            ApplicationInfo preBindOwn = resolvePreBindOwnApplicationInfo(pkgName);
+            if (preBindOwn != null) return preBindOwn;
+        }
+        return getApplicationInfo(pkgName, flags, route);
+    }
+
+    /**
+     * Kernel-verified self-only ApplicationInfo lookup strictly during zygote
+     * child bootstrap (before ActivityThread.main() creates the ActivityThread).
+     * OhZygoteConnection.resolveTargetSdk(niceName) and SameAppSubProcessMain
+     * call the 2-arg getApplicationInfo(bundleName, 0) here; without this,
+     * M4-03 visibility rejects the unbound process and targetSdk stays 0 across
+     * every Android app under gms_d2=true. Authenticated strictly against BMS
+     * GetBundleInfoForSelf (IPCSkeleton::GetCallingUid() == Process.myUid()).
+     */
+    private static ApplicationInfo resolvePreBindOwnApplicationInfo(String pkgName) {
+        try {
+            if (android.os.Binder.getCallingPid() != android.os.Process.myPid()
+                    || android.os.Binder.getCallingUid() != android.os.Process.myUid()) {
+                return null;
+            }
+            String json = PackageManagerAdapter.gmsCommittedBundleInfo(pkgName);
+            if (json == null || json.isEmpty()) return null;
+            JSONObject rec = new JSONObject(json);
+            if (!pkgName.equals(rec.optString("name", ""))) return null;
+            if (rec.optInt("uid", -1) != android.os.Process.myUid()) return null;
+            JSONObject appObj = rec.optJSONObject("applicationInfo");
+            String codePath = appObj != null ? appObj.optString("codePath", "") : "";
+            if (codePath.isEmpty()) return null;
+            File cpFile = new File(codePath);
+            File baseApk = cpFile.isDirectory() ? new File(cpFile, "base.apk") : null;
+            String apk = (baseApk != null && baseApk.isFile())
+                    ? baseApk.getAbsolutePath() : resolveBaseApkPath(codePath, pkgName);
+            if (apk == null || !new File(apk).isFile()) return null;
+            PackageParser.Package parsed = parseApk(apk);
+            if (parsed == null || !pkgName.equals(parsed.packageName)) return null;
+            return PackageParser.generateApplicationInfo(parsed,
+                    adjustFlags(0), FrameworkPackageUserState.DEFAULT, 0);
+        } catch (Throwable unavailable) {
+            return null;
+        }
     }
 
     static ApplicationInfo getApplicationInfo(String pkgName, int flags, PackageManagerAdapter.PackageReadRoute route) {

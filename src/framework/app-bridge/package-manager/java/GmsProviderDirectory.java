@@ -459,7 +459,14 @@ public final class GmsProviderDirectory {
         if(!view.complete)GmsPackageQueries.populateAdmittedCoreEntries(view,route);
         List<Resolved> allRecords=records(view,authority,route);Resolved selected=null;
         if(view.targetUser!=view.user&&allRecords.isEmpty())return null;
-        if(!view.complete&&allRecords.isEmpty())throw new IncompleteProviderCatalogue();
+        if(!view.complete&&allRecords.isEmpty()){
+            if("settings".equals(authority)&&view.targetUser==view.user
+                    &&PackageManagerAdapter.bmsAttestsSettingsAbsent()){
+                view.requireSnapshotCurrent();
+                return null;
+            }
+            throw new IncompleteProviderCatalogue();
+        }
         List<Resolved> records=new ArrayList<>();
         for(Resolved r:allRecords){
             if(view.visible(r.info.packageName))records.add(r);

@@ -203,6 +203,7 @@ import android.content.pm.*;import java.util.*;import adapter.core.AdapterLog;
 public class PackageManagerAdapter {
  static PackageInfo withGmsSharedUser(PackageInfo p){return p;} // Exercised by the package absence regression.
  static boolean admittedPackageReadEnabled(){return false;}
+ static boolean bmsAttestsSettingsAbsent(){return false;}
  static BmsMinimalPackageRecord readAdmittedPackageMinimalRecord(String n){throw new AssertionError("unexpected admitted route");}
  static final String TAG="pm";public static boolean unverified=true;public static long committedVersion=1;
  public static boolean lowOnly;public static int lowVersionReads;

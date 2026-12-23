@@ -1556,6 +1556,22 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
 
     private static native String nativeGetD2PermissionPackages();
 
+    private static native boolean nativeAttestSettingsAbsent();
+
+    /**
+     * Authoritative OH BMS server-side attestation that NO installed Android
+     * bundle in the calling OS user's profile declares ContentProvider
+     * authority "settings". Fails closed (false) on any error or older BMS.
+     */
+    static boolean bmsAttestsSettingsAbsent() {
+        if (!adapter.core.GmsM403Flags.content()) return false;
+        try {
+            return nativeAttestSettingsAbsent();
+        } catch (Throwable unavailable) {
+            return false;
+        }
+    }
+
     /** An installed package's manifest source from the same-user BMS snapshot. */
     public record D2PermissionPackage(String bundle, int uid, String path, String fingerprint,
             long installTime, long updateTime, long version) {

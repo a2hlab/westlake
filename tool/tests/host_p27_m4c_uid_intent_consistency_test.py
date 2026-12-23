@@ -1420,6 +1420,7 @@ def build_pma_harness(pma_src: str) -> str:
         '    static final String GMS_PACKAGE = "com.google.android.gms";\n'
         '    static final String GSF_PACKAGE = "com.google.android.gsf";\n'
         '    static final String GMS_SHARED_USER = "com.google.uid.shared";\n'
+        "    static boolean bmsAttestsSettingsAbsent() { return false; }\n"
         "    record PackageReadRoute(boolean admitted, boolean visibility, boolean content, boolean m403, boolean d2, int targetUser) {\n"
         "        static final int CALLER_USER = -10000;\n"
         "        PackageReadRoute(boolean a, boolean v, boolean c, boolean m, boolean d) { this(a, v, c, m, d, CALLER_USER); }\n"

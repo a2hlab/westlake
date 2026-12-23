@@ -64,7 +64,7 @@ _oh_apply_bms_host_patches() (
     local input_digest before snapshot_digest after temp patch_file
     [ -f "$target" ] && [ ! -L "$target" ] || return 1
     input_digest=$(cat -- "$@" | sha256sum) || return 1
-    if [ "${input_digest%% *}" != "9386c38244378ce63e012bbe76f344e2ae0e6cb1719f75aecc68264115c439c5" ]; then
+    if [ "${input_digest%% *}" != "731b7ef1931d45501991ea6b4fc06fd783554270bbbf3cb23236826850133995" ]; then
         log_warn "P1: unexpected BMS host patch inputs"
         return 1
     fi
@@ -82,7 +82,9 @@ _oh_apply_bms_host_patches() (
 20077466e7682252bde6044e59ccbaa1ccfba3c21bd65b531b497ded8add7b4f|\
 cb095efd94c5a00a94d224860be49dd00fc97399e4d8bbb1e58e2aef39992e37|\
 86e443bf8a7d3868097a8ef0f3527e20520f1647a39be5755422da53a5ee3385|\
-1120b9525497625470c3bbd72270ea554d2c0122f0dbb9d2135609617c355c21)
+1120b9525497625470c3bbd72270ea554d2c0122f0dbb9d2135609617c355c21|\
+128beac7470922ce9846808b074548e0c43a86e8f0555bbdaa8261ba970ebff8|\
+2c1e2b05f6f9de9dd950a2aba772c39c9c089815196803b66e51d7d370bf35d1)
             input="$target.bak" ;;
         *)
             log_warn "P1: unknown BMS host preimage: $target"
@@ -210,6 +212,7 @@ apply_ohos_diff_patches() (
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.gms-m403-catalogue.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.gms-m403-gsf-self.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.vending-installer.cpp.patch"
+        "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.settings-attest.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_permission_mgr.gms-m403-self.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_storage.gms-m403-gsf-self.h.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/ipc/extract_param.h.patch"
@@ -392,14 +395,14 @@ apply_ohos_diff_patches() (
     )
 
     local host_impl_rel="foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp"
-    local host_expected="2c1e2b05f6f9de9dd950a2aba772c39c9c089815196803b66e51d7d370bf35d1"
+    local host_expected="86dcc88328d9ad75da506f6973f1ecfb93f99da86b21c51e46e579014efeebc7"
     local host_pristine="5af2cae916ec9ad9269889557212c0e08d605cfe3fe5784173252d12c9031538"
     local patch_prefix="$ADAPTER_ROOT/src/ohos_patches/${host_impl_rel%.cpp}"
     local group_patch
     local -a remaining_patches=()
     for group_patch in "${OH_DIFF_PATCH_LIST[@]}"; do
         case "$group_patch" in
-            "$host_impl_rel.patch"|"${host_impl_rel%.cpp}.gms-d2.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-catalogue.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-gsf-self.cpp.patch"|"${host_impl_rel%.cpp}.vending-installer.cpp.patch")
+            "$host_impl_rel.patch"|"${host_impl_rel%.cpp}.gms-d2.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-catalogue.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-gsf-self.cpp.patch"|"${host_impl_rel%.cpp}.vending-installer.cpp.patch"|"${host_impl_rel%.cpp}.settings-attest.cpp.patch")
                 continue ;;
         esac
         if awk -v target="$host_impl_rel" '
@@ -502,7 +505,8 @@ apply_ohos_diff_patches() (
     # The hash-pinned host group retains its authorization on the staged input.
     DRY_RUN=0 _oh_apply_bms_host_patches "$stage/next/$host_impl_rel" "$host_pristine" "$host_expected" \
         "$patch_prefix.cpp.patch" "$patch_prefix.gms-d2.cpp.patch" "$patch_prefix.gms-m403-catalogue.cpp.patch" \
-        "$patch_prefix.gms-m403-gsf-self.cpp.patch" "$patch_prefix.vending-installer.cpp.patch" || return 1
+        "$patch_prefix.gms-m403-gsf-self.cpp.patch" "$patch_prefix.vending-installer.cpp.patch" \
+        "$patch_prefix.settings-attest.cpp.patch" || return 1
 
     for rel in "${remaining_patches[@]}"; do
         input="$ADAPTER_ROOT/src/ohos_patches/$rel"
