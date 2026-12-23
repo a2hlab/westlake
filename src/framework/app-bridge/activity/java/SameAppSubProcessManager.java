@@ -9,7 +9,9 @@
  *   1. Strict fail-closed admission: ONLY same-package, same-UID, non-isolated,
  *      non-external, non-nativeService, enabled components whose declared
  *      process differs from the current process are admitted. When GmsD2Feature
- *      is enabled, GMS/Vending/GSF remain owned by GMS D2.
+ *      is enabled, GMS/GSF remain single-process on GMS D2, while Vending's own
+ *      same-APK sub-processes (:background, :quick_launch, etc.) are admitted
+ *      because D2ServiceRouter deliberately keeps them separate from main.
  *   2. Zero orphan / zero zombie processes: child arms PR_SET_PDEATHSIG(SIGTERM)
  *      + getppid() race check + channel EOF -> Runtime.halt(0); parent runs a
  *      waitpid() reaper daemon per child.
@@ -69,8 +71,8 @@ public final class SameAppSubProcessManager {
     private static final String TAG = "OH_SameAppSubProc";
 
     static final int MAX_CHILD_PROCESSES = 8;
-    private static final long SPAWN_HANDSHAKE_MS = 15_000L;
-    private static final long SERVICE_BIND_TIMEOUT_MS = 15_000L;
+    private static final long SPAWN_HANDSHAKE_MS = 30_000L;
+    private static final long SERVICE_BIND_TIMEOUT_MS = 30_000L;
     private static final int SIGTERM = 15;
     private static final int SIGKILL = 9;
     private static final int MAX_PROCESS_NAME_LEN = 128;
@@ -134,6 +136,16 @@ public final class SameAppSubProcessManager {
     // Background executor for non-blocking service start/bind dispatch.
     private static final ExecutorService sAsyncExecutor = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "WL-SubProc-Op");
+        t.setDaemon(true);
+        return t;
+    });
+
+    // Dedicated non-expiring spawner thread for posix_spawn(): on Linux,
+    // PR_SET_PDEATHSIG delivers SIGTERM when the *spawning thread* exits, not
+    // when the parent process exits. Spawning from a cached thread pool causes
+    // the kernel to SIGTERM every child ~60s later when the idle worker retires.
+    private static final ExecutorService sSpawnExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "WL-SubProc-Spawner");
         t.setDaemon(true);
         return t;
     });
@@ -218,9 +230,8 @@ public final class SameAppSubProcessManager {
     // Strict fail-closed admission policy
     // ------------------------------------------------------------------
 
-    static boolean isGmsFamilyPackage(String pkg) {
+    static boolean isGmsSingleProcessPackage(String pkg) {
         return "com.google.android.gms".equals(pkg)
-                || "com.android.vending".equals(pkg)
                 || "com.google.android.gsf".equals(pkg);
     }
 
@@ -299,8 +310,11 @@ public final class SameAppSubProcessManager {
             return false;
         }
 
-        // Keep GMS/Vending/GSF on the GMS D2 stack whenever D2 is enabled.
-        if (gmsD2Enabled && isGmsFamilyPackage(ownPackage)) return false;
+        // Keep GMS and GSF single-process on the GMS D2 stack whenever D2 is enabled.
+        // Play Store (com.android.vending) intentionally keeps :background / :quick_launch
+        // separate from main in D2ServiceRouter (T148), so its own same-APK non-isolated
+        // sub-processes are admitted here.
+        if (gmsD2Enabled && isGmsSingleProcessPackage(ownPackage)) return false;
 
         // Service and application must be enabled.
         if (!serviceInfo.enabled || !serviceInfo.applicationInfo.enabled) return false;
@@ -551,7 +565,7 @@ public final class SameAppSubProcessManager {
                 ? info.processName : ownPkg;
         if (curProc.equals(targetProc)) return null;
         if (!isValidProcessName(targetProc)) return null;
-        if (GmsD2Feature.enabled() && isGmsFamilyPackage(ownPkg)) return null;
+        if (GmsD2Feature.enabled() && isGmsSingleProcessPackage(ownPkg)) return null;
         try {
             if (!D2ParcelCodec.available()) return null;
         } catch (LinkageError missing) {
@@ -671,6 +685,22 @@ public final class SameAppSubProcessManager {
         return sb.toString();
     }
 
+    private static int spawnSubProcessOnPermanentThread(
+            String binary, String[] argv, String[] extraEnv) throws IOException {
+        try {
+            return sSpawnExecutor.submit(() -> nativeSpawnSubProcess(binary, argv, extraEnv)).get();
+        } catch (java.util.concurrent.ExecutionException e) {
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException) throw (IOException) cause;
+            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
+            if (cause instanceof Error) throw (Error) cause;
+            throw new IOException("spawnSubProcess failed", cause);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            throw new IOException("spawnSubProcess interrupted", e);
+        }
+    }
+
     private static ChildRecord spawnAndHandshakeChild(String targetProc) {
         final String ownPkg = ownPackageName();
         final int myUid = Process.myUid();
@@ -698,7 +728,7 @@ public final class SameAppSubProcessManager {
                 "WESTLAKE_SUBPROCESS=1"
             };
             long t0 = System.nanoTime();
-            childPid = nativeSpawnSubProcess(APP_PROCESS_BINARY, argv, extraEnv);
+            childPid = spawnSubProcessOnPermanentThread(APP_PROCESS_BINARY, argv, extraEnv);
             AdapterLog.i(TAG, "spawned same-app sub-process " + targetProc + " pid=" + childPid);
 
             final int spawnedPid = childPid;
@@ -1208,12 +1238,24 @@ public final class SameAppSubProcessManager {
 
     private static ServiceInfo resolveLocalServiceInfo(ComponentName comp) {
         if (comp == null) return null;
+        String ownPkg = ownPackageName();
+        if (ownPkg == null || !ownPkg.equals(comp.getPackageName())) {
+            AdapterLog.w(TAG, "resolveLocalServiceInfo refused foreign package: " + comp);
+            return null;
+        }
+        // ControlBinder runs on SameAppBinderChannel with peer.pid as Binder callingPid.
+        // Clear calling identity strictly for this own-APK service lookup so BMS-authenticated
+        // PackageManagerAdapter checks see this process's own identity (and restore in finally).
+        final long ident = Binder.clearCallingIdentity();
         try {
             return ActivityThread.getPackageManager()
-                    .getServiceInfo(comp, PackageManager.GET_META_DATA, 0);
+                    .getServiceInfo(comp, PackageManager.GET_META_DATA,
+                            UserHandle.getUserId(Process.myUid()));
         } catch (Throwable t) {
             AdapterLog.w(TAG, "resolveLocalServiceInfo(" + comp + ") failed: " + t);
             return null;
+        } finally {
+            Binder.restoreCallingIdentity(ident);
         }
     }
 

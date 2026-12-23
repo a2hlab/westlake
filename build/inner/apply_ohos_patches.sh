@@ -172,7 +172,11 @@ apply_ohos_diff_patches() (
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/installd_client.h.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/installd/installd_host_impl.h.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_framework_services_ipc_interface_code.h.patch"
+        "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_installer_host.h.patch"
+        "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_installer_host.cpp.patch"
+        "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_stream_installer_host_impl.h.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_stream_installer_host_impl.cpp.patch"
+        "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_stream_installer_host_impl.vending-apk.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_installer.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_installer_manager.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_multiuser_installer.cpp.patch"
@@ -180,6 +184,7 @@ apply_ohos_diff_patches() (
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_user_mgr_host_impl.h.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/status_receiver_proxy.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/base_bundle_installer.cpp.patch"
+        "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/base_bundle_installer.vending-source.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/base_bundle_installer.h.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_data_mgr.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_data_storage_rdb.cpp.patch"
@@ -204,6 +209,7 @@ apply_ohos_diff_patches() (
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.gms-d2.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.gms-m403-catalogue.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.gms-m403-gsf-self.cpp.patch"
+        "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.vending-installer.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_permission_mgr.gms-m403-self.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_data_storage.gms-m403-gsf-self.h.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/ipc/extract_param.h.patch"
@@ -340,6 +346,7 @@ apply_ohos_diff_patches() (
         # fallback line.  Copy: bkup/ab_20261113_ohpatch/.
         "foundation/ability/ability_runtime/services/appmgr/BUILD.gn.patch"
         "foundation/ability/ability_runtime/services/appmgr/src/app_mgr_service_inner.cpp.patch"
+        "foundation/ability/ability_runtime/services/appmgr/src/app_mgr_service_inner.vending-subproc.cpp.patch"
         # 2026-09-20 (bionic_app_fwk_build_debug_report PI-81): observer fan-out for APP_ANDROID (BUNDLE_TYPE_TO_FILTER_MAP has no entry -> NONE -> every observer dropped)
         "foundation/ability/ability_runtime/services/appmgr/src/app_state_observer_manager.cpp.patch"
         # 2026-05-27 orphan-audit 收口:icu/skia cross-compile 修补(std::div→手写除模;OH
@@ -385,14 +392,14 @@ apply_ohos_diff_patches() (
     )
 
     local host_impl_rel="foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp"
-    local host_expected="128beac7470922ce9846808b074548e0c43a86e8f0555bbdaa8261ba970ebff8"
+    local host_expected="2c1e2b05f6f9de9dd950a2aba772c39c9c089815196803b66e51d7d370bf35d1"
     local host_pristine="5af2cae916ec9ad9269889557212c0e08d605cfe3fe5784173252d12c9031538"
     local patch_prefix="$ADAPTER_ROOT/src/ohos_patches/${host_impl_rel%.cpp}"
     local group_patch
     local -a remaining_patches=()
     for group_patch in "${OH_DIFF_PATCH_LIST[@]}"; do
         case "$group_patch" in
-            "$host_impl_rel.patch"|"${host_impl_rel%.cpp}.gms-d2.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-catalogue.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-gsf-self.cpp.patch")
+            "$host_impl_rel.patch"|"${host_impl_rel%.cpp}.gms-d2.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-catalogue.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-gsf-self.cpp.patch"|"${host_impl_rel%.cpp}.vending-installer.cpp.patch")
                 continue ;;
         esac
         if awk -v target="$host_impl_rel" '
@@ -495,7 +502,7 @@ apply_ohos_diff_patches() (
     # The hash-pinned host group retains its authorization on the staged input.
     DRY_RUN=0 _oh_apply_bms_host_patches "$stage/next/$host_impl_rel" "$host_pristine" "$host_expected" \
         "$patch_prefix.cpp.patch" "$patch_prefix.gms-d2.cpp.patch" "$patch_prefix.gms-m403-catalogue.cpp.patch" \
-        "$patch_prefix.gms-m403-gsf-self.cpp.patch" || return 1
+        "$patch_prefix.gms-m403-gsf-self.cpp.patch" "$patch_prefix.vending-installer.cpp.patch" || return 1
 
     for rel in "${remaining_patches[@]}"; do
         input="$ADAPTER_ROOT/src/ohos_patches/$rel"

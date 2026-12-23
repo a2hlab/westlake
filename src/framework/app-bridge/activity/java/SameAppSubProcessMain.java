@@ -92,6 +92,7 @@ public final class SameAppSubProcessMain {
         installOhServiceManager();
         initializeMainlineFramework();
         installInputManagerGlobal();
+        preloadCompatRules();
         configureVmRuntimeForPackage(bundleName);
 
         try {
@@ -119,6 +120,19 @@ public final class SameAppSubProcessMain {
                 Log.e(TAG, "failed to connect to parent pid=" + parentPid + "; halting");
                 Runtime.getRuntime().halt(4);
                 return;
+            }
+
+            if (adapter.core.GmsD2Feature.enabled()
+                    && D2PeerIdentity.VENDING.equals(bundleName)
+                    && (D2PeerIdentity.VENDING + ":background").equals(processName)) {
+                new android.os.Handler(Looper.getMainLooper()).post(() -> {
+                    try {
+                        D2RemoteServiceBindings.start(
+                                ActivityThread.currentApplication(), processName);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "D2 listener start in " + processName + " failed: " + t);
+                    }
+                });
             }
 
             Log.i(TAG, "entering Looper.loop() for " + processName + " pid=" + Process.myPid());
@@ -198,6 +212,42 @@ public final class SameAppSubProcessMain {
         }
     }
 
+    /**
+     * Unconditionally preload AOSP platform compat config rules into
+     * {@code com.android.internal.compat.CompatibilityRules} in freshly exec'd
+     * app_process64 sub-processes (which do not inherit Zygote's preloaded heap).
+     * Without this, disabled-by-default AOSP 17 changes such as
+     * {@code OVERRIDE_ENABLE_VIRTUAL_GAMEPAD (447093535)} default to enabled and
+     * crash {@code ActivityThread.handleBindApplication} in
+     * {@code WindowExtensionsHelper.initEmbedding}.
+     */
+    private static void preloadCompatRules() {
+        try {
+            Class<?> crClass = Class.forName("com.android.internal.compat.CompatibilityRules");
+            Method getRules = crClass.getDeclaredMethod("getRules");
+            getRules.setAccessible(true);
+            android.util.LongSparseArray<?> rules =
+                    (android.util.LongSparseArray<?>) getRules.invoke(null);
+            if (rules == null || rules.size() == 0) {
+                try {
+                    Method loadSys = crClass.getDeclaredMethod("loadSystemRules");
+                    loadSys.setAccessible(true);
+                    loadSys.invoke(null);
+                } catch (Throwable t1) {
+                    Log.w(TAG, "CompatibilityRules.loadSystemRules() failed, trying ZygoteInit: " + t1);
+                    Method preload = Class.forName("com.android.internal.os.ZygoteInit")
+                            .getDeclaredMethod("preloadCompatConfig");
+                    preload.setAccessible(true);
+                    preload.invoke(null);
+                }
+                rules = (android.util.LongSparseArray<?>) getRules.invoke(null);
+            }
+            Log.i(TAG, "CompatibilityRules preloaded: count=" + (rules == null ? 0 : rules.size()));
+        } catch (Throwable t) {
+            Log.w(TAG, "preloadCompatRules failed", t);
+        }
+    }
+
     private static void configureVmRuntimeForPackage(String bundleName) {
         int targetSdk = 0;
         try {
@@ -224,21 +274,13 @@ public final class SameAppSubProcessMain {
     private static long[] disabledCompatChangesFor(int targetSdk) {
         try {
             Class<?> crClass = Class.forName("com.android.internal.compat.CompatibilityRules");
-            Method getRules = crClass.getMethod("getRules");
+            Method getRules = crClass.getDeclaredMethod("getRules");
+            getRules.setAccessible(true);
             android.util.LongSparseArray<?> rules =
                     (android.util.LongSparseArray<?>) getRules.invoke(null);
-            if (rules == null || rules.size() == 0) {
-                try {
-                    Method preload = Class.forName("com.android.internal.os.ZygoteInit")
-                            .getDeclaredMethod("preloadCompatConfig");
-                    preload.setAccessible(true);
-                    preload.invoke(null);
-                    rules = (android.util.LongSparseArray<?>) getRules.invoke(null);
-                } catch (Throwable ignored) {
-                }
-            }
             if (rules == null || rules.size() == 0) return new long[0];
-            Method isEnabled = crClass.getMethod("isChangeEnabled", long.class, int.class);
+            Method isEnabled = crClass.getDeclaredMethod("isChangeEnabled", long.class, int.class);
+            isEnabled.setAccessible(true);
             long[] out = new long[rules.size()];
             int n = 0;
             for (int i = 0; i < rules.size(); i++) {
@@ -251,6 +293,7 @@ public final class SameAppSubProcessMain {
             Arrays.sort(disabled);
             return disabled;
         } catch (Throwable t) {
+            Log.w(TAG, "disabledCompatChangesFor failed", t);
             return new long[0];
         }
     }

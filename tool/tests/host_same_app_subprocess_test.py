@@ -977,14 +977,31 @@ public final class SameAppSubProcessHostTest {
                 coreComp, coreInfo, false, Context.BIND_AUTO_CREATE, null, 99, 0, false),
                 "refuse foreign userId=99");
 
-        // 13. GMS / Vending / GSF excluded when gms_d2=true
-        for (String gmsPkg : new String[] { "com.google.android.gms", "com.android.vending", "com.google.android.gsf" }) {
+        // 13. GMS / GSF stay single-process on GMS D2 when gms_d2=true, while
+        // Play Store (com.android.vending) admits its own same-APK non-isolated
+        // sub-processes (:background, :quick_launch) because D2ServiceRouter
+        // deliberately keeps them separate from main (T148).
+        for (String gmsPkg : new String[] { "com.google.android.gms", "com.google.android.gsf" }) {
             ComponentName gc = new ComponentName(gmsPkg, gmsPkg + ".BgSvc");
             ServiceInfo gi = makeService(gmsPkg, gmsPkg + ".BgSvc", gmsPkg + ":background", uid);
             check(!SameAppSubProcessManager.admits(gmsPkg, gmsPkg, uid, true,
                     gc, gi, false, Context.BIND_AUTO_CREATE, null, 0, 0, false),
                     "exclude " + gmsPkg + " when gms_d2=true");
         }
+        ComponentName vendBg = new ComponentName("com.android.vending", "com.android.vending.BgSvc");
+        ServiceInfo vendBgInfo = makeService("com.android.vending", "com.android.vending.BgSvc",
+                "com.android.vending:background", uid);
+        check(SameAppSubProcessManager.admits("com.android.vending", "com.android.vending", uid, true,
+                vendBg, vendBgInfo, false, Context.BIND_AUTO_CREATE, null, 0, 0, false),
+                "admit com.android.vending :background when gms_d2=true");
+        // Vending isolated sub-process MUST still be refused!
+        ServiceInfo vendIso = makeService("com.android.vending", "com.android.vending.IsoSvc",
+                "com.android.vending:isolated_service", uid);
+        vendIso.flags = ServiceInfo.FLAG_ISOLATED_PROCESS;
+        check(!SameAppSubProcessManager.admits("com.android.vending", "com.android.vending", uid, true,
+                new ComponentName("com.android.vending", "com.android.vending.IsoSvc"),
+                vendIso, false, Context.BIND_AUTO_CREATE, null, 0, 0, false),
+                "refuse com.android.vending :isolated_service when gms_d2=true");
 
         // 14. Disabled service or disabled app refused
         ServiceInfo disSvc = makeService("com.tencent.mm", "com.tencent.mm.booter.CoreService",

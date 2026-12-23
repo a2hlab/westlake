@@ -576,6 +576,12 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // smart-TV remote apps NPEd in NsdManager.discoverServices().
             case "servicediscovery":
                 return getAdapterBinder("adapter.nsd.NsdServiceAdapter");
+            // r5a: Context.ROLLBACK_SERVICE ("rollback"). RollbackManagerFrameworkInitializer
+            // resolves IRollbackManager via getServiceOrThrow("rollback"); unrouted,
+            // getSystemService("rollback") returned null and Play Store threw
+            // UnsupportedOperationException("Android is missing rollback service") on Install.
+            case "rollback":
+                return getAdapterBinder("adapter.rollback.RollbackManagerAdapter");
             // Explicit stub-null whitelist (feedback.txt line 12): services
             // for which OH has no analog and HelloWorld path tolerates null.
             case "network_management":

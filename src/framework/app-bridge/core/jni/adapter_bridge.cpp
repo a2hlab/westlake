@@ -285,6 +285,9 @@ extern "C" JNIEXPORT jint JNICALL
 Java_adapter_packagemanager_PackageManagerAdapter_nativeCheckPermission(
         JNIEnv* env, jclass clazz, jstring bundleName, jstring permission);
 extern "C" JNIEXPORT jboolean JNICALL pm_has_sa(JNIEnv* env, jclass clazz, jint said);
+extern "C" JNIEXPORT jstring JNICALL
+Java_adapter_packagemanager_PackageInstallerAdapter_nativeCommitStagedApks(
+        JNIEnv* env, jclass clazz, jobjectArray apkPaths, jobjectArray streamNames, jint userId);
 // Defined in package-manager/jni/package_cache_invalidator.cpp (BMS set): the
 // package-change upcall PackageManagerAdapter.onPackageChanged must be bound
 // here, where the PathClassLoader class object is at hand — a binder thread's
@@ -453,6 +456,24 @@ extern "C" void adapter_bridge_register_adapter_natives(JNIEnv* env) {
         } else {
             LOGE("[D2-CL] PackageManagerAdapter load failed — PM natives unregistered");
         }
+#if !defined(OH_BRIDGE_STAGED) || defined(OH_BRIDGE_MOD_BMS)
+        jclass piCls = adapter_bridge_load_class(env, "adapter/packagemanager/PackageInstallerAdapter");
+        if (piCls != nullptr) {
+            static const JNINativeMethod kPiMethods[] = {
+                { const_cast<char*>("nativeCommitStagedApks"),
+                  const_cast<char*>("([Ljava/lang/String;[Ljava/lang/String;I)Ljava/lang/String;"),
+                  reinterpret_cast<void*>(
+                      Java_adapter_packagemanager_PackageInstallerAdapter_nativeCommitStagedApks) },
+            };
+            if (env->RegisterNatives(piCls, kPiMethods, 1) != JNI_OK) {
+                if (env->ExceptionCheck()) env->ExceptionClear();
+                LOGE("[D2-CL] RegisterNatives(PackageInstallerAdapter) failed");
+            } else {
+                LOGI("[D2-CL] PackageInstallerAdapter nativeCommitStagedApks registered");
+            }
+            env->DeleteLocalRef(piCls);
+        }
+#endif
 #endif  // ABILITY || BMS
     } else {
         LOGE("[D2-CL] AppSchedulerBridge probe-load FAILED "

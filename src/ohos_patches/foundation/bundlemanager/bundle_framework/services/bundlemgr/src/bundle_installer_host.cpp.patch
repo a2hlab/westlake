@@ -1,0 +1,163 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_installer_host.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_installer_host.cpp
+@@ -921,6 +921,86 @@
+     return ERR_OK;
+ }
+ 
++#ifdef OH_ADAPTER_ANDROID
++bool BundleInstallerHost::IsVerifiedVendingCaller(int32_t targetUserId)
++{
++    if (!OHOS::system::GetBoolParameter("persist.oh.adapter.gms_d2", false)) {
++        return false;
++    }
++    const int32_t callingUid = IPCSkeleton::GetCallingUid();
++    const uint32_t callingToken = IPCSkeleton::GetCallingTokenID();
++    if (callingUid < Constants::BASE_USER_RANGE || callingToken == 0 ||
++        callingToken == static_cast<uint32_t>(callingUid)) {
++        return false;
++    }
++    const int32_t callerUserId = callingUid / Constants::BASE_USER_RANGE;
++    if (targetUserId != Constants::UNSPECIFIED_USERID && targetUserId != callerUserId) {
++        return false;
++    }
++    auto dataMgr = DelayedSingleton<BundleMgrService>::GetInstance()->GetDataMgr();
++    if (dataMgr == nullptr) {
++        return false;
++    }
++    constexpr int32_t kIdentityFlags = 0x81; // GET_BUNDLE_INFO_WITH_APPLICATION | GET_BUNDLE_INFO_WITH_SIGNATURE_INFO
++    BundleInfo vending;
++    if (dataMgr->GetBundleInfoV9("com.android.vending", kIdentityFlags, vending, callerUserId) != ERR_OK) {
++        return false;
++    }
++    if (vending.name != "com.android.vending" ||
++        vending.uid != callingUid ||
++        vending.applicationInfo.uid != callingUid ||
++        vending.applicationInfo.bundleName != "com.android.vending" ||
++        vending.applicationInfo.accessTokenId != callingToken ||
++        vending.applicationInfo.bundleType != BundleType::APP_ANDROID ||
++        !vending.applicationInfo.enabled ||
++        vending.appIndex != 0 || vending.applicationInfo.appIndex != 0) {
++        return false;
++    }
++    const std::string &fp = vending.signatureInfo.fingerprint;
++    constexpr const char *kOfficialVendingSigner =
++        "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053";
++    if (fp.size() != 64) {
++        return false;
++    }
++    for (size_t i = 0; i < 64; ++i) {
++        char c = fp[i];
++        if (c >= 'A' && c <= 'F') c = static_cast<char>(c - 'A' + 'a');
++        if (c != kOfficialVendingSigner[i]) {
++            return false;
++        }
++    }
++    return true;
++}
++
++bool BundleInstallerHost::InstallFromVerifiedVendingStream(
++    const std::vector<std::string> &bundleFilePaths,
++    const InstallParam &installParam, const sptr<IStatusReceiver> &statusReceiver)
++{
++    if (!CheckBundleInstallerManager(statusReceiver)) {
++        LOG_E(BMS_TAG_INSTALLER, "vending stream install: statusReceiver invalid");
++        return false;
++    }
++    if (!IsVerifiedVendingCaller(installParam.userId) || bundleFilePaths.size() != 1) {
++        statusReceiver->OnFinished(ERR_APPEXECFWK_INSTALL_PERMISSION_DENIED, "");
++        return false;
++    }
++    const std::string &dir = bundleFilePaths[0];
++    if (dir.find(ServiceConstants::RELATIVE_PATH) != std::string::npos ||
++        dir.find("stream_install") == std::string::npos) {
++        statusReceiver->OnFinished(ERR_APPEXECFWK_INSTALL_FILE_PATH_INVALID, "");
++        return false;
++    }
++    InstallParam verifiedInstallParam = installParam;
++    verifiedInstallParam.userId = IPCSkeleton::GetCallingUid() / Constants::BASE_USER_RANGE;
++    verifiedInstallParam.allUser = false;
++    verifiedInstallParam.isPreInstallApp = false;
++    verifiedInstallParam.isSelfUpdate = false;
++    verifiedInstallParam.isOTA = false;
++    manager_->CreateInstallTask(bundleFilePaths, verifiedInstallParam, statusReceiver);
++    return true;
++}
++#endif
++
+ sptr<IBundleStreamInstaller> BundleInstallerHost::CreateStreamInstaller(const InstallParam &installParam,
+     const sptr<IStatusReceiver> &statusReceiver, const std::vector<std::string> &originHapPaths)
+ {
+@@ -929,14 +1009,29 @@
+         return nullptr;
+     }
+     InstallParam verifiedInstallParam = installParam;
++#ifdef OH_ADAPTER_ANDROID
++    bool vendingApkOnly = false;
++#endif
+     auto verifyResult = VerifyCreateStreamInstallerPermission(installParam, verifiedInstallParam);
+     if (verifyResult != ERR_OK) {
++#ifdef OH_ADAPTER_ANDROID
++        if (originHapPaths.empty() && !installParam.isPreInstallApp && !installParam.allUser &&
++            !installParam.isSelfUpdate && !installParam.isOTA && installParam.sharedBundleDirPaths.empty() &&
++            IsVerifiedVendingCaller(installParam.userId)) {
++            verifiedInstallParam.userId = IPCSkeleton::GetCallingUid() / Constants::BASE_USER_RANGE;
++            verifiedInstallParam.installFlag = InstallFlag::REPLACE_EXISTING;
++            vendingApkOnly = true;
++            LOG_I(BMS_TAG_INSTALLER, "CreateStreamInstaller admitted for pinned com.android.vending user=%{public}d",
++                verifiedInstallParam.userId);
++        } else
++#endif
+         if (!OHOS::system::GetBoolParameter(ServiceConstants::DEVELOPERMODE_STATE, false) ||
+             !BundlePermissionMgr::VerifyCallingPermissionForAll(Constants::PERMISSION_ALLOW_USE_BM)) {
+             statusReceiver->OnFinished(verifyResult, "");
+             return nullptr;
++        } else {
++            verifiedInstallParam.isCheckDebugApp = true;
+         }
+-        verifiedInstallParam.isCheckDebugApp = true;
+     }
+     auto uid = IPCSkeleton::GetCallingUid();
+     sptr<BundleStreamInstallerHostImpl> streamInstaller(new (std::nothrow) BundleStreamInstallerHostImpl(
+@@ -946,6 +1041,11 @@
+         statusReceiver->OnFinished(ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR, "");
+         return nullptr;
+     }
++#ifdef OH_ADAPTER_ANDROID
++    if (vendingApkOnly) {
++        streamInstaller->SetApkOnlyVendingMode(true);
++    }
++#endif
+     bool res = streamInstaller->Init(verifiedInstallParam, statusReceiver, originHapPaths);
+     if (!res) {
+         LOG_E(BMS_TAG_INSTALLER, "stream installer init failed");
+@@ -1010,7 +1110,15 @@
+ 
+ bool BundleInstallerHost::DestoryBundleStreamInstaller(uint32_t streamInstallerId)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    bool vendingOnly = false;
++#endif
+     if (!VerifyDestoryBundleStreamInstallerPermission()) {
++#ifdef OH_ADAPTER_ANDROID
++        if (IsVerifiedVendingCaller(Constants::UNSPECIFIED_USERID)) {
++            vendingOnly = true;
++        } else
++#endif
+         if (!OHOS::system::GetBoolParameter(ServiceConstants::DEVELOPERMODE_STATE, false) ||
+             !BundlePermissionMgr::VerifyCallingPermissionForAll(Constants::PERMISSION_ALLOW_USE_BM)) {
+             return false;
+@@ -1019,6 +1127,14 @@
+     std::lock_guard<std::mutex> lock(streamInstallMutex_);
+     for (auto it = streamInstallers_.begin(); it != streamInstallers_.end();) {
+         if ((*it)->GetInstallerId() == streamInstallerId) {
++#ifdef OH_ADAPTER_ANDROID
++            if (vendingOnly) {
++                auto *impl = static_cast<BundleStreamInstallerHostImpl *>((*it).GetRefPtr());
++                if (impl == nullptr || !impl->IsApkOnlyVendingOwnedBy(IPCSkeleton::GetCallingUid())) {
++                    return false;
++                }
++            }
++#endif
+             (*it)->UnInit();
+             it = streamInstallers_.erase(it);
+         } else {

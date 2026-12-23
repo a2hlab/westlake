@@ -389,7 +389,7 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
 
     @Override
     public boolean canRequestPackageInstalls(String packageName, int userId) {
-        return false;
+        return PackageInstallerAdapter.isVerifiedOfficialVendingPackage(packageName, userId);
     }
 
     @Override
@@ -3675,8 +3675,38 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
      */
     private static boolean callerHolds(String permission) {
         android.app.Application app = android.app.ActivityThread.currentApplication();
-        return app != null
-                && app.checkCallingOrSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED;
+        if (app != null
+                && app.checkCallingOrSelfPermission(permission) == android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            return true;
+        }
+        // Official Google Play Store (com.android.vending) is a system-consented
+        // priv-app on Android holding INTERACT_ACROSS_USERS for MATCH_ANY_USER
+        // signature-conflict and package-inventory checks before installing apps.
+        // Under gms_d2=true, allow ONLY the cryptographically pinned local Vending
+        // process (verified fresh against BMS) to satisfy INTERACT_ACROSS_USERS on
+        // this single-user device; never _FULL, never spoofed signers, never remote
+        // or foreign callers.
+        int myUid = android.os.Process.myUid();
+        if (UserQueryPolicy.INTERACT_ACROSS_USERS.equals(permission)
+                && adapter.core.GmsD2Feature.enabled()
+                && myUid > 0
+                && android.os.Binder.getCallingUid() == myUid
+                && android.os.Binder.getCallingPid() == android.os.Process.myPid()
+                && "com.android.vending".equals(selfPackageName())) {
+            try {
+                String json = gmsCommittedBundleInfo("com.android.vending");
+                if (json != null && !json.isEmpty()) {
+                    org.json.JSONObject rec = new org.json.JSONObject(json);
+                    return "com.android.vending".equals(rec.optString("name"))
+                            && rec.optInt("uid", -1) == myUid
+                            && "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053"
+                                    .equalsIgnoreCase(rec.optString("fingerprint"));
+                }
+            } catch (RuntimeException | org.json.JSONException ignored) {
+                return false;
+            }
+        }
+        return false;
     }
 
     /** The raw facts InstallSourceLogic decides on: one line each (tool/tests/host_install_source_test.py audits them). */

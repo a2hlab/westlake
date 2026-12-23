@@ -8,11 +8,17 @@
 #include "package_cache_invalidator.h"
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
+#include <cerrno>
+#include <cstring>
+#include <fcntl.h>
 #include <jni.h>
 #include <map>       // query answer cache (see "Query answer cache" below)
 #include <mutex>
 #include <string>
 #include <set>
+#include <sys/stat.h>
 #include <vector>    // BundleInfo / AbilityInfo query out-params
 #include <unistd.h>  // getuid() — derive querying OS-account user from process uid
 
@@ -23,6 +29,10 @@
 // OH BMS interfaces
 #include "bundle_mgr_interface.h"
 #include "bundle_mgr_proxy.h"
+#include "bundle_installer_interface.h"
+#include "bundle_stream_installer_interface.h"
+#include "status_receiver_host.h"
+#include "install_param.h"
 #include "appexecfwk_errors.h"
 #include "bundle_info.h"
 #include "application_info.h"
@@ -1222,6 +1232,260 @@ JNIEXPORT jboolean JNICALL pm_has_sa(JNIEnv*, jclass, jint said) {
     bool present = samgr->CheckSystemAbility(said) != nullptr;
     LOGI("pm_has_sa(%{public}d) -> %{public}d", said, present ? 1 : 0);
     return present ? JNI_TRUE : JNI_FALSE;
+}
+
+}  // extern "C"
+
+namespace {
+
+class StreamInstallStatusReceiver final : public OHOS::AppExecFwk::StatusReceiverHost {
+public:
+    StreamInstallStatusReceiver() = default;
+    ~StreamInstallStatusReceiver() override = default;
+
+    void OnStatusNotify(const int progress) override {
+        LOGI("StreamInstall progress=%{public}d", progress);
+    }
+
+    void OnFinished(const int32_t resultCode, const std::string& resultMsg) override {
+        {
+            std::lock_guard<std::mutex> lock(mu_);
+            resultCode_ = resultCode;
+            resultMsg_ = resultMsg;
+            finished_ = true;
+        }
+        cv_.notify_all();
+    }
+
+    bool Wait(int32_t timeoutSeconds, int32_t& outCode, std::string& outMsg) {
+        std::unique_lock<std::mutex> lock(mu_);
+        const bool ok = cv_.wait_for(
+            lock, std::chrono::seconds(timeoutSeconds), [this]() { return finished_; });
+        if (!ok) {
+            outCode = -ETIMEDOUT;
+            outMsg = "timed out waiting for OH BMS StreamInstall";
+            return false;
+        }
+        outCode = resultCode_;
+        outMsg = resultMsg_;
+        return true;
+    }
+
+private:
+    std::mutex mu_;
+    std::condition_variable cv_;
+    bool finished_ = false;
+    int32_t resultCode_ = -1;
+    std::string resultMsg_;
+};
+
+bool IsSafeStreamApkName(const std::string& name) {
+    if (name.size() <= 4 || name.size() > 128) return false;
+    if (name.compare(name.size() - 4, 4, ".apk") != 0) return false;
+    if (name.find("..") != std::string::npos) return false;
+    for (char c : name) {
+        if (c == '/' || c == '\\' || c == '\0') return false;
+    }
+    return true;
+}
+
+bool CopyFileToFd(const std::string& srcPath, int32_t dstFd, std::string& errOut) {
+    int inFd = open(srcPath.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (inFd < 0) {
+        errOut = std::string("open staged APK failed: ") + std::strerror(errno);
+        return false;
+    }
+    struct stat st {};
+    if (fstat(inFd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= 0) {
+        close(inFd);
+        errOut = "staged APK is not a non-empty regular file";
+        return false;
+    }
+    std::vector<uint8_t> buf(64 * 1024);
+    while (true) {
+        ssize_t n = read(inFd, buf.data(), buf.size());
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0) {
+            errOut = std::string("read staged APK failed: ") + std::strerror(errno);
+            close(inFd);
+            return false;
+        }
+        if (n == 0) break;
+        size_t off = 0;
+        while (off < static_cast<size_t>(n)) {
+            ssize_t w = write(dstFd, buf.data() + off, static_cast<size_t>(n) - off);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) {
+                errOut = std::string("write BMS stream FD failed: ") + std::strerror(errno);
+                close(inFd);
+                return false;
+            }
+            off += static_cast<size_t>(w);
+        }
+    }
+    close(inFd);
+    (void)fsync(dstFd);
+    return true;
+}
+
+}  // namespace
+
+int32_t OHBundleMgrClient::commitStagedApks(const std::vector<std::string>& apkPaths,
+                                            const std::vector<std::string>& streamNames,
+                                            int32_t userId,
+                                            std::string& outMsg) {
+    if (apkPaths.empty() || apkPaths.size() != streamNames.size()) {
+        outMsg = "invalid staged APK list";
+        return -EINVAL;
+    }
+    for (const auto& name : streamNames) {
+        if (!IsSafeStreamApkName(name)) {
+            outMsg = "invalid stream APK name: " + name;
+            return -EINVAL;
+        }
+    }
+    if (!connect()) {
+        outMsg = "failed to connect to OH BMS";
+        return -EIO;
+    }
+
+    OHOS::sptr<OHOS::AppExecFwk::IBundleMgr> mgr;
+    {
+        std::lock_guard<std::mutex> lock(sMutex);
+        mgr = bundleMgr_;
+    }
+    if (mgr == nullptr) {
+        outMsg = "BMS proxy unavailable";
+        return -EIO;
+    }
+
+    auto installer = mgr->GetBundleInstaller();
+    if (installer == nullptr) {
+        outMsg = "GetBundleInstaller denied or unavailable";
+        return -EACCES;
+    }
+
+    OHOS::AppExecFwk::InstallParam param;
+    param.userId = userId > 0 ? userId : ActiveUserId();
+    param.installFlag = OHOS::AppExecFwk::InstallFlag::REPLACE_EXISTING;
+    param.isKeepData = false;
+
+    OHOS::sptr<StreamInstallStatusReceiver> receiver = new (std::nothrow) StreamInstallStatusReceiver();
+    if (receiver == nullptr) {
+        outMsg = "OOM creating StatusReceiver";
+        return -ENOMEM;
+    }
+
+    std::vector<std::string> emptyOrigin;
+    auto streamInstaller = installer->CreateStreamInstaller(param, receiver, emptyOrigin);
+    if (streamInstaller == nullptr) {
+        int32_t rc = -EACCES;
+        std::string msg;
+        if (receiver->Wait(2, rc, msg) && rc != 0) {
+            outMsg = msg.empty() ? "CreateStreamInstaller rejected" : msg;
+            return rc;
+        }
+        outMsg = "CreateStreamInstaller returned null";
+        return -EACCES;
+    }
+
+    const uint32_t streamId = streamInstaller->GetInstallerId();
+    auto cleanup = [&]() {
+        if (streamId > 0) {
+            installer->DestoryBundleStreamInstaller(streamId);
+        }
+    };
+
+    for (size_t i = 0; i < apkPaths.size(); ++i) {
+        int32_t fd = streamInstaller->CreateStream(streamNames[i]);
+        if (fd < 0) {
+            cleanup();
+            outMsg = "CreateStream failed for " + streamNames[i];
+            return -EACCES;
+        }
+        std::string copyErr;
+        const bool copied = CopyFileToFd(apkPaths[i], fd, copyErr);
+        close(fd);
+        if (!copied) {
+            cleanup();
+            outMsg = copyErr;
+            return -EIO;
+        }
+    }
+
+    if (!streamInstaller->Install()) {
+        int32_t rc = -EIO;
+        std::string msg;
+        if (receiver->Wait(2, rc, msg) && rc != 0) {
+            cleanup();
+            outMsg = msg.empty() ? "StreamInstaller::Install failed" : msg;
+            return rc;
+        }
+        cleanup();
+        outMsg = "StreamInstaller::Install returned false";
+        return -EIO;
+    }
+
+    int32_t finalCode = -1;
+    std::string finalMsg;
+    receiver->Wait(180, finalCode, finalMsg);
+    cleanup();
+    if (finalCode == 0) {
+        clearBundleInfoCache();
+    }
+    outMsg = finalMsg;
+    return finalCode;
+}
+
+extern "C" {
+
+JNIEXPORT jstring JNICALL
+Java_adapter_packagemanager_PackageInstallerAdapter_nativeCommitStagedApks(
+        JNIEnv* env, jclass, jobjectArray jApkPaths, jobjectArray jStreamNames, jint userId) {
+    if (jApkPaths == nullptr || jStreamNames == nullptr) {
+        return env->NewStringUTF("ERR:-22:null staged APK arrays");
+    }
+    const jsize n = env->GetArrayLength(jApkPaths);
+    const jsize m = env->GetArrayLength(jStreamNames);
+    if (n <= 0 || n != m || n > 128) {
+        return env->NewStringUTF("ERR:-22:invalid staged APK array length");
+    }
+    std::vector<std::string> paths;
+    std::vector<std::string> names;
+    paths.reserve(static_cast<size_t>(n));
+    names.reserve(static_cast<size_t>(n));
+    for (jsize i = 0; i < n; ++i) {
+        jstring jp = static_cast<jstring>(env->GetObjectArrayElement(jApkPaths, i));
+        jstring jn = static_cast<jstring>(env->GetObjectArrayElement(jStreamNames, i));
+        if (jp == nullptr || jn == nullptr) {
+            if (jp) env->DeleteLocalRef(jp);
+            if (jn) env->DeleteLocalRef(jn);
+            return env->NewStringUTF("ERR:-22:null path or stream name");
+        }
+        const char* ps = env->GetStringUTFChars(jp, nullptr);
+        const char* ns = env->GetStringUTFChars(jn, nullptr);
+        if (ps == nullptr || ns == nullptr) {
+            if (ps) env->ReleaseStringUTFChars(jp, ps);
+            if (ns) env->ReleaseStringUTFChars(jn, ns);
+            env->DeleteLocalRef(jp);
+            env->DeleteLocalRef(jn);
+            return env->NewStringUTF("ERR:-12:GetStringUTFChars failed");
+        }
+        paths.emplace_back(ps);
+        names.emplace_back(ns);
+        env->ReleaseStringUTFChars(jp, ps);
+        env->ReleaseStringUTFChars(jn, ns);
+        env->DeleteLocalRef(jp);
+        env->DeleteLocalRef(jn);
+    }
+    std::string msg;
+    const int32_t rc = OHBundleMgrClient::getInstance().commitStagedApks(
+        paths, names, static_cast<int32_t>(userId), msg);
+    if (rc == 0) {
+        return env->NewStringUTF("OK");
+    }
+    std::string out = "ERR:" + std::to_string(rc) + ":" + msg;
+    return env->NewStringUTF(out.c_str());
 }
 
 }  // extern "C"

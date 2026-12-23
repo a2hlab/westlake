@@ -13,6 +13,7 @@
 
 #include <cstddef>
 #include <string>
+#include <vector>
 
 // OH IPC types (provided by OH SDK at build time)
 namespace OHOS {
@@ -119,6 +120,16 @@ public:
      * @return 0 for granted, -1 for denied
      */
     int32_t checkPermission(const std::string& bundleName, const std::string& permission);
+
+    /**
+     * Stream-install staged APK files into OH BMS via IBundleInstaller::CreateStreamInstaller.
+     * Authorized server-side by OH BMS strictly for pinned official Vending under gms_d2=true.
+     * Returns 0 on success or OH BMS ErrCode on failure; writes status details into outMsg.
+     */
+    int32_t commitStagedApks(const std::vector<std::string>& apkPaths,
+                             const std::vector<std::string>& streamNames,
+                             int32_t userId,
+                             std::string& outMsg);
 
 private:
     bool readCommittedSelf(OHOS::AppExecFwk::BundleInfo& info);

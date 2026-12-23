@@ -15,8 +15,11 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Parcel;
+import android.util.Base64;
 import adapter.core.AdapterLog;
 
+import org.json.JSONArray;
 import org.json.JSONException;
 import org.json.JSONObject;
 
@@ -160,40 +163,239 @@ public class BroadcastEventConverter {
         return ohEvents;
     }
 
+    // Reserved metadata key carrying exact Android Bundle type tags for types
+    // JSON cannot disambiguate natively (Long vs Integer, Float vs Double,
+    // Short/Byte, primitive/String arrays, nested Bundles).
+    private static final String TYPE_META_KEY = "__wl_types";
+    // Reserved key carrying a base64-encoded Parcel snapshot of the Bundle so
+    // Parcelable / Serializable broadcast extras (e.g. Play Store ProtoParsers
+    // STATE_UPDATE_BROADCAST_ACTION between :background and main) survive OHOS
+    // CES intact, matching IntentWantConverter's PARCEL_KEY mechanism.
+    private static final String PARCEL_KEY = "__wl_parcel_b64";
+    private static final int PARCEL_MAX_CHARS = 128 * 1024;
+
+    private static String marshalExtras(Bundle bundle) {
+        Parcel p = null;
+        try {
+            p = Parcel.obtain();
+            p.writeBundle(bundle);
+            byte[] data = p.marshall();
+            String encoded = Base64.encodeToString(data, Base64.NO_WRAP);
+            if (encoded.length() > PARCEL_MAX_CHARS) {
+                AdapterLog.w(TAG, "bundleToJson parcel skipped: " + encoded.length()
+                        + " chars exceeds limit " + PARCEL_MAX_CHARS);
+                return null;
+            }
+            return encoded;
+        } catch (Throwable t) {
+            return null;
+        } finally {
+            if (p != null) p.recycle();
+        }
+    }
+
+    private static Bundle unmarshalExtras(String encoded) {
+        Parcel p = null;
+        try {
+            byte[] data = Base64.decode(encoded, Base64.NO_WRAP);
+            p = Parcel.obtain();
+            p.unmarshall(data, 0, data.length);
+            p.setDataPosition(0);
+            ClassLoader cl = null;
+            try {
+                android.app.Application app = android.app.ActivityThread.currentApplication();
+                if (app != null) cl = app.getClassLoader();
+            } catch (Throwable ignored) {}
+            if (cl == null) cl = Thread.currentThread().getContextClassLoader();
+            Bundle b = p.readBundle(cl);
+            if (b != null) b.setClassLoader(cl);
+            return b;
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "jsonToBundle parcel unmarshall failed, falling back to JSON: " + t);
+            return null;
+        } finally {
+            if (p != null) p.recycle();
+        }
+    }
+
     /**
-     * Serialize a Bundle to a JSON string for passing through JNI/IPC.
+     * Serialize a Bundle to a JSON string for passing through JNI/IPC,
+     * preserving Android Parcelable/Serializable extras (via base64 Parcel)
+     * plus typed scalar, array, and nested Bundle values so Intent.getIntExtra,
+     * getLongExtra, getBooleanExtra, and getParcelableExtra succeed on receipt.
      */
     public static String bundleToJson(Bundle extras) {
         if (extras == null) return null;
-        JSONObject json = new JSONObject();
-        try {
-            for (String key : extras.keySet()) {
-                Object val = extras.get(key);
-                if (val != null) {
-                    json.put(key, val.toString());
-                }
-            }
-        } catch (JSONException e) {
-            AdapterLog.w(TAG, "bundleToJson error: " + e.getMessage());
+        JSONObject json = bundleToJsonObject(extras);
+        String parcel = marshalExtras(extras);
+        if (parcel != null) {
+            try {
+                json.put(PARCEL_KEY, parcel);
+            } catch (JSONException ignored) {}
         }
         return json.toString();
     }
 
+    private static JSONObject bundleToJsonObject(Bundle extras) {
+        JSONObject json = new JSONObject();
+        JSONObject types = new JSONObject();
+        try {
+            for (String key : extras.keySet()) {
+                if (TYPE_META_KEY.equals(key) || PARCEL_KEY.equals(key)) continue;
+                Object val = extras.get(key);
+                if (val == null) continue;
+                if (val instanceof String) {
+                    json.put(key, (String) val);
+                } else if (val instanceof Integer) {
+                    json.put(key, ((Integer) val).intValue());
+                } else if (val instanceof Boolean) {
+                    json.put(key, ((Boolean) val).booleanValue());
+                } else if (val instanceof Long) {
+                    json.put(key, ((Long) val).longValue());
+                    types.put(key, "J");
+                } else if (val instanceof Float) {
+                    json.put(key, ((Float) val).doubleValue());
+                    types.put(key, "F");
+                } else if (val instanceof Double) {
+                    json.put(key, ((Double) val).doubleValue());
+                } else if (val instanceof Short) {
+                    json.put(key, ((Short) val).intValue());
+                    types.put(key, "S");
+                } else if (val instanceof Byte) {
+                    json.put(key, ((Byte) val).intValue());
+                    types.put(key, "B");
+                } else if (val instanceof int[]) {
+                    JSONArray arr = new JSONArray();
+                    for (int v : (int[]) val) arr.put(v);
+                    json.put(key, arr);
+                    types.put(key, "I[");
+                } else if (val instanceof long[]) {
+                    JSONArray arr = new JSONArray();
+                    for (long v : (long[]) val) arr.put(v);
+                    json.put(key, arr);
+                    types.put(key, "J[");
+                } else if (val instanceof boolean[]) {
+                    JSONArray arr = new JSONArray();
+                    for (boolean v : (boolean[]) val) arr.put(v);
+                    json.put(key, arr);
+                    types.put(key, "Z[");
+                } else if (val instanceof String[]) {
+                    JSONArray arr = new JSONArray();
+                    for (String v : (String[]) val) arr.put(v != null ? v : JSONObject.NULL);
+                    json.put(key, arr);
+                    types.put(key, "L[");
+                } else if (val instanceof Bundle) {
+                    json.put(key, bundleToJsonObject((Bundle) val));
+                    types.put(key, "Bundle");
+                } else {
+                    json.put(key, val.toString());
+                }
+            }
+            if (types.length() > 0) {
+                json.put(TYPE_META_KEY, types);
+            }
+        } catch (JSONException e) {
+            AdapterLog.w(TAG, "bundleToJson error: " + e.getMessage());
+        }
+        return json;
+    }
+
     /**
-     * Deserialize a JSON string back to a Bundle.
+     * Deserialize a JSON string back to a Bundle, restoring exact scalar,
+     * array, and nested Bundle types.
      */
     public static Bundle jsonToBundle(String jsonStr) {
         Bundle bundle = new Bundle();
         if (jsonStr == null || jsonStr.isEmpty()) return bundle;
         try {
             JSONObject json = new JSONObject(jsonStr);
-            Iterator<String> keys = json.keys();
-            while (keys.hasNext()) {
-                String key = keys.next();
-                bundle.putString(key, json.getString(key));
+            String parcel = json.optString(PARCEL_KEY, null);
+            if (parcel != null && !parcel.isEmpty()) {
+                Bundle restored = unmarshalExtras(parcel);
+                if (restored != null) {
+                    return restored;
+                }
             }
+            return jsonObjectToBundle(json);
         } catch (JSONException e) {
             AdapterLog.w(TAG, "jsonToBundle error: " + e.getMessage());
+            return bundle;
+        }
+    }
+
+    private static Bundle jsonObjectToBundle(JSONObject json) throws JSONException {
+        Bundle bundle = new Bundle();
+        JSONObject types = json.optJSONObject(TYPE_META_KEY);
+        Iterator<String> keys = json.keys();
+        while (keys.hasNext()) {
+            String key = keys.next();
+            if (TYPE_META_KEY.equals(key) || PARCEL_KEY.equals(key)) continue;
+            Object raw = json.opt(key);
+            if (raw == null || raw == JSONObject.NULL) continue;
+            String tag = types != null ? types.optString(key, "") : "";
+            switch (tag) {
+                case "J":
+                    bundle.putLong(key, json.getLong(key));
+                    continue;
+                case "F":
+                    bundle.putFloat(key, (float) json.getDouble(key));
+                    continue;
+                case "S":
+                    bundle.putShort(key, (short) json.getInt(key));
+                    continue;
+                case "B":
+                    bundle.putByte(key, (byte) json.getInt(key));
+                    continue;
+                case "I[": {
+                    JSONArray arr = json.getJSONArray(key);
+                    int[] out = new int[arr.length()];
+                    for (int i = 0; i < out.length; i++) out[i] = arr.getInt(i);
+                    bundle.putIntArray(key, out);
+                    continue;
+                }
+                case "J[": {
+                    JSONArray arr = json.getJSONArray(key);
+                    long[] out = new long[arr.length()];
+                    for (int i = 0; i < out.length; i++) out[i] = arr.getLong(i);
+                    bundle.putLongArray(key, out);
+                    continue;
+                }
+                case "Z[": {
+                    JSONArray arr = json.getJSONArray(key);
+                    boolean[] out = new boolean[arr.length()];
+                    for (int i = 0; i < out.length; i++) out[i] = arr.getBoolean(i);
+                    bundle.putBooleanArray(key, out);
+                    continue;
+                }
+                case "L[": {
+                    JSONArray arr = json.getJSONArray(key);
+                    String[] out = new String[arr.length()];
+                    for (int i = 0; i < out.length; i++) {
+                        out[i] = arr.isNull(i) ? null : arr.getString(i);
+                    }
+                    bundle.putStringArray(key, out);
+                    continue;
+                }
+                case "Bundle":
+                    if (raw instanceof JSONObject) {
+                        bundle.putBundle(key, jsonObjectToBundle((JSONObject) raw));
+                        continue;
+                    }
+                    break;
+                default:
+                    break;
+            }
+            if (raw instanceof Integer) {
+                bundle.putInt(key, ((Integer) raw).intValue());
+            } else if (raw instanceof Long) {
+                bundle.putLong(key, ((Long) raw).longValue());
+            } else if (raw instanceof Boolean) {
+                bundle.putBoolean(key, ((Boolean) raw).booleanValue());
+            } else if (raw instanceof Double) {
+                bundle.putDouble(key, ((Double) raw).doubleValue());
+            } else {
+                bundle.putString(key, raw.toString());
+            }
         }
         return bundle;
     }

@@ -1,0 +1,14 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_installer_host.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_installer_host.h
+@@ -141,6 +141,11 @@
+     virtual sptr<IBundleStreamInstaller> CreateStreamInstaller(const InstallParam &installParam,
+         const sptr<IStatusReceiver> &statusReceiver, const std::vector<std::string> &originHapPaths) override;
+     virtual bool DestoryBundleStreamInstaller(uint32_t streamInstallerId) override;
++#ifdef OH_ADAPTER_ANDROID
++    static bool IsVerifiedVendingCaller(int32_t targetUserId);
++    bool InstallFromVerifiedVendingStream(const std::vector<std::string> &bundleFilePaths,
++        const InstallParam &installParam, const sptr<IStatusReceiver> &statusReceiver);
++#endif
+     virtual ErrCode StreamInstall(const std::vector<std::string> &bundleFilePaths, const InstallParam &installParam,
+         const sptr<IStatusReceiver> &statusReceiver) override;
+     bool UpdateBundleForSelf(const std::vector<std::string> &bundleFilePaths, const InstallParam &installParam,

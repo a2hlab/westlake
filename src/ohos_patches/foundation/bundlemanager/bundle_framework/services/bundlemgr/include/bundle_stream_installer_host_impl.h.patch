@@ -1,0 +1,19 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_stream_installer_host_impl.h
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/include/bundle_stream_installer_host_impl.h
+@@ -44,9 +44,16 @@
+     virtual uint32_t GetInstallerId() const override;
+     virtual void SetInstallerId(uint32_t installerId) override;
+     bool InstallApp(const std::vector<std::string> &pathVec);
++#ifdef OH_ADAPTER_ANDROID
++    void SetApkOnlyVendingMode(bool enabled) { apkOnlyVending_ = enabled; }
++    bool IsApkOnlyVendingOwnedBy(int32_t uid) const { return apkOnlyVending_ && installedUid_ == uid; }
++#endif
+ 
+ private:
+     bool VerifyCreateStreamPermission();
++#ifdef OH_ADAPTER_ANDROID
++    bool apkOnlyVending_ = false;
++#endif
+     bool isInstallSharedBundlesOnly_ = true;
+     uint32_t installerId_ = -1;
+     int32_t installedUid_;

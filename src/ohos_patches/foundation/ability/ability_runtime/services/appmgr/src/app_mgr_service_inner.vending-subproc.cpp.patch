@@ -1,0 +1,151 @@
+--- a/foundation/ability/ability_runtime/services/appmgr/src/app_mgr_service_inner.cpp
++++ b/foundation/ability/ability_runtime/services/appmgr/src/app_mgr_service_inner.cpp
+@@ -6752,6 +6752,116 @@
+ 
+ static inline bool IsGmsD2Enabled() { return OHOS::system::GetBoolParameter("persist.oh.adapter.gms_d2", false); }
+ 
++static bool ReadProcParentAndUids(pid_t pid, pid_t &outPpid, int32_t &outUid)
++{
++    if (pid <= 1) return false;
++    std::string statusPath = "/proc/" + std::to_string(pid) + "/status";
++    int fd = open(statusPath.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++    if (fd < 0) return false;
++    char buf[4096];
++    ssize_t n = read(fd, buf, sizeof(buf) - 1);
++    close(fd);
++    if (n <= 0) return false;
++    buf[n] = '\0';
++    bool gotPpid = false;
++    bool gotUid = false;
++    pid_t ppid = -1;
++    int32_t ruid = -1, euid = -1, suid = -1, fsuid = -1;
++    std::istringstream iss(buf);
++    std::string line;
++    while (std::getline(iss, line)) {
++        if (line.compare(0, 5, "PPid:") == 0) {
++            std::istringstream ls(line.substr(5));
++            if (ls >> ppid) gotPpid = true;
++        } else if (line.compare(0, 4, "Uid:") == 0) {
++            std::istringstream ls(line.substr(4));
++            if (ls >> ruid >> euid >> suid >> fsuid) gotUid = true;
++        }
++    }
++    if (!gotPpid || !gotUid || ppid <= 1 || ruid < 200000 ||
++        ruid != euid || ruid != suid || ruid != fsuid) {
++        return false;
++    }
++    outPpid = ppid;
++    outUid = ruid;
++    return true;
++}
++
++static bool ReadProcVerifiedSubProcessName(pid_t pid, const std::string &parentBundle, std::string &outProcess)
++{
++    if (pid <= 1 || parentBundle.empty()) return false;
++    std::string exePath = "/proc/" + std::to_string(pid) + "/exe";
++    char exeBuf[256];
++    ssize_t exeLen = readlink(exePath.c_str(), exeBuf, sizeof(exeBuf) - 1);
++    if (exeLen <= 0) return false;
++    exeBuf[exeLen] = '\0';
++    if (std::string(exeBuf) != "/system/android/bin/app_process64") {
++        return false;
++    }
++    std::string cmdPath = "/proc/" + std::to_string(pid) + "/cmdline";
++    int fd = open(cmdPath.c_str(), O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
++    if (fd < 0) return false;
++    char cmdBuf[256];
++    ssize_t n = read(fd, cmdBuf, sizeof(cmdBuf) - 1);
++    close(fd);
++    if (n <= 0) return false;
++    cmdBuf[n] = '\0';
++    std::string argv0(cmdBuf);
++    const std::string prefix = parentBundle + ":";
++    if (argv0.size() <= prefix.size() || argv0.size() > 128 ||
++        argv0.compare(0, prefix.size(), prefix) != 0) {
++        return false;
++    }
++    const std::string suffix = argv0.substr(prefix.size());
++    if (suffix.empty() || suffix.size() > 64) return false;
++    for (unsigned char c : suffix) {
++        if (!std::isalnum(c) && c != '_' && c != '.' && c != '-') {
++            return false;
++        }
++    }
++    outProcess = argv0;
++    return true;
++}
++
++static std::shared_ptr<AppRunningRecord> ResolveAndroidD2ProcessRecord(
++    const std::shared_ptr<AppRunningManager> &mgr, pid_t pid, std::string &outProcessName, bool &outIsChild)
++{
++    outIsChild = false;
++    if (mgr == nullptr || pid <= 0) return nullptr;
++    auto direct = mgr->GetAppRunningRecordByPid(pid);
++    if (direct != nullptr) {
++        outProcessName = direct->GetProcessName();
++        return direct;
++    }
++    pid_t ppid1 = -1;
++    int32_t uid1 = -1;
++    if (!ReadProcParentAndUids(pid, ppid1, uid1)) return nullptr;
++    auto parent = mgr->GetAppRunningRecordByPid(ppid1);
++    auto parentApp = parent == nullptr ? nullptr : parent->GetApplicationInfo();
++    if (parent == nullptr || parentApp == nullptr ||
++        parentApp->bundleType != BundleType::APP_ANDROID ||
++        parent->GetUid() != uid1 || parent->GetPid() != ppid1 ||
++        parent->IsTerminating() || parent->IsKilling() ||
++        parent->GetRestartAppFlag() || parent->IsUserRequestCleaning()) {
++        return nullptr;
++    }
++    std::vector<std::string> bundles;
++    parent->GetBundleNames(bundles);
++    if (bundles.size() != 1 || bundles.front().empty()) return nullptr;
++    std::string subName;
++    if (!ReadProcVerifiedSubProcessName(pid, bundles.front(), subName)) return nullptr;
++    pid_t ppid2 = -1;
++    int32_t uid2 = -1;
++    if (!ReadProcParentAndUids(pid, ppid2, uid2) || ppid2 != ppid1 || uid2 != uid1 ||
++        parent->GetPid() != ppid1 || parent->IsTerminating() || parent->IsKilling() ||
++        parent->GetRestartAppFlag() || parent->IsUserRequestCleaning()) {
++        return nullptr;
++    }
++    outProcessName = subName;
++    outIsChild = true;
++    return parent;
++}
++
+ int32_t AppMgrServiceInner::GetRunningProcessInfoByPid(const pid_t pid,
+     OHOS::AppExecFwk::RunningProcessInfo &info) const
+ {
+@@ -6760,21 +6870,27 @@
+     if (appRunningManager_ != nullptr && pid > 0 && IsGmsD2Enabled()) {
+         const int32_t callingUid = IPCSkeleton::GetCallingUid();
+         const int32_t callingPid = IPCSkeleton::GetCallingPid();
+-        const auto caller = callingPid > 0 ? appRunningManager_->GetAppRunningRecordByPid(callingPid) : nullptr;
+-        const auto peer = appRunningManager_->GetAppRunningRecordByPid(pid);
++        std::string callerProc;
++        std::string peerProc;
++        bool callerIsChild = false;
++        bool peerIsChild = false;
++        const auto caller = callingPid > 0
++            ? ResolveAndroidD2ProcessRecord(appRunningManager_, callingPid, callerProc, callerIsChild)
++            : nullptr;
++        const auto peer = ResolveAndroidD2ProcessRecord(appRunningManager_, pid, peerProc, peerIsChild);
+         const auto callerApp = caller == nullptr ? nullptr : caller->GetApplicationInfo();
+         const auto peerApp = peer == nullptr ? nullptr : peer->GetApplicationInfo();
+         if (callingUid >= 0 && callerApp != nullptr && peerApp != nullptr && caller->GetUid() == callingUid &&
+             callerApp->bundleType == BundleType::APP_ANDROID && peerApp->bundleType == BundleType::APP_ANDROID) {
+             if (peer->GetUid() < 0 || peer->GetUid() / USER_SCALE != callingUid / USER_SCALE ||
+-                peer->GetPid() != pid || peer->IsTerminating() || peer->IsKilling() ||
++                (!peerIsChild && peer->GetPid() != pid) || peer->IsTerminating() || peer->IsKilling() ||
+                 peer->GetRestartAppFlag() || peer->IsUserRequestCleaning()) {
+                 return ERR_PERMISSION_DENIED;
+             }
+             info = RunningProcessInfo {};
+             info.pid_ = pid;
+             info.uid_ = peer->GetUid();
+-            info.processName_ = peer->GetProcessName();
++            info.processName_ = peerProc;
+             info.accessTokenId_ = peer->GetAccessTokenId();
+             peer->GetBundleNames(info.bundleNames);
+             info.isExiting = false;
