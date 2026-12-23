@@ -59,7 +59,7 @@ public final class ActivityThread {
  private static final ThreadLocal<Intent> sCurrentBroadcastIntent=new ThreadLocal<>();private static final java.util.Queue<ReceiverData> messages=new java.util.concurrent.ConcurrentLinkedQueue<>();
  public static final java.util.concurrent.atomic.AtomicReference<Runnable> beforeUpdate=new java.util.concurrent.atomic.AtomicReference<>();public static int queuedTotal,receiverHookLookups;
  public static Class<?> lookupReceiverHook(String name)throws ClassNotFoundException{receiverHookLookups++;return Class.forName(name);}
- public static ActivityThread currentActivityThread(){return INSTANCE;}public IApplicationThread getApplicationThread(){return mAppThread;}public static ReceiverData poll(){return messages.poll();}public static int queued(){return messages.size();}public static void run(ReceiverData d){INSTANCE.handleReceiver(d);}public static IBinder shared(){return INSTANCE.mAppThread.asBinder();}
+ public static ActivityThread currentActivityThread(){return INSTANCE;}public static String currentPackageName(){return "owner";}public IApplicationThread getApplicationThread(){return mAppThread;}public static ReceiverData poll(){return messages.poll();}public static int queued(){return messages.size();}public static void run(ReceiverData d){INSTANCE.handleReceiver(d);}public static IBinder shared(){return INSTANCE.mAppThread.asBinder();}
  private void updateProcessState(int state,boolean b){Runnable hook=beforeUpdate.getAndSet(null);if(hook!=null)hook.run();}private void sendMessage(int kind,Object d){queuedTotal++;messages.add((ReceiverData)d);}private static final class H {static final int RECEIVER=1;}
  private void unscheduleGcIdler(){}private LoadedApk getPackageInfoNoCheck(ApplicationInfo a){return new LoadedApk();}private Context createDisplayContextIfNeeded(Context c,ReceiverData d){return c;}private boolean isProtectedComponent(ActivityInfo i){return false;}private boolean isProtectedBroadcast(Intent i){return false;}
  private static volatile boolean sAdapterT149HookActive;
@@ -92,6 +92,7 @@ public final class ActivityManagerAdapter implements IActivityManager {
  public static String[] cesPermissions;
  private static int nativePublishCommonEvent(String a,String j,String uri,int code,String data,boolean ordered,boolean sticky,String[] permissions){legacyPublishes++;cesPermissions=permissions;System.out.println("CES_PUBLISH "+a+" "+java.util.Arrays.toString(permissions));return 0;}
  private static int nativeFinishCommonEvent(int id,int rc,String d,boolean abort){legacyFinishes++;return 0;}
+ private static void dispatchOwnManifestReceiver(Intent i,String c,IIntentReceiver r,int rc,String d,Bundle e,boolean o){}
  // START
  // FINISH
  // BROADCAST_PREFIX

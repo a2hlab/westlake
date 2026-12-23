@@ -1,0 +1,22 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/base_bundle_installer.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/base_bundle_installer.cpp
+@@ -3502,6 +3502,11 @@
+                     //       UPDATED, not re-allocated, so the token id (and the user's
+                     //       granted permission state) survive the update.
+                     const bool adapterHasOld = dataMgr->FetchInnerBundleInfo(pkg, adapterOldInfo);
++                    if (adapterHasOld && adapterOldInfo.GetApplicationBundleType() != BundleType::APP_ANDROID) {
++                        LOG_E(BMS_TAG_INSTALLER,
++                            "APK install refused: %{public}s is an existing non-Android bundle", pkg.c_str());
++                        return ERR_APPEXECFWK_INSTALL_PERMISSION_DENIED;
++                    }
+                     const uint64_t adapterOldTokenIdEx =
+                         adapterHasOld ? adapterOldInfo.GetAccessTokenIdEx(adapterUserId) : 0;
+                     bool adapterOldStopped = false;
+@@ -3662,6 +3667,7 @@
+                     }
+                     appInfo.accessTokenId   = allocTokenIdEx.tokenIdExStruct.tokenID;
+                     appInfo.accessTokenIdEx = allocTokenIdEx.tokenIDEx;
++                    appInfo.installSource   = GetInstallSource(installParam);
+                     innerBundleInfo.SetBaseApplicationInfo(appInfo);
+                     if (pinnedIdentity || verifyOrdinary) {
+                         innerBundleInfo.SetCertificateFingerprint(verifiedFingerprint.data());

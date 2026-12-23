@@ -39,13 +39,32 @@ public class AdapterLog {
     public static void e(String t, String m, Throwable tr) {}
 }
 """,
+    "adapter/core/GmsD2Feature.java": """package adapter.core;
+public final class GmsD2Feature {
+    public static volatile boolean enabled = false;
+    public static boolean enabled() { return enabled; }
+}
+""",
+    "adapter/packagemanager/PackageManagerAdapter.java": """package adapter.packagemanager;
+public final class PackageManagerAdapter {
+    public record D2Installation(String bundle, int uid, int user, int token, String fingerprint) {}
+    public static volatile D2Installation nextInstall;
+    public static volatile String lastChangedAction;
+    public static volatile String lastChangedPackage;
+    public static D2Installation d2Installation(int uid, String bundle) { return nextInstall; }
+    static void onPackageChanged(String action, String bundleName) {
+        lastChangedAction = action;
+        lastChangedPackage = bundleName;
+    }
+}
+""",
     "android/os/IBinder.java": "package android.os; public interface IBinder {}",
     "android/os/Binder.java": """package android.os;
 public class Binder implements IBinder {
     public static int getCallingUid() { return 10042; }
 }
 """,
-    "android/os/Process.java": "package android.os; public class Process { public static int myUid() { return 10042; } }",
+    "android/os/Process.java": "package android.os; public class Process { public static int myUid = 10042; public static int myUid() { return myUid; } }",
     "android/os/RemoteException.java": "package android.os; public class RemoteException extends Exception {}",
     "android/os/UserHandle.java": "package android.os; public class UserHandle { public static int myUserId() { return 0; } }",
     "android/os/RemoteCallback.java": """package android.os;
@@ -85,8 +104,9 @@ public class Application extends Context {
     "android/app/ActivityThread.java": """package android.app;
 public class ActivityThread {
     public static Application app = new Application();
+    public static String packageName = "org.westlake.probe.compat";
     public static Application currentApplication() { return app; }
-    public static String currentPackageName() { return "org.westlake.probe.compat"; }
+    public static String currentPackageName() { return packageName; }
 }
 """,
     "android/os/ParcelFileDescriptor.java": """package android.os;
@@ -98,13 +118,16 @@ import java.io.RandomAccessFile;
 public class ParcelFileDescriptor implements Closeable {
     public static final int MODE_READ_ONLY = 0x10000000;
     public static final int MODE_CREATE = 0x08000000;
+    public static final int MODE_TRUNCATE = 0x04000000;
     public static final int MODE_READ_WRITE = 0x30000000;
     public final File file;
     private final RandomAccessFile raf;
     private ParcelFileDescriptor(File f, RandomAccessFile raf) { this.file = f; this.raf = raf; }
     public static ParcelFileDescriptor open(File f, int mode) throws IOException {
         String m = (mode == MODE_READ_ONLY) ? "r" : "rw";
-        return new ParcelFileDescriptor(f, new RandomAccessFile(f, m));
+        RandomAccessFile r = new RandomAccessFile(f, m);
+        if ((mode & MODE_TRUNCATE) != 0) r.setLength(0);
+        return new ParcelFileDescriptor(f, r);
     }
     public FileDescriptor getFileDescriptor() {
         try { return raf.getFD(); } catch (IOException e) { throw new RuntimeException(e); }
@@ -170,7 +193,15 @@ public class PackageInstaller {
     public static final String EXTRA_SESSION_ID = "android.content.pm.extra.SESSION_ID";
     public static final String EXTRA_STATUS = "android.content.pm.extra.STATUS";
     public static final String EXTRA_STATUS_MESSAGE = "android.content.pm.extra.STATUS_MESSAGE";
+    public static final String EXTRA_PACKAGE_NAME = "android.content.pm.extra.PACKAGE_NAME";
+    public static final int STATUS_SUCCESS = 0;
+    public static final int STATUS_FAILURE = 1;
     public static final int STATUS_FAILURE_BLOCKED = 2;
+    public static final int STATUS_FAILURE_ABORTED = 3;
+    public static final int STATUS_FAILURE_INVALID = 4;
+    public static final int STATUS_FAILURE_CONFLICT = 5;
+    public static final int STATUS_FAILURE_STORAGE = 6;
+    public static final int STATUS_FAILURE_INCOMPATIBLE = 7;
     public static class InstallConstraints {}
     public static class PreapprovalDetails {}
     public static class DeveloperVerificationUserConfirmationInfo {}
@@ -311,6 +342,7 @@ public interface IPackageInstaller {
 }
 """,
     "adapter/packagemanager/TestDriver.java": """package adapter.packagemanager;
+import adapter.core.GmsD2Feature;
 import android.app.Application;
 import android.content.IntentSender;
 import android.content.pm.IPackageInstallerCallback;
@@ -438,6 +470,132 @@ public class TestDriver {
         check(adapter.getSessionInfo(sid2).sealed && adapter.getSessionInfo(sid2).isCommitted,
                 "committed session marked sealed=true, isCommitted=true");
         adapter.abandonSession(sid2);
+
+        // 6. ADR-0012 Vending commit gate: fail-closed unless gms_d2=true AND pinned VENDING_SIGNER
+        final String VENDING_SIGNER = "7ce83c1b71f3d572fed04c8d40c5cb10ff75e6d87d9df6fbd53f0468c2905053";
+        GmsD2Feature.enabled = true;
+        android.app.ActivityThread.packageName = "com.android.vending";
+        android.os.Process.myUid = 20010203;
+        // Wrong signer MUST still fail closed with STATUS_FAILURE_BLOCKED
+        PackageManagerAdapter.nextInstall = new PackageManagerAdapter.D2Installation(
+                "com.android.vending", 20010203, 100, 536994506, "0000000000000000000000000000000000000000000000000000000000000000");
+        final int[] bridgeCalls = {0};
+        final String[][] lastStreamNames = {null};
+        final int[] lastUserId = {-1};
+        adapter.setCommitBridgeForTest((paths, streams, ohUser) -> {
+            bridgeCalls[0]++;
+            lastStreamNames[0] = streams;
+            lastUserId[0] = ohUser;
+            return "OK";
+        });
+        int sidBadSigner = adapter.createSession(params, "com.android.vending", null, 0);
+        IPackageInstallerSession sBadSigner = adapter.openSession(sidBadSigner);
+        try (ParcelFileDescriptor pfd = sBadSigner.openWrite("base", 0, 4)) {
+            pfd.getRaf().write(new byte[]{1, 2, 3, 4});
+        }
+        IntentSender rBad = new IntentSender();
+        sBadSigner.commit(rBad, false);
+        check(bridgeCalls[0] == 0
+                && Integer.valueOf(PackageInstaller.STATUS_FAILURE_BLOCKED).equals(
+                        rBad.lastIntent.extras.get(PackageInstaller.EXTRA_STATUS)),
+                "wrong-signer vending commit failed closed without calling BMS bridge");
+        adapter.abandonSession(sidBadSigner);
+
+        // Valid pinned Vending + multi-split without .apk suffix -> normalized .apk stream names + STATUS_SUCCESS
+        PackageManagerAdapter.nextInstall = new PackageManagerAdapter.D2Installation(
+                "com.android.vending", 20010203, 100, 536994506, VENDING_SIGNER);
+        PackageInstaller.SessionParams vParams = new PackageInstaller.SessionParams(
+                PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        vParams.appPackageName = "com.example.playapp";
+        int sidOk = adapter.createSession(vParams, "com.android.vending", null, 0);
+        IPackageInstallerSession sOk = adapter.openSession(sidOk);
+        try (ParcelFileDescriptor pfd = sOk.openWrite("base", 0, 4)) {
+            pfd.getRaf().write(new byte[]{1, 2, 3, 4});
+        }
+        try (ParcelFileDescriptor pfd = sOk.openWrite("config.arm64_v8a.apk", 0, 4)) {
+            pfd.getRaf().write(new byte[]{5, 6, 7, 8});
+        }
+        IntentSender rOk = new IntentSender();
+        sOk.commit(rOk, false);
+        check(bridgeCalls[0] == 1 && lastUserId[0] == 100
+                && Arrays.equals(lastStreamNames[0], new String[]{"base.apk", "config.arm64_v8a.apk"}),
+                "verified vending commit normalized split names to .apk and passed ohUser=100");
+        check(Integer.valueOf(PackageInstaller.STATUS_SUCCESS).equals(
+                rOk.lastIntent.extras.get(PackageInstaller.EXTRA_STATUS))
+                && Integer.valueOf(1).equals(
+                        rOk.lastIntent.extras.get(PackageInstallerAdapter.EXTRA_LEGACY_STATUS))
+                && "com.example.playapp".equals(rOk.lastIntent.extras.get(PackageInstaller.EXTRA_PACKAGE_NAME))
+                && "com.example.playapp".equals(PackageManagerAdapter.lastChangedPackage),
+                "verified vending commit delivered STATUS_SUCCESS + EXTRA_LEGACY_STATUS=1 + EXTRA_PACKAGE_NAME + cache invalidation");
+        check(events.contains("finished:" + sidOk + ":true"),
+                "onSessionFinished(true) fired on verified vending commit");
+
+        // 7. Non-APK companions (.dm/.sdm/.fsv_sig/.idsig/.prof) and app_metadata MUST be excluded from BMS APK stream
+        bridgeCalls[0] = 0;
+        lastStreamNames[0] = null;
+        int sidDm = adapter.createSession(vParams, "com.android.vending", null, 0);
+        IPackageInstallerSession sDm = adapter.openSession(sidDm);
+        try (ParcelFileDescriptor pfd = sDm.openWrite("org.sharethemeal.app.apk", 0, 4)) {
+            pfd.getRaf().write(new byte[]{1, 2, 3, 4});
+        }
+        try (ParcelFileDescriptor pfd = sDm.openWrite("org.sharethemeal.app.dm", 0, 4)) {
+            pfd.getRaf().write(new byte[]{9, 9, 9, 9});
+        }
+        try (ParcelFileDescriptor pfd = sDm.openWrite("config.arm64_v8a", 0, 4)) {
+            pfd.getRaf().write(new byte[]{5, 6, 7, 8});
+        }
+        try (ParcelFileDescriptor pfd = sDm.openWrite("base.apk.fsv_sig", 0, 4)) {
+            pfd.getRaf().write(new byte[]{7, 7, 7, 7});
+        }
+        try (ParcelFileDescriptor pfd = sDm.openWriteAppMetadata()) {
+            pfd.getRaf().write(new byte[]{3, 3, 3, 3});
+        }
+        IntentSender rDm = new IntentSender();
+        sDm.commit(rDm, false);
+        check(bridgeCalls[0] == 1
+                && Arrays.equals(lastStreamNames[0], new String[]{"config.arm64_v8a.apk", "org.sharethemeal.app.apk"}),
+                "non-APK companions (.dm/.fsv_sig) and app_metadata excluded from BMS APK stream");
+
+        // Companion-only session (no APKs) MUST fail with STATUS_FAILURE_INVALID without calling BMS bridge
+        bridgeCalls[0] = 0;
+        int sidDmOnly = adapter.createSession(vParams, "com.android.vending", null, 0);
+        IPackageInstallerSession sDmOnly = adapter.openSession(sidDmOnly);
+        try (ParcelFileDescriptor pfd = sDmOnly.openWrite("only.dm", 0, 4)) {
+            pfd.getRaf().write(new byte[]{9, 9, 9, 9});
+        }
+        IntentSender rDmOnly = new IntentSender();
+        sDmOnly.commit(rDmOnly, false);
+        check(bridgeCalls[0] == 0
+                && Integer.valueOf(PackageInstaller.STATUS_FAILURE_INVALID).equals(
+                        rDmOnly.lastIntent.extras.get(PackageInstaller.EXTRA_STATUS)),
+                "companion-only session failed with STATUS_FAILURE_INVALID without calling BMS");
+
+        // Fresh adapter instance MUST never collide with stale session dir left by a dead process
+        File staleDir = new File(new File(tmpCache, "westlake_pkg_sessions"), "session_1001");
+        staleDir.mkdirs();
+        Files.write(new File(staleDir, "stale_foreign.apk").toPath(), new byte[]{1, 2, 3});
+        PackageInstallerAdapter adapter2 = new PackageInstallerAdapter();
+        adapter2.setRootDirForTest(tmpCache);
+        int sidFresh = adapter2.createSession(vParams, "com.android.vending", null, 0);
+        IPackageInstallerSession sFresh = adapter2.openSession(sidFresh);
+        check(sidFresh != 1001 && sFresh.getNames().length == 0,
+                "new adapter instance allocated non-colliding empty session dir (sid=" + sidFresh + ")");
+        adapter2.abandonSession(sidFresh);
+
+        // Error mapping check (storage error)
+        adapter.setCommitBridgeForTest((paths, streams, ohUser) -> "ERR:9568288:disk space insufficient");
+        int sidErr = adapter.createSession(vParams, "com.android.vending", null, 0);
+        IPackageInstallerSession sErr = adapter.openSession(sidErr);
+        try (ParcelFileDescriptor pfd = sErr.openWrite("base.apk", 0, 4)) {
+            pfd.getRaf().write(new byte[]{1, 2, 3, 4});
+        }
+        IntentSender rErr = new IntentSender();
+        sErr.commit(rErr, false);
+        check(Integer.valueOf(PackageInstaller.STATUS_FAILURE_STORAGE).equals(
+                rErr.lastIntent.extras.get(PackageInstaller.EXTRA_STATUS))
+                && Integer.valueOf(-4).equals(
+                        rErr.lastIntent.extras.get(PackageInstallerAdapter.EXTRA_LEGACY_STATUS)),
+                "BMS disk-space error mapped to STATUS_FAILURE_STORAGE and legacyStatus=-4");
 
         System.out.println(fails == 0 ? "PASS" : "FAILED " + fails);
         System.exit(fails == 0 ? 0 : 1);

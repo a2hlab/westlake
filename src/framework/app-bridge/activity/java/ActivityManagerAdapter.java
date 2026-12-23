@@ -1537,6 +1537,19 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
             return 0;
         }
 
+        // Cross-user non-M403 broadcasts (explicit non-negative target userId != current OS
+        // user, e.g. GMS forwarding ACTION_SCHEDULE to UserHandle.SYSTEM(0) while running as
+        // OH user 200) must never loop back into the current user's manifest receiver or
+        // leak onto the current user's OH CES bus.
+        int ownUser = android.os.UserHandle.getUserId(android.os.Process.myUid());
+        if (!m403Action && userId >= 0 && userId != ownUser) {
+            if (serialized && resultTo != null
+                    && adapter.packagemanager.GmsPackageTrust.ownerQueryCaller()) {
+                deliverOrderedResultReceiver(resultTo, intent, resultCode, resultData, map, userId);
+            }
+            return 0;
+        }
+
         // Explicit non-M403 broadcast targeting an own-package manifest BroadcastReceiver
         // (e.g. AlarmManager PendingIntent.getBroadcast(ctx, ..., Receiver.class)): OH CES
         // only reaches dynamically registered receivers, so dispatch static own-app receivers

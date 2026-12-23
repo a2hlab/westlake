@@ -75,6 +75,10 @@ ABASE="$ABILITY_STG/foundation/ability/ability_base"
 
 SRCS=(
     "$CORE/src/bundlemgr/bundle_mgr_proxy.cpp"
+    "$ABF/interfaces/inner_api/appexecfwk_core/src/bundlemgr/bundle_installer_proxy.cpp"
+    "$ABF/interfaces/inner_api/appexecfwk_core/src/bundlemgr/bundle_stream_installer_proxy.cpp"
+    "$ABF/interfaces/inner_api/appexecfwk_core/src/bundlemgr/status_receiver_host.cpp"
+    "$ABF/common/utils/src/bundle_memory_guard.cpp"
     "$CORE/src/bundlemgr/param_validator.cpp"
     # 7.0.0.39: bundle_mgr_proxy.cpp constructs LocalPluginInstallerProxy
     "$CORE/src/bundlemgr/local_plugin_installer_proxy.cpp"
@@ -95,6 +99,7 @@ MOD_INC=(
     -I"$CORE/include/bundlemgr"
     -I"$BF/common/log/include"
     -I"$BF/common/utils/include"
+    -I"$ABF/common/utils/include"
     -I"$SW/interfaces/innerkits/safwk"
     -I"$SW/services/safwk/include"
     # shared headers from the ability staging (value types + gen-idl closure)

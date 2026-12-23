@@ -1,0 +1,14 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp
+@@ -4219,6 +4219,11 @@
+     HITRACE_METER_NAME_EX(HITRACE_LEVEL_INFO, HITRACE_TAG_APP, __PRETTY_FUNCTION__, nullptr);
+     APP_LOGD("start GetBundleInstaller");
+     if (!VerifySystemApi()) {
++#ifdef OH_ADAPTER_ANDROID
++        if (BundleInstallerHost::IsVerifiedVendingCaller(Constants::UNSPECIFIED_USERID)) {
++            return DelayedSingleton<BundleMgrService>::GetInstance()->GetBundleInstaller();
++        }
++#endif
+         if (!OHOS::system::GetBoolParameter(ServiceConstants::DEVELOPERMODE_STATE, false)) {
+             APP_LOGE("developer mode is not on, non-system app calling system api");
+             return nullptr;

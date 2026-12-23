@@ -657,6 +657,10 @@ NAME_SOURCES = [
      '                NsdManager.class,\n'
      '                (context, serviceBinder) -> {\n'
      '                    INsdManager service = INsdManager.Stub.asInterface(serviceBinder);'),
+    (FB + 'core/java/android/content/rollback/RollbackManagerFrameworkInitializer.java',
+     'SystemServiceRegistry.registerContextAwareService(\n'
+     '                Context.ROLLBACK_SERVICE, RollbackManager.class,\n'
+     '                (context, b) -> new RollbackManager(context, IRollbackManager.Stub.asInterface(b)));'),
     (SSR,
      'return new TetheringManager(\n'
      '                        ctx, () -> ServiceManager.getService(Context.TETHERING_SERVICE));',

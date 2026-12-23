@@ -1,0 +1,130 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_stream_installer_host_impl.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_stream_installer_host_impl.cpp
+@@ -131,6 +131,16 @@
+ 
+ bool BundleStreamInstallerHostImpl::VerifyCreateStreamPermission()
+ {
++#ifdef OH_ADAPTER_ANDROID
++    if (apkOnlyVending_) {
++        if (IPCSkeleton::GetCallingUid() != installedUid_ ||
++            !BundleInstallerHost::IsVerifiedVendingCaller(installParam_.userId)) {
++            APP_LOGE("CreateStream vending permission denied");
++            return false;
++        }
++        return true;
++    }
++#endif
+     if (!BundlePermissionMgr::VerifyCallingPermissionForAll(Constants::PERMISSION_INSTALL_BUNDLE) &&
+         !BundlePermissionMgr::VerifyCallingPermissionForAll(ServiceConstants::PERMISSION_INSTALL_ENTERPRISE_BUNDLE) &&
+         !BundlePermissionMgr::VerifyCallingPermissionForAll(
+@@ -167,6 +177,17 @@
+         return Constants::DEFAULT_STREAM_FD;
+     }
+ 
++#ifdef OH_ADAPTER_ANDROID
++    if (apkOnlyVending_) {
++        if (!BundleUtil::CheckFileType(fileName, ".apk") ||
++            fileName.find('/') != std::string::npos ||
++            fileName.find('\\') != std::string::npos ||
++            fileName.find("..") != std::string::npos) {
++            APP_LOGE("vending stream installer accepts only flat .apk names");
++            return Constants::DEFAULT_STREAM_FD;
++        }
++    } else
++#endif
+     if (!BundleUtil::CheckFileType(fileName, ServiceConstants::INSTALL_FILE_SUFFIX) &&
+         !BundleUtil::CheckFileType(fileName, ServiceConstants::HSP_FILE_SUFFIX) &&
+         !BundleUtil::CheckFileType(fileName, ServiceConstants::APP_FILE_SUFFIX)
+@@ -203,6 +224,12 @@
+ int32_t BundleStreamInstallerHostImpl::CreateSignatureFileStream(const std::string &moduleName,
+     const std::string &fileName)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    if (apkOnlyVending_) {
++        APP_LOGE("CreateSignatureFileStream rejected in vending apk-only mode");
++        return Constants::DEFAULT_STREAM_FD;
++    }
++#endif
+     if (moduleName.empty() || fileName.empty()) {
+         APP_LOGE("CreateSignatureFileStream params are invalid");
+         return Constants::DEFAULT_STREAM_FD;
+@@ -271,6 +298,12 @@
+ 
+ int32_t BundleStreamInstallerHostImpl::CreateSharedBundleStream(const std::string &hspName, uint32_t index)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    if (apkOnlyVending_) {
++        APP_LOGE("CreateSharedBundleStream rejected in vending apk-only mode");
++        return Constants::DEFAULT_STREAM_FD;
++    }
++#endif
+     if (!BundlePermissionMgr::VerifyCallingPermissionForAll(Constants::PERMISSION_INSTALL_BUNDLE) &&
+         !BundlePermissionMgr::VerifyCallingPermissionForAll(ServiceConstants::PERMISSION_INSTALL_ENTERPRISE_BUNDLE) &&
+         !BundlePermissionMgr::VerifyCallingPermissionForAll(
+@@ -334,6 +367,12 @@
+ int32_t BundleStreamInstallerHostImpl::CreatePgoFileStream(const std::string &moduleName,
+     const std::string &fileName)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    if (apkOnlyVending_) {
++        APP_LOGE("CreatePgoFileStream rejected in vending apk-only mode");
++        return Constants::DEFAULT_STREAM_FD;
++    }
++#endif
+     if (moduleName.empty() || fileName.empty()) {
+         APP_LOGE("CreatePgoFileStream params are invalid");
+         return Constants::DEFAULT_STREAM_FD;
+@@ -389,6 +428,12 @@
+ 
+ int32_t BundleStreamInstallerHostImpl::CreateExtProfileFileStream(const std::string &fileName)
+ {
++#ifdef OH_ADAPTER_ANDROID
++    if (apkOnlyVending_) {
++        APP_LOGE("CreateExtProfileFileStream rejected in vending apk-only mode");
++        return Constants::DEFAULT_STREAM_FD;
++    }
++#endif
+     if (fileName.empty()) {
+         APP_LOGE("CreateExtProfileFileStream param is invalid");
+         return Constants::DEFAULT_STREAM_FD;
+@@ -643,6 +688,40 @@
+     }
+ 
+     bool res;
++#ifdef OH_ADAPTER_ANDROID
++    if (apkOnlyVending_) {
++        if (IPCSkeleton::GetCallingUid() != installedUid_ ||
++            !BundleInstallerHost::IsVerifiedVendingCaller(installParamCopy.userId) ||
++            pathVec.size() != 1 || pathVec[0] != tempDir || isRenameInstall) {
++            APP_LOGE("vending apk-only stream install verification failed");
++            receiver->OnFinished(ERR_APPEXECFWK_INSTALL_PERMISSION_DENIED, "");
++            return false;
++        }
++        DIR *dir = opendir(tempDir.c_str());
++        if (dir == nullptr) {
++            receiver->OnFinished(ERR_APPEXECFWK_INSTALL_FILE_PATH_INVALID, "");
++            return false;
++        }
++        size_t apkCount = 0;
++        bool allApk = true;
++        while (struct dirent *ent = readdir(dir)) {
++            if (strcmp(ent->d_name, ".") == 0 || strcmp(ent->d_name, "..") == 0) continue;
++            if (!BundleUtil::CheckFileType(ent->d_name, ".apk")) {
++                allApk = false;
++                break;
++            }
++            apkCount++;
++        }
++        closedir(dir);
++        if (!allApk || apkCount == 0) {
++            APP_LOGE("vending stream dir failed apk-only audit (count=%{public}zu allApk=%{public}d)",
++                apkCount, allApk ? 1 : 0);
++            receiver->OnFinished(ERR_APPEXECFWK_INSTALL_INVALID_HAP_NAME, "");
++            return false;
++        }
++        res = installer->InstallFromVerifiedVendingStream(pathVec, installParamCopy, receiver);
++    } else
++#endif
+     if (isSelfUpdate) {
+         res = installer->UpdateBundleForSelf(pathVec, installParamCopy, receiver);
+     } else {
