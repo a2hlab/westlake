@@ -1648,11 +1648,61 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
                 return new android.content.pm.PackageInfoList(result);
             }
             GmsPackageQueries.View view = new GmsPackageQueries.View(null, route.m403());
-            for (String name : view.visibleNames()) {
-                PackageInfo info = AndroidPackageResolver.getPackageInfo(name, (int) flags, route);
+            List<String> visibleNames = view.visibleNames();
+            PackageInfo[] resolved = new PackageInfo[visibleNames.size()];
+            if (visibleNames.size() >= 4
+                    && android.os.Binder.getCallingPid() == android.os.Process.myPid()) {
+                int threads = Math.min(8, visibleNames.size());
+                java.util.concurrent.atomic.AtomicInteger nextIdx =
+                        new java.util.concurrent.atomic.AtomicInteger();
+                java.util.concurrent.atomic.AtomicReference<RuntimeException> workerFailure =
+                        new java.util.concurrent.atomic.AtomicReference<>();
+                Thread[] workers = new Thread[threads];
+                for (int t = 0; t < threads; t++) {
+                    workers[t] = new Thread(() -> {
+                        int idx;
+                        while (workerFailure.get() == null
+                                && (idx = nextIdx.getAndIncrement()) < visibleNames.size()) {
+                            try {
+                                String pkg = visibleNames.get(idx);
+                                PackageInfo pi = AndroidPackageResolver.getPackageInfo(pkg, (int) flags, route);
+                                if (pi == null) {
+                                    workerFailure.compareAndSet(null,
+                                            new IllegalStateException("Admitted package metadata unavailable"));
+                                    return;
+                                }
+                                resolved[idx] = pi;
+                            } catch (RuntimeException ex) {
+                                workerFailure.compareAndSet(null, ex);
+                                return;
+                            }
+                        }
+                    }, "PmInstalledWarm-" + t);
+                    workers[t].setDaemon(true);
+                    workers[t].start();
+                }
+                for (Thread worker : workers) {
+                    try {
+                        worker.join();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+                RuntimeException err = workerFailure.get();
+                if (err != null) throw err;
+            }
+            for (int i = 0; i < visibleNames.size(); i++) {
+                String name = visibleNames.get(i);
+                PackageInfo info = resolved[i] != null
+                        ? resolved[i] : AndroidPackageResolver.getPackageInfo(name, (int) flags, route);
                 if (info == null) throw new IllegalStateException("Admitted package metadata unavailable");
                 GmsBmsCatalogue.Entry entry = view.entries.get(name);
-                if (info.applicationInfo != null) info.applicationInfo.enabled = entry.enabled;
+                if (info.applicationInfo != null) {
+                    info.applicationInfo.enabled = entry.enabled;
+                    if (info.applicationInfo.uid < 0 && entry.identity != null && entry.identity.uid >= 0) {
+                        info.applicationInfo.uid = entry.identity.uid;
+                    }
+                }
                 info.firstInstallTime = entry.identity.installTime; info.lastUpdateTime = entry.identity.updateTime;
                 result.add(info);
             }
@@ -1972,21 +2022,71 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         if (ohPerms == null || ohPerms.length == 0) {
             return android.content.pm.PackageManager.PERMISSION_DENIED;
         }
+        return checkMappedOhPermissions(permName, pkgName, ohPerms, -1);
+    }
+
+    private boolean normalPermissionGrantedFor(String perm, String pkg) {
+        try {
+            return sNormalPermissions.grantsToPackage(perm, pkg);
+        } catch (Throwable t) {
+            if (!sNormalPermissionFailureNoted) {
+                sNormalPermissionFailureNoted = true;
+                logPartial("checkPermissionWithUid", perm + ": normal-permission check failed (" + t
+                        + ") -> no decision (logged once)");
+            }
+            return false;
+        }
+    }
+
+    private int checkPermissionWithUid(String permName, String pkgName, int userId, int knownUid) {
+        if (noPackageName(pkgName)) {
+            logBridged("checkPermission", permName + " for null/empty package -> DENIED");
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+        if (normalPermissionGrantedFor(permName, pkgName)) {
+            logBridged("checkPermission", permName + " for " + pkgName + " -> GRANTED (requested normal permission)");
+            return android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
+        if (permName == null) {
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+        logBridged("checkPermission", permName + " for " + pkgName);
+        String[] ohPerms = PermissionMapper.mapToOHAll(permName);
+        if (ohPerms == null || ohPerms.length == 0) {
+            return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+        return checkMappedOhPermissions(permName, pkgName, ohPerms, knownUid);
+    }
+
+    private int checkMappedOhPermissions(String permName, String pkgName, String[] ohPerms, int knownUid) {
         // RC-06b: OHBundleMgrClient::checkPermission (nativeCheckPermission) hardcodes
         // return 0 after OH V7 removed IBundleMgr::VerifyPermission. Returning GRANTED
         // for ungranted dangerous permissions contradicts ActivityManagerAdapter.checkPermission
         // (AccessTokenKit::VerifyAccessToken -> DENIED) and causes AOSP 17
         // Activity.requestPermissions (permission_request_short_circuit_enabled) to skip
         // PermissionRequestBridge and loop onRequestPermissionsResult() at 100% CPU.
-        String ownPkg = android.app.ActivityThread.currentPackageName();
-        int uid;
-        if (pkgName.equals(ownPkg)) {
-            uid = android.os.Process.myUid();
-        } else {
-            uid = nativeGetUidByBundleName(pkgName);
-            if (uid < 0) {
-                android.content.pm.ApplicationInfo ai = AndroidPackageResolver.getApplicationInfo(pkgName, 0);
-                if (ai != null && ai.uid >= 0) uid = ai.uid;
+        int uid = knownUid;
+        if (uid < 0) {
+            String ownPkg = android.app.ActivityThread.currentPackageName();
+            if (pkgName.equals(ownPkg)) {
+                uid = android.os.Process.myUid();
+            } else {
+                uid = nativeGetUidByBundleName(pkgName);
+                if (uid < 0) {
+                    PackageReadRoute route = packageReadRoute();
+                    if (route.admitted() && !AndroidPackageResolver.PLATFORM_PACKAGE.equals(pkgName)
+                            && adapter.webview.PreinstalledApkInfoBuilder.apkPathFor(pkgName) == null) {
+                        BmsMinimalPackageRecord record = readAdmittedPackageMinimalRecord(pkgName, route);
+                        if (record.status() == BmsMinimalPackageRecord.Status.PRESENT
+                                && record.identity() != null && record.identity().uid >= 0) {
+                            uid = record.identity().uid;
+                        }
+                    } else {
+                        android.content.pm.ApplicationInfo ai =
+                                AndroidPackageResolver.getApplicationInfo(pkgName, 0, route);
+                        if (ai != null && ai.uid >= 0) uid = ai.uid;
+                    }
+                }
             }
         }
         if (uid < 0) {
@@ -3123,13 +3223,19 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         if (permissions == null || permissions.length == 0) {
             return new android.content.pm.ParceledListSlice<>(out);
         }
+        for (String perm : permissions) {
+            if (perm == null) {
+                return new android.content.pm.ParceledListSlice<>(out);
+            }
+        }
         android.content.pm.PackageInfoList all = getInstalledPackages(flags, userId);
         if (all != null && all.getList() != null) {
             for (PackageInfo pi : all.getList()) {
                 if (pi == null || pi.packageName == null) continue;
+                int knownUid = pi.applicationInfo != null ? pi.applicationInfo.uid : -1;
                 boolean holdsAll = true;
                 for (String perm : permissions) {
-                    if (perm == null || checkPermission(perm, pi.packageName, userId)
+                    if (checkPermissionWithUid(perm, pi.packageName, userId, knownUid)
                             != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                         holdsAll = false;
                         break;

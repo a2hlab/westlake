@@ -113,6 +113,7 @@ public final class GmsProviderRuntime {
     private static final String GOOGLE_SETTINGS_AUTHORITY = "com.google.settings";
     private static final String PERM_READ_GSERVICES = "com.google.android.providers.gsf.permission.READ_GSERVICES";
     private static final String PERM_WRITE_GSERVICES = "com.google.android.providers.gsf.permission.WRITE_GSERVICES";
+    private static final String PERM_WRITE_GSETTINGS = "com.google.android.providers.settings.permission.WRITE_GSETTINGS";
 
     private static boolean isGservicesOwnerPackage(String packageName) {
         return GMS_PACKAGE.equals(packageName) || GSF_PACKAGE.equals(packageName);
@@ -137,12 +138,42 @@ public final class GmsProviderRuntime {
         return isAdmittedTriadGservicesProvider(authority, caller, resolved, false);
     }
 
+    private static boolean isAdmittedTriadGoogleSettingsProvider(
+            adapter.packagemanager.BmsInstallationIdentity caller,
+            GmsProviderDirectory.Resolved resolved,
+            boolean trustAlreadyVerified) {
+        if (!VENDING_PACKAGE.equals(caller.packageName)
+                || !isGservicesOwnerPackage(resolved.identity.packageName)
+                || !resolved.identity.packageName.equals(resolved.info.packageName)
+                || caller.uid == resolved.identity.uid) {
+            return false;
+        }
+        android.content.pm.ProviderInfo info = resolved.info;
+        if (!info.exported || info.forceUriPermissions
+                || (info.pathPermissions != null && info.pathPermissions.length != 0)) {
+            return false;
+        }
+        // Reads of com.google.settings (/partner client_id, etc.) are unprotected (readPermission == null);
+        // writes remain strictly fail-closed at RPC time via D2PeerIdentity (WRITE_GSETTINGS is not granted).
+        if (info.readPermission != null && !info.readPermission.isEmpty()) {
+            return false;
+        }
+        if (info.writePermission != null && !info.writePermission.isEmpty()
+                && !PERM_WRITE_GSETTINGS.equals(info.writePermission)) {
+            return false;
+        }
+        return trustAlreadyVerified || adapter.packagemanager.GmsPackageTrust.provider(caller, resolved.identity, info.exported);
+    }
+
     private static boolean isAdmittedTriadGservicesProvider(String authority,
             adapter.packagemanager.BmsInstallationIdentity caller,
             GmsProviderDirectory.Resolved resolved,
             boolean trustAlreadyVerified) {
         if (caller == null || resolved == null || resolved.identity == null || resolved.info == null) {
             return false;
+        }
+        if (GOOGLE_SETTINGS_AUTHORITY.equals(authority)) {
+            return isAdmittedTriadGoogleSettingsProvider(caller, resolved, trustAlreadyVerified);
         }
         if (!GSERVICES_AUTHORITY.equals(authority)
                 || !VENDING_PACKAGE.equals(caller.packageName)

@@ -3360,11 +3360,17 @@ public final class M6BridgeTest {
                 cbRan.get() && gotImmFin && finFromCb.result != null && "finishSession".equals(gmsSecondAuth.lastOp.get()),
                 "cb=" + cbRan.get() + " got=" + gotImmFin + " err=" + finFromCb.errorCode + " op=" + gmsSecondAuth.lastOp.get());
 
-        // R18 M3 (Codex #2): Queued CALLS work after unbindAuthenticator() MUST STILL retain captured PEER_CALL
-        // identity (callingUid == 10100 YouTube, so checkPackage("com.google.android.gms") MUST throw SecurityException
-        // instead of falling back to GMS's Binder.getCallingUid() == 10050)!
+        // R18 M3 (Codex #2) + r4z:
+        // 1) Inside IAccountAuthenticator (invoke()), the authenticator executes under its OWN process identity
+        //    (GMS 10050, matching AOSP binder IPC into the authenticator), so GMS calling AccountManager
+        //    getAccountsAsUser("com.google", 0, "com.google.android.gms") inside getAuthToken/addAccount SUCCEEDS.
+        // 2) Queued CALLS / AuthResponse work AFTER unbindAuthenticator() MUST STILL retain the session's captured
+        //    PEER_CALL (10100 YouTube) in SESSION_PEERS, so runWithSessionPeer(session, ...) STILL sees callingUid
+        //    == 10100 (and checkPackage("com.google.android.gms") throws SecurityException instead of falling back
+        //    to GMS's Binder.getCallingUid() == 10050)!
         CountDownLatch lateConnectedDone = new CountDownLatch(1);
-        AtomicBoolean gmsPkgDeniedInLateConnected = new AtomicBoolean(false);
+        AtomicBoolean authOwnIdentityOk = new AtomicBoolean(false);
+        AtomicBoolean gmsPkgDeniedInSessionCtxAfterUnbind = new AtomicBoolean(false);
         gmsApp.deferNextBind = true;
         gmsAuth.onAddAccountHook = () -> {
             Application prevA = ActivityThread.THREAD_APP.get();
@@ -3376,10 +3382,31 @@ public final class M6BridgeTest {
             android.os.Process.THREAD_UID.set(10050);
             Binder.THREAD_CALLING_UID.set(10050); // GMS own UID on worker thread
             try {
+                // 1) Authenticator itself runs under GMS's own identity (10050), never client's PEER_CALL (10100).
                 gms.getAccountsAsUser("com.google", 0, "com.google.android.gms");
-                gmsPkgDeniedInLateConnected.set(false);
-            } catch (SecurityException expected) {
-                gmsPkgDeniedInLateConnected.set(true);
+                authOwnIdentityOk.set(true);
+                // 2) Session context (used by AuthResponse.onResult/onError & Session post-invoke) MUST still
+                //    retain YouTube's PEER_CALL (10100) in SESSION_PEERS even after unbindAuthenticator(s) ran.
+                try {
+                    java.lang.reflect.Field fSession = gmsAuth.lastAuthResponse.getClass().getDeclaredField("mSession");
+                    fSession.setAccessible(true);
+                    AccountLogic.Session lateSession = (AccountLogic.Session) fSession.get(gmsAuth.lastAuthResponse);
+                    java.lang.reflect.Method mRun = AccountManagerAdapter.class.getDeclaredMethod(
+                            "runWithSessionPeer", AccountLogic.Session.class, Runnable.class);
+                    mRun.setAccessible(true);
+                    mRun.invoke(null, lateSession, (Runnable) () -> {
+                        try {
+                            gms.getAccountsAsUser("com.google", 0, "com.google.android.gms");
+                            gmsPkgDeniedInSessionCtxAfterUnbind.set(false);
+                        } catch (SecurityException expected) {
+                            gmsPkgDeniedInSessionCtxAfterUnbind.set(true);
+                        }
+                    });
+                } catch (ReflectiveOperationException e) {
+                    throw new RuntimeException(e);
+                }
+            } catch (SecurityException unexpected) {
+                authOwnIdentityOk.set(false);
             } finally {
                 if (prevA == null) ActivityThread.THREAD_APP.remove(); else ActivityThread.THREAD_APP.set(prevA);
                 if (prevP == null) ActivityThread.THREAD_PKG.remove(); else ActivityThread.THREAD_PKG.set(prevP);
@@ -3398,8 +3425,9 @@ public final class M6BridgeTest {
         boolean lateConnectedRan = lateConnectedDone.await(3, TimeUnit.SECONDS);
         gmsAuth.onAddAccountHook = null;
         check("M3-queued-calls-retains-peer-identity-after-unbind",
-                lateConnectedRan && gmsPkgDeniedInLateConnected.get(),
-                "ran=" + lateConnectedRan + " denied=" + gmsPkgDeniedInLateConnected.get());
+                lateConnectedRan && authOwnIdentityOk.get() && gmsPkgDeniedInSessionCtxAfterUnbind.get(),
+                "ran=" + lateConnectedRan + " ownOk=" + authOwnIdentityOk.get()
+                        + " deniedInSession=" + gmsPkgDeniedInSessionCtxAfterUnbind.get());
 
         // R5 M6: Even when mRemoteSessionOwners does NOT have the entry (e.g., evicted after >256 sessions),
         // finishSessionAsUser on a fresh adapter chains past process 1's decrypt error and finishes cleanly on process 2!

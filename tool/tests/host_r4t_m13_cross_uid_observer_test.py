@@ -633,18 +633,39 @@ public final class R4tProbe {
                 new D2ServiceRouter.Peer(vending.uid, 99), "com.google.android.gms.phenotype"),
                 "A3_server_unrelated_authority_denied");
 
-        // A4: com.google.settings with WRITE_GSETTINGS must deny on provider acquire/publish
+        // A4: com.google.settings (readPermission=null, writePermission=WRITE_GSETTINGS) is admitted for
+        // pinned Vending (for unprotected /partner reads; writes remain fail-closed in D2PeerIdentity),
+        // while any readPermission, unexpected writePermission, or non-Vending caller stays denied.
         GmsProviderDirectory.Resolved rSettings = putProvider(SETTINGS, gms, true, null, WRITE_GSETTINGS);
-        setProcess(vending);
-        denied(() -> GmsProviderRuntime.acquire(SETTINGS, true), "A4_client_google_settings_write_perm_denied");
         setProcess(gms);
         ContentProviderHolder setHolder = new ContentProviderHolder(rSettings.info);
         setHolder.provider = () -> new Binder();
         GmsProviderRuntime.publish(SETTINGS, setHolder);
         var setFactory = GmsM403Runtime.lastFactory;
+        var setEp = setFactory.open(new D2ServiceRouter.App(VENDING, vending.uid),
+                new D2ServiceRouter.Peer(vending.uid, 99), SETTINGS);
+        check(setEp != null && setEp.handle() != null, "A4_server_pinned_vending_google_settings_admitted");
+        setProcess(vending);
+        GmsM403Runtime.openCalls = 0;
+        check(GmsProviderRuntime.acquire(SETTINGS, true) == null && GmsM403Runtime.openCalls == 1,
+                "A4_client_pinned_vending_google_settings_admitted");
+        // Negative cases on com.google.settings: unexpected writePermission, any readPermission, ordinary caller
+        rSettings.info.writePermission = "android.permission.WRITE_SECURE_SETTINGS";
+        setProcess(vending);
+        denied(() -> GmsProviderRuntime.acquire(SETTINGS, true), "A4_client_google_settings_bad_write_perm_denied");
+        setProcess(gms);
         denied(() -> setFactory.open(new D2ServiceRouter.App(VENDING, vending.uid),
-                new D2ServiceRouter.Peer(vending.uid, 99), SETTINGS),
-                "A4_server_google_settings_write_perm_denied");
+                new D2ServiceRouter.Peer(vending.uid, 99), SETTINGS), "A4_server_google_settings_bad_write_perm_denied");
+        rSettings.info.writePermission = WRITE_GSETTINGS;
+        rSettings.info.readPermission = READ_GSERVICES;
+        setProcess(vending);
+        denied(() -> GmsProviderRuntime.acquire(SETTINGS, true), "A4_client_google_settings_read_perm_denied");
+        rSettings.info.readPermission = null;
+        setProcess(ordinary);
+        denied(() -> GmsProviderRuntime.acquire(SETTINGS, true), "A4_client_ordinary_google_settings_denied");
+        setProcess(gms);
+        denied(() -> setFactory.open(new D2ServiceRouter.App(ORDINARY, ordinary.uid),
+                new D2ServiceRouter.Peer(ordinary.uid, 77), SETTINGS), "A4_server_ordinary_google_settings_denied");
 
         // Re-publish gservices on GMS for server negative tests
         setProcess(gms);
