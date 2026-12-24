@@ -189,6 +189,7 @@ apply_ohos_diff_patches() (
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/base_bundle_installer.vending-source.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/base_bundle_installer.h.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_data_mgr.cpp.patch"
+        "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_data_mgr.android-provision.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_data_storage_rdb.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_state_storage.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/rdb/rdb_data_manager.cpp.patch"

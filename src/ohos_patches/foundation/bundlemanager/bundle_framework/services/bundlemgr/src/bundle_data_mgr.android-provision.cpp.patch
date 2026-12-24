@@ -1,0 +1,26 @@
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_data_mgr.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_data_mgr.cpp
+@@ -3807,6 +3807,11 @@
+     if ((static_cast<uint32_t>(flags) &
+         static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_WITH_SIGNATURE_INFO))
+         == static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_WITH_SIGNATURE_INFO)) {
++#ifdef OH_ADAPTER_ANDROID
++        if (bundleInfo.applicationInfo.bundleType == BundleType::APP_ANDROID) {
++            return;
++        }
++#endif
+         AppProvisionInfo appProvisionInfo;
+         if (!DelayedSingleton<AppProvisionInfoManager>::GetInstance()->
+             GetAppProvisionInfo(bundleName, appProvisionInfo)) {
+@@ -13551,6 +13556,11 @@
+     signatureInfo.appId = innerBundleInfo.GetBaseBundleInfo().appId;
+     signatureInfo.fingerprint = innerBundleInfo.GetBaseApplicationInfo().fingerprint;
+     signatureInfo.appIdentifier = innerBundleInfo.GetAppIdentifier();
++#ifdef OH_ADAPTER_ANDROID
++    if (innerBundleInfo.GetApplicationBundleType() == BundleType::APP_ANDROID) {
++        return ERR_OK;
++    }
++#endif
+     AppProvisionInfo appProvisionInfo;
+     if (!DelayedSingleton<AppProvisionInfoManager>::GetInstance()->
+         GetAppProvisionInfo(innerBundleInfo.GetBundleName(), appProvisionInfo)) {
