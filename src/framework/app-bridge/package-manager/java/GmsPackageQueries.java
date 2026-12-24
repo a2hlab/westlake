@@ -48,6 +48,7 @@ final class GmsPackageQueries {
         final Map<String,AndroidPackage> metadata=new HashMap<>();
         final boolean complete;
         GmsPackageVisibility policy;
+        private Set<String> cachedProtectedBroadcasts;
         final GmsBmsCatalogue catalogue;
         final boolean m403Enabled;
         final boolean d2Enabled;
@@ -173,8 +174,50 @@ final class GmsPackageQueries {
                         ||own.getQueriesPackages().contains(name)){
                     visible=true;
                 }else{
-                    if(policy==null)buildPolicy();
-                    visible=policy.canQuery(new GmsPackageVisibility.Caller(self.uid,user,self.packageName,self.installTime),targetUser,name);
+                    if(policy!=null){
+                        visible=policy.canQuery(new GmsPackageVisibility.Caller(self.uid,user,self.packageName,self.installTime),targetUser,name);
+                    }else{
+                        visible=false;
+                        AndroidPackage targetApk=null;
+                        Set<String> protectedBroadcasts=null;
+                        Set<String> allBlocked=new java.util.AbstractSet<String>() {
+                            @Override public boolean contains(Object o){return o instanceof String;}
+                            @Override public boolean isEmpty(){return false;}
+                            @Override public int size(){return Integer.MAX_VALUE;}
+                            @Override public java.util.Iterator<String> iterator(){return Collections.emptyIterator();}
+                        };
+                        for(GmsBmsCatalogue.Entry m:entries.values()){
+                            if(m.identity.uid!=self.uid)continue;
+                            boolean isSelf=self.packageName.equals(m.identity.packageName);
+                            AndroidPackage apk=isSelf?own:parsed(m.identity.packageName);
+                            if(!isSelf&&(apk.getTargetSdkVersion()<30
+                                    ||apk.getRequestedPermissions().contains(GmsPackageVisibility.QUERY_ALL)
+                                    ||apk.getQueriesPackages().contains(name))){
+                                visible=true;
+                                break;
+                            }
+                            if(targetApk==null)targetApk=parsed(name);
+                            if(!Collections.disjoint(apk.getUsesLibraries(),targetApk.getLibraryNames())
+                                    ||!Collections.disjoint(apk.getUsesOptionalLibraries(),targetApk.getLibraryNames())){
+                                visible=true;
+                                break;
+                            }
+                            if(GmsModernMetadata.componentsMatch(apk,targetApk,Collections.emptySet())){
+                                if(GmsModernMetadata.componentsMatch(apk,targetApk,allBlocked)){
+                                    visible=true;
+                                    break;
+                                }
+                                if(protectedBroadcasts==null){
+                                    protectedBroadcasts=new HashSet<>();
+                                    for(String pkg:entries.keySet())protectedBroadcasts.addAll(parsed(pkg).getProtectedBroadcasts());
+                                }
+                                if(GmsModernMetadata.componentsMatch(apk,targetApk,protectedBroadcasts)){
+                                    visible=true;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
             }
             if(remote)self.requireSame(GmsPackageTrust.currentIdentity(self.packageName,m403Enabled));else self.requireSame(GmsM403Runtime.principal(m403Enabled));
@@ -199,25 +242,92 @@ final class GmsPackageQueries {
                     ||own.getQueriesPackages().contains(name)){
                 return true;
             }
-            if(policy==null)buildPolicy();
-            return policy.canQuery(new GmsPackageVisibility.Caller(self.uid,user,self.packageName,self.installTime),targetUser,name);
+            if(policy!=null){
+                return policy.canQuery(new GmsPackageVisibility.Caller(self.uid,user,self.packageName,self.installTime),targetUser,name);
+            }
+            AndroidPackage targetApk=null;
+            Set<String> allBlocked=new java.util.AbstractSet<String>() {
+                @Override public boolean contains(Object o){return o instanceof String;}
+                @Override public boolean isEmpty(){return false;}
+                @Override public int size(){return Integer.MAX_VALUE;}
+                @Override public java.util.Iterator<String> iterator(){return Collections.emptyIterator();}
+            };
+            for(GmsBmsCatalogue.Entry m:entries.values()){
+                if(m.identity.uid!=self.uid)continue;
+                boolean isSelf=self.packageName.equals(m.identity.packageName);
+                AndroidPackage apk=isSelf?own:parsed(m.identity.packageName);
+                if(!isSelf&&(apk.getTargetSdkVersion()<30
+                        ||apk.getRequestedPermissions().contains(GmsPackageVisibility.QUERY_ALL)
+                        ||apk.getQueriesPackages().contains(name))){
+                    return true;
+                }
+                if(targetApk==null)targetApk=parsed(name);
+                if(!Collections.disjoint(apk.getUsesLibraries(),targetApk.getLibraryNames())
+                        ||!Collections.disjoint(apk.getUsesOptionalLibraries(),targetApk.getLibraryNames())){
+                    return true;
+                }
+                if(GmsModernMetadata.componentsMatch(apk,targetApk,Collections.emptySet())){
+                    if(GmsModernMetadata.componentsMatch(apk,targetApk,allBlocked))return true;
+                    if(cachedProtectedBroadcasts==null){
+                        Set<String> pb=new HashSet<>();
+                        for(String pkg:entries.keySet())pb.addAll(parsed(pkg).getProtectedBroadcasts());
+                        cachedProtectedBroadcasts=pb;
+                    }
+                    if(GmsModernMetadata.componentsMatch(apk,targetApk,cachedProtectedBroadcasts))return true;
+                }
+            }
+            return false;
         }
         private void buildPolicy() {
             List<GmsPackageVisibility.PackageFacts> facts=new ArrayList<>();
-            Set<String> protectedBroadcasts=new HashSet<>();
-            for(String pkg:entries.keySet())protectedBroadcasts.addAll(parsed(pkg).getProtectedBroadcasts());
+            Set<String> protectedBroadcasts=null;
+            Set<String> allBlocked=new java.util.AbstractSet<String>() {
+                @Override public boolean contains(Object o){return o instanceof String;}
+                @Override public boolean isEmpty(){return false;}
+                @Override public int size(){return Integer.MAX_VALUE;}
+                @Override public java.util.Iterator<String> iterator(){return Collections.emptyIterator();}
+            };
             for(GmsBmsCatalogue.Entry e:entries.values()) {
-                AndroidPackage apk=parsed(e.identity.packageName);
-                Set<String> componentTargets=new HashSet<>(),libraries=new HashSet<>();
-                for(GmsBmsCatalogue.Entry t:entries.values()) {
-                    AndroidPackage targetApk=parsed(t.identity.packageName);
-                    if(GmsModernMetadata.componentsMatch(apk,targetApk,protectedBroadcasts))componentTargets.add(t.identity.packageName);
-                    if(!Collections.disjoint(apk.getUsesLibraries(),targetApk.getLibraryNames())
-                            ||!Collections.disjoint(apk.getUsesOptionalLibraries(),targetApk.getLibraryNames()))libraries.add(t.identity.packageName);
+                final boolean visibilityFiltering;
+                final Set<String> permissions;
+                final Set<String> queriesPackages;
+                final Set<String> componentTargets;
+                final Set<String> libraries;
+                if(e.identity.uid==self.uid){
+                    AndroidPackage apk=parsed(e.identity.packageName);
+                    visibilityFiltering=apk.getTargetSdkVersion()>=30;
+                    permissions=new HashSet<>(apk.getRequestedPermissions());
+                    queriesPackages=new HashSet<>(apk.getQueriesPackages());
+                    componentTargets=new HashSet<>();
+                    libraries=new HashSet<>();
+                    for(GmsBmsCatalogue.Entry t:entries.values()) {
+                        AndroidPackage targetApk=parsed(t.identity.packageName);
+                        if(GmsModernMetadata.componentsMatch(apk,targetApk,Collections.emptySet())){
+                            if(GmsModernMetadata.componentsMatch(apk,targetApk,allBlocked)){
+                                componentTargets.add(t.identity.packageName);
+                            }else{
+                                if(protectedBroadcasts==null){
+                                    protectedBroadcasts=new HashSet<>();
+                                    for(String pkg:entries.keySet())protectedBroadcasts.addAll(parsed(pkg).getProtectedBroadcasts());
+                                }
+                                if(GmsModernMetadata.componentsMatch(apk,targetApk,protectedBroadcasts)){
+                                    componentTargets.add(t.identity.packageName);
+                                }
+                            }
+                        }
+                        if(!Collections.disjoint(apk.getUsesLibraries(),targetApk.getLibraryNames())
+                                ||!Collections.disjoint(apk.getUsesOptionalLibraries(),targetApk.getLibraryNames()))libraries.add(t.identity.packageName);
+                    }
+                }else{
+                    visibilityFiltering=true;
+                    permissions=Collections.emptySet();
+                    queriesPackages=Collections.emptySet();
+                    componentTargets=Collections.emptySet();
+                    libraries=Collections.emptySet();
                 }
                 facts.add(new GmsPackageVisibility.PackageFacts(e.identity.uid,user,e.identity.packageName,
                         e.identity.installTime,false, // No authoritative force-queryable policy is available from BMS.
-                        apk.getTargetSdkVersion()>=30,new HashSet<>(apk.getRequestedPermissions()),new HashSet<>(apk.getQueriesPackages()),
+                        visibilityFiltering,permissions,queriesPackages,
                         componentTargets,Collections.emptySet(),libraries,Collections.emptySet()));
             }
             policy=new GmsPackageVisibility(facts);
