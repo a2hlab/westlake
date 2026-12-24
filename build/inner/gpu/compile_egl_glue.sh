@@ -184,6 +184,7 @@ GLUE_TU=(
     "$GLUE_SRC/glue_init.c"
     "$GLUE_SRC/glue_display.c"
     "$GLUE_SRC/glue_window.c"
+    "$GLUE_SRC/glue_image.c"
     "$GEN/glue_names.c"
     "$GEN/glue_thunks.S"
     # Generated for the glue by gen_libmc.sh: takes the address of every Bionic
@@ -335,7 +336,7 @@ fi
 # from the driver face and the Loader silently gets a driver with a hole in it,
 # so the promise is checked against the linked artifact.
 GATE4_MISS=0
-for sym in eglGetDisplay eglQueryString eglGetProcAddress eglCreateWindowSurface eglGetError \
+for sym in eglGetDisplay eglQueryString eglGetProcAddress eglCreateWindowSurface eglCreateImageKHR eglGetError \
            eglGetPlatformDisplay eglGetPlatformDisplayEXT \
            eglCreatePlatformWindowSurfaceEXT eglCreatePlatformPixmapSurfaceEXT; do
     if [ "$(grep -c "^$sym\$" "$WORK/glue_exported.txt" || true)" -eq 0 ]; then

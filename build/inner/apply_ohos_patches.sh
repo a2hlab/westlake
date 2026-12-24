@@ -221,6 +221,7 @@ apply_ohos_diff_patches() (
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/ipc/extract_param.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/include/installd/installd_operator.h.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_operator.cpp.patch"
+        "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_operator.short-android-bundle.cpp.patch"
         # 2026-11-05 (OH 7.0.0.39): two adapter BundleDirScene values
         # (ADAPTER_COPY_APK_TO_INSTALL_PATH / ADAPTER_REMOVE_ART_PROFILE_DIR) for the
         # installd per-scene path allow-list; used by base_bundle_installer.cpp and

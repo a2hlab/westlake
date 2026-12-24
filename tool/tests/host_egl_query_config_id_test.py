@@ -76,6 +76,9 @@ EGLAPI EGLSurface EGLAPIENTRY eglCreateWindowSurface(EGLDisplay d, EGLConfig c,
 { (void)d; (void)c; (void)w; (void)a; return EGL_NO_SURFACE; }
 EGLAPI EGLBoolean EGLAPIENTRY eglDestroySurface(EGLDisplay d, EGLSurface s)
 { (void)d; (void)s; return EGL_TRUE; }
+EGLAPI EGLImageKHR EGLAPIENTRY eglCreateImageKHR(EGLDisplay d, EGLContext c, EGLenum t,
+                                                 EGLClientBuffer b, const EGLint *a)
+{ (void)d; (void)c; (void)t; (void)b; (void)a; return EGL_NO_IMAGE_KHR; }
 EGLAPI EGLint EGLAPIENTRY eglGetError(void) { return EGL_SUCCESS; }
 EGLAPI EGLSurface EGLAPIENTRY eglCreatePlatformWindowSurfaceEXT(EGLDisplay d, EGLConfig c,
                                                                 void *w, const EGLint *a)

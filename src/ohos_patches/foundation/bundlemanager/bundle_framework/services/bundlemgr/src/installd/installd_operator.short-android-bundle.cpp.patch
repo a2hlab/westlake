@@ -1,0 +1,55 @@
+diff --git a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_operator.cpp b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_operator.cpp
+--- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_operator.cpp
++++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/installd/installd_operator.cpp
+@@ -4042,8 +4042,49 @@ bool InstalldOperator::IsValidBundleName(const std::string &bundleName)
+     }
+     // for normal bundleName
++    constexpr size_t kMinAndroidBundleName = 3;
+     if (tempBundleName.size() < Constants::MIN_BUNDLE_NAME || tempBundleName.size() > Constants::MAX_BUNDLE_NAME) {
+-        LOG_NOFUNC_E(BMS_TAG_INSTALLD, "invalid name size -n %{public}s", tempBundleName.c_str());
+-        return false;
++        // r5e: Android package names have no 7-char minimum (e.g. "sg.omi").
++        // Admit 3..6 char names only when they form >=2 valid dot-separated
++        // Android identifier segments (first starts with ASCII letter; later
++        // segments start with ASCII letter or '_'; body is [A-Za-z0-9_]).
++        bool validShortAndroidPkg = (tempBundleName.size() >= kMinAndroidBundleName &&
++            tempBundleName.size() < Constants::MIN_BUNDLE_NAME);
++        if (validShortAndroidPkg) {
++            size_t dotCount = 0;
++            size_t segStart = 0;
++            for (size_t i = 0; i <= tempBundleName.size(); ++i) {
++                const bool atEnd = (i == tempBundleName.size());
++                if (atEnd || tempBundleName[i] == '.') {
++                    if (i == segStart) {
++                        validShortAndroidPkg = false;
++                        break;
++                    }
++                    const unsigned char segHead = static_cast<unsigned char>(tempBundleName[segStart]);
++                    if ((segStart == 0 && !isalpha(segHead)) ||
++                        (segStart > 0 && !isalpha(segHead) && segHead != '_')) {
++                        validShortAndroidPkg = false;
++                        break;
++                    }
++                    if (!atEnd) {
++                        ++dotCount;
++                    }
++                    segStart = i + 1;
++                } else {
++                    const unsigned char ch = static_cast<unsigned char>(tempBundleName[i]);
++                    if (!isalnum(ch) && ch != '_') {
++                        validShortAndroidPkg = false;
++                        break;
++                    }
++                }
++            }
++            if (dotCount == 0) {
++                validShortAndroidPkg = false;
++            }
++        }
++        if (!validShortAndroidPkg) {
++            LOG_NOFUNC_E(BMS_TAG_INSTALLD, "invalid name size -n %{public}s", tempBundleName.c_str());
++            return false;
++        }
+     }
+     char head = tempBundleName.at(0);
+     if (!isalpha(head)) {
