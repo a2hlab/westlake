@@ -1,0 +1,22 @@
+--- a/external/conscrypt/common/src/jni/main/cpp/conscrypt/native_crypto.cc
++++ b/external/conscrypt/common/src/jni/main/cpp/conscrypt/native_crypto.cc
+@@ -4259,9 +4259,19 @@
+     int outl;
+     if (!EVP_CipherFinal_ex(ctx, out + outOffset, &outl)) {
+         conscrypt::jniutil::throwExceptionFromBoringSSLError(
+                 env, "EVP_CipherFinal_ex", conscrypt::jniutil::throwBadPaddingException);
++        // [r5d] BoringSSL 26Q2 WrapWithPoison() marks ctx->poisoned = 1 when
++        // EVP_CipherFinal_ex fails (e.g. BadPaddingException), while Conscrypt
++        // OpenSSLEvpCipher.doFinalInternal() skips reset() when this JNI call
++        // throws. Re-initialize ctx to its saved key/oiv state so subsequent
++        // Cipher.doFinal() calls on a reused javax.crypto.Cipher instance
++        // obey the JCA reset contract instead of throwing
++        // ERR_R_SHOULD_NOT_HAVE_BEEN_CALLED.
++        if (!EVP_CipherInit_ex(ctx, nullptr, nullptr, nullptr, nullptr, -1)) {
++            ERR_clear_error();
++        }
+         JNI_TRACE("ctx=%p EVP_CipherFinal_ex => threw error", ctx);
+         return 0;
+     }
+ 
+     JNI_TRACE("EVP_CipherFinal(%p, %p, %d) => %d", ctx, outArray, outOffset, outl);

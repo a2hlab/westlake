@@ -753,7 +753,8 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
             // transition; a direct AMS TerminateAbility leaves SceneBoard
             // mid-transition (blurred wallpaper, nothing focused).
             Intent resultData = CrossProcessResultBridge.takeFinishResult(token);
-            TaskRecord ownTask = AdapterTaskManager.getInstance().taskOf(token);
+            AdapterTaskManager tasks = AdapterTaskManager.getInstance();
+            TaskRecord ownTask = tasks.taskOf(token);
             if (ownTask != null && ownTask.sessionId > 0 && ohAddr != null
                     && ohAddr == ownTask.rootOhToken) {
                 int src = resultData != null
@@ -762,6 +763,12 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
                         : adapter.window.WindowSessionAdapter.terminateSession(
                                 ownTask.sessionId, code);
                 if (src == 0) {
+                    if (!ownTask.inProcess && ownTask.originalRootToken == token) {
+                        synchronized (ownTask) {
+                            ownTask.requestFinishIfLast(tasks.recordOf(token));
+                            ownTask.terminateRequested = true;
+                        }
+                    }
                     AdapterLog.i(TAG, "finishActivity: task root -> ISession::TerminateSession(session "
                             + ownTask.sessionId + ", code=" + code + ") rc=0");
                     return true;
@@ -788,6 +795,12 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
                         : adapter.window.WindowSessionAdapter.terminateUnconnectedSession(
                                 ohAddr, pkg, abName, code);
                 if (hrc == 0) {
+                    if (ownTask != null && !ownTask.inProcess && ownTask.originalRootToken == token) {
+                        synchronized (ownTask) {
+                            ownTask.requestFinishIfLast(tasks.recordOf(token));
+                            ownTask.terminateRequested = true;
+                        }
+                    }
                     AdapterLog.i(TAG, "finishActivity: RC-47 headless root -> terminateUnconnectedSession(0x"
                             + Long.toHexString(ohAddr) + ", code=" + code + ") rc=0");
                     return true;
@@ -797,6 +810,12 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
                 int rc = resultData != null
                         ? terminateAbilityWithResult(ohAddr, code, resultData)
                         : nativeTerminateAbilityByTokenAddr(ohAddr, code);
+                if (rc == 0 && ownTask != null && !ownTask.inProcess && ownTask.originalRootToken == token) {
+                    synchronized (ownTask) {
+                        ownTask.requestFinishIfLast(tasks.recordOf(token));
+                        ownTask.terminateRequested = true;
+                    }
+                }
                 AdapterLog.i(TAG, "finishActivity: OH TerminateAbility(token=0x"
                         + Long.toHexString(ohAddr) + ", code=" + code + ") rc=" + rc);
                 return rc == 0;

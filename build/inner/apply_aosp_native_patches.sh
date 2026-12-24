@@ -454,6 +454,12 @@ apply_aosp_singlefile_patches() {
         "frameworks/base/libs/hwui/jni/Bitmap.cpp.patch"
         "frameworks/base/libs/hwui/jni/BitmapFactory.cpp.patch"
         "frameworks/base/libs/hwui/jni/ImageDecoder.cpp.patch"
+        # [r5d] BoringSSL 26Q2 WrapWithPoison marks EVP_CIPHER_CTX poisoned on
+        # EVP_CipherFinal_ex failure (e.g. BadPaddingException), while Conscrypt
+        # OpenSSLEvpCipher skips reset() on exception. Reset ctx back to its
+        # saved key/oiv in NativeCrypto_EVP_CipherFinal_ex so reused Cipher
+        # instances obey JCA reset semantics (fixes Microsoft Copilot launch #2).
+        "external/conscrypt/common/src/jni/main/cpp/conscrypt/native_crypto.cc.patch"
     )
     local patch_rel p target_rel target
     for patch_rel in "${A2C_PATCHES[@]}"; do
@@ -555,6 +561,12 @@ apply_bionic_runtime_patches() {
         # PendingReqInfo UAF: pthread_cond_destroy + free while waiters in
         # pthread_cond_timedwait still decrement cond.waiters at chunk +8.
         "bionic/libc/dns/resolv/res_cache.c.patch"
+        # [r5d] Redirect Android ICU directory scans (/system/usr/icu and
+        # /apex/com.android.i18n/etc/icu) to /system/android/etc/icu in Bionic
+        # opendir() (also used by scandir()) so native libs like ByteDance
+        # libtttext_lite.so discover icudt78l.dat matching Android libicuuc.so
+        # instead of OH's /system/usr/icu/icudt74l.dat.
+        "bionic/libc/bionic/dirent.cpp.patch"
         # contexts_serialized.cpp.patch retired 2026-11-02: AOSP 17 already
         # loads property_info from the area directory in use (R-004).
         # [atrace] pairs with the two libcutils COPY entries above: atrace_init /

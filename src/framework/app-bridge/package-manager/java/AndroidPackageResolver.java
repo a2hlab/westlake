@@ -3597,6 +3597,85 @@ public final class AndroidPackageResolver {
         return flags;
     }
 
+    /**
+     * [r5d] Inspect enabled ACTION_MAIN + CATEGORY_LAUNCHER activities (including
+     * activity-aliases) of {@code pkgName} in its locally parsed manifest. When at
+     * least one such enabled launcher entry exists and every enabled launcher entry
+     * resolves to the exact same non-default same-package sub-process
+     * ({@code pkgName + ":" + suffix}, e.g. Google Search's {@code :googleapp}),
+     * return that process name; otherwise return {@code null}.
+     */
+    public static String queryUniformLauncherSubProcess(String pkgName) {
+        if (pkgName == null || pkgName.isEmpty()) return null;
+        PackageParser.Package pkg = getParsedPackage(pkgName, PackageManagerAdapter.packageReadRoute());
+        if (pkg == null || pkg.activities == null || pkg.activities.isEmpty()) return null;
+        String defaultProc = (pkg.applicationInfo != null && pkg.applicationInfo.processName != null
+                && !pkg.applicationInfo.processName.isEmpty())
+                ? pkg.applicationInfo.processName : pkgName;
+        Map<String, PackageParser.Activity> byName = null;
+        String commonSubProc = null;
+        int matched = 0;
+        for (PackageParser.Activity a : pkg.activities) {
+            if (a == null || a.info == null || a.intents == null) continue;
+            boolean isLauncher = false;
+            for (PackageParser.ActivityIntentInfo f : a.intents) {
+                if (f != null && f.hasAction(Intent.ACTION_MAIN)
+                        && f.hasCategory(Intent.CATEGORY_LAUNCHER)) {
+                    isLauncher = true;
+                    break;
+                }
+            }
+            if (!isLauncher) continue;
+            if (!isEnabledNow(a.info)) continue;
+            String proc = a.info.processName;
+            if (a.info.targetActivity != null && !a.info.targetActivity.isEmpty()) {
+                if (byName == null) {
+                    byName = new HashMap<>();
+                    for (PackageParser.Activity cand : pkg.activities) {
+                        if (cand != null && cand.info != null && cand.info.name != null) {
+                            byName.putIfAbsent(cand.info.name, cand);
+                        }
+                    }
+                }
+                String tgtName = a.info.targetActivity.startsWith(".")
+                        ? (pkgName + a.info.targetActivity) : a.info.targetActivity;
+                PackageParser.Activity tgt = byName.get(tgtName);
+                if (tgt != null && tgt.info != null) {
+                    if (!isEnabledNow(tgt.info)) continue;
+                    if (proc == null || proc.isEmpty() || pkgName.equals(proc)) {
+                        if (tgt.info.processName != null && !tgt.info.processName.isEmpty()) {
+                            proc = tgt.info.processName;
+                        }
+                    }
+                }
+            }
+            if (proc == null || proc.isEmpty()) proc = defaultProc;
+            matched++;
+            if (!isValidSamePackageSubProcess(pkgName, proc)) {
+                return null;
+            }
+            if (commonSubProc == null) {
+                commonSubProc = proc;
+            } else if (!commonSubProc.equals(proc)) {
+                return null;
+            }
+        }
+        return matched > 0 ? commonSubProc : null;
+    }
+
+    static boolean isValidSamePackageSubProcess(String pkgName, String proc) {
+        if (pkgName == null || pkgName.isEmpty() || proc == null) return false;
+        String prefix = pkgName + ":";
+        if (!proc.startsWith(prefix) || proc.length() <= prefix.length()) return false;
+        for (int i = prefix.length(); i < proc.length(); i++) {
+            char c = proc.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
     /** null = no parsable package involved (caller uses the OH route); else the matches. */
     public static List<ResolveInfo> queryActivities(Intent intent, String resolvedType, long flags) {
         return queryActivities(intent, resolvedType, flags, PackageManagerAdapter.packageReadRoute());

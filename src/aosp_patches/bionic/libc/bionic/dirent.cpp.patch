@@ -1,0 +1,33 @@
+--- a/bionic/libc/bionic/dirent.cpp
++++ b/bionic/libc/bionic/dirent.cpp
+@@ -99,7 +99,30 @@
+   return __allocate_DIR(fd);
+ }
+ 
++// [r5d] Native Android libraries (e.g. ByteDance libtttext_lite.so) scan
++// /system/usr/icu or /apex/com.android.i18n/etc/icu with scandir()/opendir()
++// to discover the icudt<NN>l.dat version and then dlsym(libicuuc.so,
++// "ubrk_open_<NN>"). On OpenHarmony /system/usr/icu holds OH's older ICU data
++// (icudt74l.dat), while the Bionic Android world's libicuuc.so and matching
++// icudt78l.dat live under /system/android/etc/icu. Redirect those Android ICU
++// directory probes in Bionic opendir() (also used by scandir()) without
++// affecting OH musl services.
++static const char* __oh_remap_icu_dir(const char* path) {
++  if (path != nullptr &&
++      (strcmp(path, "/system/usr/icu") == 0 ||
++       strcmp(path, "/system/usr/icu/") == 0 ||
++       strcmp(path, "/apex/com.android.i18n/etc/icu") == 0 ||
++       strcmp(path, "/apex/com.android.i18n/etc/icu/") == 0)) {
++    static constexpr const char* kOhAndroidIcuDir = "/system/android/etc/icu";
++    if (access(kOhAndroidIcuDir, R_OK | X_OK) == 0) {
++      return kOhAndroidIcuDir;
++    }
++  }
++  return path;
++}
++
+ DIR* opendir(const char* path) {
++  path = __oh_remap_icu_dir(path);
+   int fd = open(path, O_CLOEXEC | O_DIRECTORY | O_RDONLY);
+   return (fd != -1) ? __allocate_DIR(fd) : nullptr;
+ }
