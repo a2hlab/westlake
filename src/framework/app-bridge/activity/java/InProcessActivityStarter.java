@@ -509,6 +509,15 @@ public final class InProcessActivityStarter {
                 == (Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_CLEAR_TASK)) {
             action = A_CLEAR_TASK;
             adding = true;
+        } else if (isBareOhLauncherResume(frontByOh, reused, intoExisting, flags, task, cn,
+                req.launchIntent)) {
+            // OH brings an existing task to the foreground via StartAbility(rootAbility)
+            // with isNewWant=true rather than Android Recents' moveTaskToFront(taskId).
+            // When that OH re-launch carries a bare launcher Want targeting this task's
+            // own root (no CLEAR_TOP/CLEAR_TASK, no data/type/extras, same filter as task
+            // base), only bring the existing task stack to the front so stacked activities
+            // above a singleTask/singleInstance root are preserved.
+            action = A_FRONT;
         } else if ((flags & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0 || intoExisting
                 || launchMode == ActivityInfo.LAUNCH_SINGLE_INSTANCE
                 || launchMode == ActivityInfo.LAUNCH_SINGLE_TASK
@@ -889,13 +898,50 @@ public final class InProcessActivityStarter {
         }
     }
 
+    /** True when {@code activityComponent} matches the task root (direct component or activity-alias). */
+    private static boolean matchesTaskRoot(TaskRecord task, ComponentName activityComponent) {
+        return activityComponent != null
+                && (Objects.equals(task.realActivity, activityComponent)
+                        || Objects.equals(task.origActivity, activityComponent));
+    }
+
+    /**
+     * True when OH reused an existing task's root ability (isNewWant) with a bare
+     * launcher Intent (no CLEAR_TOP/CLEAR_TASK, not document into-existing, no URI/type/extras,
+     * empty or ACTION_MAIN action, matching the task's base intent filter).
+     */
+    static boolean isBareOhLauncherResume(boolean frontByOh, boolean reused, boolean intoExisting,
+            int flags, TaskRecord task, ComponentName activityComponent, Intent launchIntent) {
+        if (!frontByOh || !reused || intoExisting || task == null || launchIntent == null) {
+            return false;
+        }
+        if ((flags & (Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_CLEAR_TASK)) != 0) {
+            return false;
+        }
+        if (!matchesTaskRoot(task, activityComponent)) {
+            return false;
+        }
+        if (launchIntent.getData() != null || launchIntent.getType() != null) {
+            return false;
+        }
+        Bundle extras = launchIntent.getExtras();
+        if (extras != null && !extras.isEmpty()) {
+            return false;
+        }
+        String act = launchIntent.getAction();
+        if (act != null && !act.isEmpty() && !Intent.ACTION_MAIN.equals(act)) {
+            return false;
+        }
+        return sameIntentFilter(task, launchIntent, activityComponent);
+    }
+
     /** Task.isSameIntentFilter: the start intent filter-equals the task's base intent. */
     private static boolean sameIntentFilter(TaskRecord task, Intent launchIntent,
             ComponentName activityComponent) {
         Intent base = task.baseIntent;
         if (base == null) return false;
         Intent probe = new Intent(launchIntent);
-        if (Objects.equals(task.realActivity, activityComponent)) {
+        if (matchesTaskRoot(task, activityComponent)) {
             probe.setComponent(base.getComponent());
             if (probe.getSelector() == null) probe.setPackage(base.getPackage());
         }

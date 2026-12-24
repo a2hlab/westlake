@@ -476,6 +476,8 @@ public class AppSchedulerBridge {
             String subOverride = sSubProcessNameOverride;
             if (subOverride != null && !subOverride.isEmpty()) {
                 processNameForBind = subOverride;
+            } else {
+                processNameForBind = resolveInitialBindProcessName(bundleName, processNameForBind);
             }
             // Native conformance (2026-08-24): ProviderInfo[] straight from the
             // real AOSP PackageParser (AndroidPackageResolver via the BCP
@@ -632,6 +634,42 @@ public class AppSchedulerBridge {
             probeLogStack(t);
             // Don't mark done — let next ScheduleLaunchAbility retry.
         }
+    }
+
+    /**
+     * [r5d] On OH, ScheduleLaunchApplication always sends the bundle name as the
+     * initial process name even when every enabled ACTION_MAIN + CATEGORY_LAUNCHER
+     * activity of a multi-process Android app declares a same-package sub-process
+     * (e.g. Google Search's SearchActivity -> GoogleAppActivity in ":googleapp").
+     * When binding the default process of a non-GMS-triad package, adopt that
+     * uniform launcher sub-process so multiprocess Application/Hilt graphs and
+     * same-process ContentProviders bind for the actual UI process.
+     */
+    static String resolveInitialBindProcessName(String bundleName, String defaultProcess) {
+        if (bundleName == null || bundleName.isEmpty() || !bundleName.equals(defaultProcess)) {
+            return defaultProcess;
+        }
+        if ("com.google.android.gms".equals(bundleName)
+                || "com.google.android.gsf".equals(bundleName)
+                || "com.android.vending".equals(bundleName)) {
+            return defaultProcess;
+        }
+        try {
+            String launcherSubProc =
+                    adapter.packagemanager.AndroidPackageResolver.queryUniformLauncherSubProcess(
+                            bundleName);
+            if (launcherSubProc != null
+                    && launcherSubProc.startsWith(bundleName + ":")
+                    && launcherSubProc.length() > bundleName.length() + 1) {
+                AdapterLog.i(TAG, "bindApplication: adopting uniform launcher sub-process "
+                        + launcherSubProc + " for " + bundleName);
+                return launcherSubProc;
+            }
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "bindApplication: launcher sub-process lookup failed for "
+                    + bundleName, t);
+        }
+        return defaultProcess;
     }
 
     /**
