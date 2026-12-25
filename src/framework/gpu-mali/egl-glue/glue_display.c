@@ -544,6 +544,10 @@ static const struct glue_named_entry k_glue_entries[] = {
     { "eglCreatePbufferSurface",          (__eglMustCastToProperFunctionPointerType)eglCreatePbufferSurface },
     { "eglQuerySurface",                  (__eglMustCastToProperFunctionPointerType)eglQuerySurface },
     { "eglDestroySurface",                (__eglMustCastToProperFunctionPointerType)eglDestroySurface },
+    { "eglCreateImageKHR",                (__eglMustCastToProperFunctionPointerType)eglCreateImageKHR },
+#ifdef GLUE_SLOT_eglCreateImage
+    { "eglCreateImage",                   (__eglMustCastToProperFunctionPointerType)eglCreateImage },
+#endif
     { "eglGetError",                      (__eglMustCastToProperFunctionPointerType)eglGetError },
     // synthesised: not exported by the blob at all
     { "eglGetPlatformDisplay",            (__eglMustCastToProperFunctionPointerType)eglGetPlatformDisplay },

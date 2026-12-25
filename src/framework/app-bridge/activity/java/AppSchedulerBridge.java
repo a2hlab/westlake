@@ -1302,10 +1302,15 @@ public class AppSchedulerBridge {
                     if (!isHome && intent.hasCategory(Intent.CATEGORY_HOME)) {
                         intent.removeCategory(Intent.CATEGORY_HOME);
                     }
-                    if ((intent.getFlags() & Intent.FLAG_ACTIVITY_NEW_TASK) == 0) {
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
-                                | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
-                    }
+                    // r5e: restoreAndroidIntentFlags() already sets FLAG_ACTIVITY_NEW_TASK on
+                    // OH-native launches, so guarding on (flags & NEW_TASK) == 0 skipped
+                    // FLAG_ACTIVITY_RESET_TASK_IF_NEEDED unconditionally. AOSP Launcher3 always
+                    // delivers NEW_TASK | RESET_TASK_IF_NEEDED (0x10200000) for MAIN+LAUNCHER
+                    // starts; apps such as Zoom (LauncherActivity.isLaunchedFromHome) check both
+                    // bits and self-relaunch via finish()+startActivity() if RESET_TASK_IF_NEEDED
+                    // is absent.
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                            | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
                 }
             }
 

@@ -554,6 +554,18 @@ static EGLSurface glue_refuse(EGLint error)
     return EGL_NO_SURFACE;
 }
 
+__attribute__((visibility("hidden")))
+void glue_set_error(EGLint error)
+{
+    g_glue_error = error;
+}
+
+__attribute__((visibility("hidden")))
+void glue_clear_error(void)
+{
+    g_glue_error = EGL_SUCCESS;
+}
+
 // Re-entrancy: the refusal's diagnostics call the window's query(); an app-installed query interceptor that calls
 // eglGetError from there would see the blob's pending error before the refusal is recorded.  Accepted (#277
 // review r1, minor): query interceptors are rare and the refusal itself is still reported afterwards.
