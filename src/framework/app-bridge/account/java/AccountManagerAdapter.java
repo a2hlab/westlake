@@ -2615,13 +2615,23 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
         private final Map<AccountLogic.Session, ScheduledFuture<?>> mTimeouts = new ConcurrentHashMap<>();
         private volatile boolean mMetaDataFallbackNoted;
 
+        private boolean inForeignD2ServiceCall() {
+            return adapter.core.GmsD2Feature.enabled()
+                    && PEER_CALL.get() == null
+                    && Binder.getCallingUid() != android.os.Process.myUid();
+        }
+
         @Override public int callingUid() {
             PeerCallContext p = PEER_CALL.get();
-            return p != null ? p.uid : Binder.getCallingUid();
+            if (p != null) return p.uid;
+            if (inForeignD2ServiceCall()) return android.os.Process.myUid();
+            return Binder.getCallingUid();
         }
         @Override public int callingPid() {
             PeerCallContext p = PEER_CALL.get();
-            return p != null ? p.pid : Binder.getCallingPid();
+            if (p != null) return p.pid;
+            if (inForeignD2ServiceCall()) return android.os.Process.myPid();
+            return Binder.getCallingPid();
         }
         @Override public int userId() { return UserHandle.myUserId(); }
         @Override public long currentTimeMillis() { return System.currentTimeMillis(); }
@@ -2635,7 +2645,16 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
                 return false;
             }
             Context ctx = context();
-            return ctx != null && ctx.checkCallingOrSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+            if (ctx == null) return false;
+            if (inForeignD2ServiceCall()) {
+                final long foreignBid = Binder.clearCallingIdentity();
+                try {
+                    return ctx.checkCallingOrSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
+                } finally {
+                    Binder.restoreCallingIdentity(foreignBid);
+                }
+            }
+            return ctx.checkCallingOrSelfPermission(permission) == PackageManager.PERMISSION_GRANTED;
         }
 
         @Override
@@ -2646,10 +2665,14 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             }
             Context ctx = context();
             if (packageName == null || ctx == null) return -1;
+            final boolean clearForeign = inForeignD2ServiceCall();
+            final long foreignBid = clearForeign ? Binder.clearCallingIdentity() : 0L;
             try {
                 return ctx.getPackageManager().getPackageUidAsUser(packageName, UserHandle.myUserId());
             } catch (PackageManager.NameNotFoundException | RuntimeException e) {
                 return -1;
+            } finally {
+                if (clearForeign) Binder.restoreCallingIdentity(foreignBid);
             }
         }
 
@@ -2664,26 +2687,36 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             }
             Context ctx = context();
             if (ctx == null) return false;
-            for (String p : permissions) {
-                try {
-                    if (ctx.getPackageManager().checkPermission(p, packageName) == PackageManager.PERMISSION_GRANTED) {
-                        return true;
+            final boolean clearForeign = inForeignD2ServiceCall();
+            final long foreignBid = clearForeign ? Binder.clearCallingIdentity() : 0L;
+            try {
+                for (String p : permissions) {
+                    try {
+                        if (ctx.getPackageManager().checkPermission(p, packageName) == PackageManager.PERMISSION_GRANTED) {
+                            return true;
+                        }
+                    } catch (RuntimeException e) {
+                        // not known: not permitted
                     }
-                } catch (RuntimeException e) {
-                    // not known: not permitted
                 }
+                return false;
+            } finally {
+                if (clearForeign) Binder.restoreCallingIdentity(foreignBid);
             }
-            return false;
         }
 
         @Override
         public int packageTargetSdk(String packageName) {
             Context ctx = context();
             if (ctx == null) return -1;
+            final boolean clearForeign = inForeignD2ServiceCall();
+            final long foreignBid = clearForeign ? Binder.clearCallingIdentity() : 0L;
             try {
                 return ctx.getPackageManager().getApplicationInfo(packageName, 0).targetSdkVersion;
             } catch (PackageManager.NameNotFoundException | RuntimeException e) {
                 return -1;
+            } finally {
+                if (clearForeign) Binder.restoreCallingIdentity(foreignBid);
             }
         }
 
@@ -2694,11 +2727,14 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             if (ctx == null) return false;
             boolean clearIdentity = adapter.core.GmsD2Feature.enabled() && PEER_CALL.get() != null;
             final long bid = clearIdentity ? Binder.clearCallingIdentity() : 0L;
+            final boolean clearForeign = !clearIdentity && inForeignD2ServiceCall();
+            final long foreignBid = clearForeign ? Binder.clearCallingIdentity() : 0L;
             try {
                 return ctx.getPackageManager().checkSignatures(uidA, uidB) == PackageManager.SIGNATURE_MATCH;
             } catch (RuntimeException e) {
                 return false;
             } finally {
+                if (clearForeign) Binder.restoreCallingIdentity(foreignBid);
                 if (clearIdentity) Binder.restoreCallingIdentity(bid);
             }
         }
@@ -2722,11 +2758,14 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             if (ctx == null || pkgA == null || pkgB == null || pkgA.isEmpty() || pkgB.isEmpty()) return false;
             boolean clearIdentity = adapter.core.GmsD2Feature.enabled() && PEER_CALL.get() != null;
             final long bid = clearIdentity ? Binder.clearCallingIdentity() : 0L;
+            final boolean clearForeign = !clearIdentity && inForeignD2ServiceCall();
+            final long foreignBid = clearForeign ? Binder.clearCallingIdentity() : 0L;
             try {
                 return ctx.getPackageManager().checkSignatures(pkgA, pkgB) == PackageManager.SIGNATURE_MATCH;
             } catch (RuntimeException e) {
                 return false;
             } finally {
+                if (clearForeign) Binder.restoreCallingIdentity(foreignBid);
                 if (clearIdentity) Binder.restoreCallingIdentity(bid);
             }
         }
@@ -3141,6 +3180,8 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             mBindings.put(s, conn);
             boolean clearIdentity = adapter.core.GmsD2Feature.enabled() && PEER_CALL.get() != null;
             final long bid = clearIdentity ? Binder.clearCallingIdentity() : 0L;
+            final boolean clearForeign = !clearIdentity && inForeignD2ServiceCall();
+            final long foreignBid = clearForeign ? Binder.clearCallingIdentity() : 0L;
             boolean bound;
             try {
                 try {
@@ -3161,6 +3202,7 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
                 }
                 return true;
             } finally {
+                if (clearForeign) Binder.restoreCallingIdentity(foreignBid);
                 if (clearIdentity) Binder.restoreCallingIdentity(bid);
             }
         }
@@ -3174,11 +3216,14 @@ public final class AccountManagerAdapter extends IAccountManager.Stub {
             if (conn != null && ctx != null) {
                 boolean clearIdentity = adapter.core.GmsD2Feature.enabled() && PEER_CALL.get() != null;
                 final long bid = clearIdentity ? Binder.clearCallingIdentity() : 0L;
+                final boolean clearForeign = !clearIdentity && inForeignD2ServiceCall();
+                final long foreignBid = clearForeign ? Binder.clearCallingIdentity() : 0L;
                 try {
                     ctx.unbindService(conn);
                 } catch (RuntimeException e) {
                     AdapterLog.w(TAG, "[account] unbindService: " + e);
                 } finally {
+                    if (clearForeign) Binder.restoreCallingIdentity(foreignBid);
                     if (clearIdentity) Binder.restoreCallingIdentity(bid);
                 }
             }

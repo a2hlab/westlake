@@ -343,7 +343,26 @@ final class GmsModernMetadata {
             AndroidPackage cached=CACHE.get(key);
             if(cached!=null){CACHE.put(fastKey,cached);return cached;}
         }
-        AndroidPackageResolver.invalidate(identity.packageName);
+        String pkgPrefix = identity.packageName + ":";
+        String leasePathPrefix = identity.leaseIdentity() + ":" + path + ":";
+        String fastLeasePrefix = identity.leaseIdentity() + "::";
+        boolean priorLeaseChanged = false;
+        synchronized (CACHE) {
+            for (String existingKey : CACHE.keySet()) {
+                if (existingKey.startsWith(pkgPrefix)
+                        && !existingKey.startsWith(leasePathPrefix)
+                        && !existingKey.startsWith(fastLeasePrefix)) {
+                    priorLeaseChanged = true;
+                    break;
+                }
+            }
+            if (priorLeaseChanged) {
+                CACHE.keySet().removeIf(k -> k.startsWith(pkgPrefix) && !k.startsWith(leasePathPrefix));
+            }
+        }
+        if (priorLeaseChanged) {
+            AndroidPackageResolver.invalidate(identity.packageName);
+        }
         PermissionManager permissions=context.getSystemService(PermissionManager.class);
         if(permissions==null)throw new IllegalStateException("Split permission service unavailable");
         ParsingPackageUtils.Callback callback=new ParsingPackageUtils.Callback() {
