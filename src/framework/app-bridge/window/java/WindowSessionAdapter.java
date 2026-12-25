@@ -835,22 +835,57 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             }
         }
 
-        // §3.1.5.6.3 P2 — reuse OH SCB-auto-created main SceneSession when
-        // available, instead of creating a duplicate via CreateAndConnect.
-        // The capture happens in SessionStageAdapter (when SCB binds an
-        // already-created main session to our stage) and writes into
-        // OhTokenRegistry.setMainSessionId. If no captured session,
-        // fall through to the normal CreateAndConnect path.
-        // NOTE: capture wiring is currently API-only (registry surface is in
-        // place) — concrete trigger awaits an OH-side mechanism to expose
-        // the auto-created main session's persistentId to our SessionStage.
-        // Until then, getMainSessionId returns -1 and we always go to create.
+        // r5g: When a child Activity in an in-process task inherits the root's
+        // ohTokenAddr (connectsTaskSession), check whether the OH session for
+        // that ohTokenAddr is already live in mBySession (another main window
+        // already connected it before task.sessionId was populated); if so,
+        // synchronize AdapterTaskManager and attach as a task child window
+        // instead of double-connecting connectMainSession() (wsErr=14 -> -9).
+        if (isMainAppWindow(windowType) && attrs.token != null
+                && connectsTaskSession && ohTokenAddr != 0L) {
+            int livePid = persistentIdForOhToken(ohTokenAddr);
+            if (livePid > 0 && mBySession.containsKey(livePid)) {
+                IBinder rootTok = adapter.core.OhTokenRegistry.findByOhToken(ohTokenAddr);
+                adapter.activity.AdapterTaskManager.getInstance()
+                        .onRootWindowConnected(rootTok != null ? rootTok : attrs.token, livePid);
+                AdapterLog.i(TAG, "addToDisplay: ohToken=0x" + Long.toHexString(ohTokenAddr)
+                        + " persistentId=" + livePid + " already live in mBySession; routing to addTaskWindow");
+                return addTaskWindow(window, attrs, windowName, requestedVisibleTypes,
+                        outInputChannel, outResult, insetsState);
+            }
+        }
+
+        // §3.1.5.6.3 P2 — reuse OH SCB-auto-created or pre-connected main SceneSession
+        // when available, instead of creating a duplicate via CreateAndConnect.
         if (isMainAppWindow(windowType) && attrs.token != null) {
             int existing = adapter.core.OhTokenRegistry.getMainSessionId(attrs.token);
+            IBinder existingOwnerToken = attrs.token;
+            if (existing <= 0 && ohTokenAddr != 0L) {
+                // r5g: A trampoline root Activity may have pre-connected or preserved
+                // its main SceneSession under the root token / sPreconnectedSessions
+                // before finishing and handing ohTokenAddr to this child Activity
+                // (connectsTaskSession). Reuse that connected session instead of
+                // calling connectMainSession() twice (wsErr=14 -> InvalidDisplayException).
+                Integer preId = sPreconnectedSessions.get(ohTokenAddr);
+                IBinder rootTok = adapter.core.OhTokenRegistry.findByOhToken(ohTokenAddr);
+                if (preId != null && preId > 0) {
+                    existing = preId;
+                    if (rootTok != null) existingOwnerToken = rootTok;
+                } else if (rootTok != null && rootTok != attrs.token) {
+                    int rootMainId = adapter.core.OhTokenRegistry.getMainSessionId(rootTok);
+                    if (rootMainId > 0) {
+                        existing = rootMainId;
+                        existingOwnerToken = rootTok;
+                    }
+                }
+            }
             if (existing > 0) {
                 AdapterLog.i(TAG, "addToDisplay: reusing existing OH main SceneSession id="
                         + existing + " (skipping CreateAndConnect)");
-                adapter.core.OhTokenRegistry.setMainSessionId(attrs.token, -1);
+                adapter.core.OhTokenRegistry.setMainSessionId(existingOwnerToken, -1);
+                if (existingOwnerToken != attrs.token) {
+                    adapter.core.OhTokenRegistry.setMainSessionId(attrs.token, -1);
+                }
                 // A reused sessionId must not inherit the previous window's state:
                 // a fresh record replaces whatever the old window left behind.
                 int[] reuseInfo = new int[] { existing, -1, layerStackId, width, height, 0 };
@@ -950,6 +985,20 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                 return android.view.WindowManagerGlobal.ADD_BAD_APP_TOKEN;
             }
             parentWindowId = mainRec.sessionId;
+        }
+
+        // r5g: An in-process trampoline child Activity (connectsTaskSession) or
+        // early resume can reach addToDisplay before OH AMS delivers SessionInfo
+        // in ScheduleAbilityTransaction(FOREGROUND_NEW). Flush ApplicationForegrounded
+        // off-main-thread and wait briefly for SessionInfo so connectMainSession
+        // does not fail with "no SessionInfo for ohToken" (wsErr=14 -> -9).
+        if (isMainAppWindow(windowType) && ohTokenAddr != 0L
+                && persistentIdForOhToken(ohTokenAddr) <= 0) {
+            int waitedPid = waitForSessionInfo(ohTokenAddr, MAIN_SESSION_WAIT_MS);
+            if (waitedPid > 0) {
+                AdapterLog.i(TAG, "addToDisplay: SessionInfo arrived after wait ohToken=0x"
+                        + Long.toHexString(ohTokenAddr) + " persistentId=" + waitedPid);
+            }
         }
 
         int[] sessionInfo;
@@ -1628,6 +1677,40 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
     private static final java.util.concurrent.ConcurrentHashMap<Long, Object>
             sSessionInfoSignals = new java.util.concurrent.ConcurrentHashMap<>();
     private static final long PRECONNECT_SESSION_WAIT_MS = 1000L;
+    private static final long MAIN_SESSION_WAIT_MS = 1500L;
+
+    /**
+     * Wait up to {@code timeoutMs} for OH AMS to deliver SessionInfo for
+     * {@code ohTokenAddr} via ScheduleAbilityTransaction, flushing any queued
+     * ApplicationForegrounded ack off-main-thread so AMS can proceed while
+     * the main looper is inside onCreate()/onResume().
+     */
+    static int waitForSessionInfo(long ohTokenAddr, long timeoutMs) {
+        if (ohTokenAddr == 0L) return 0;
+        int pid = persistentIdForOhToken(ohTokenAddr);
+        if (pid > 0 || timeoutMs <= 0L) return pid;
+        Object signal = sSessionInfoSignals.computeIfAbsent(ohTokenAddr, k -> new Object());
+        adapter.activity.AppSchedulerBridge.enterSessionInfoWait();
+        try {
+            long deadline = android.os.SystemClock.uptimeMillis() + timeoutMs;
+            synchronized (signal) {
+                while ((pid = persistentIdForOhToken(ohTokenAddr)) <= 0) {
+                    long rem = deadline - android.os.SystemClock.uptimeMillis();
+                    if (rem <= 0L) break;
+                    try {
+                        signal.wait(rem);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                        break;
+                    }
+                }
+            }
+        } finally {
+            adapter.activity.AppSchedulerBridge.exitSessionInfoWait();
+            sSessionInfoSignals.remove(ohTokenAddr, signal);
+        }
+        return pid;
+    }
 
     /**
      * r4y: Ensure the caller's OH SceneSession is connected and FOREGROUND
