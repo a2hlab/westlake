@@ -238,12 +238,93 @@ public class AppSchedulerBridge {
     private static final java.util.concurrent.atomic.AtomicInteger sSessionInfoWaiters =
             new java.util.concurrent.atomic.AtomicInteger(0);
 
+    // r5g: Off-main-thread LOAD watchdog for heavy cold-start Android apps whose
+    // handleBindApplication() (Application.onCreate + ContentProviders + multidex)
+    // exceeds OHOS AMS's 5s LIFECYCLE_HALF_TIMEOUT / 10s LOAD_TIMEOUT.
+    // Fast apps (<2.5s bind) cancel the watchdog and call nativeAttachAbilityThread
+    // on the main looper unchanged; slow binds attach off-main-thread at 2.5s so
+    // AMS cancels LOAD_TIMEOUT and transitions to FOREGROUND_NEW (covered by RC-05
+    // OH-FgWatchdog) instead of SIGKILLing the app with APP_FREEZE.
+    static final long OH_LOAD_WATCHDOG_DELAY_MS = 2500L;
+    private static final long HEAVY_BIND_FG_FLUSH_DELAY_MS = 50L;
+    private static final java.util.concurrent.ScheduledExecutorService sLoadWatchdogExec =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
+                Thread t = new Thread(r, "OH-LoadWatchdog");
+                t.setDaemon(true);
+                return t;
+            });
+    private static final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.ScheduledFuture<?>>
+            sLoadWatchdogs = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Boolean>
+            sAttachedAbilityTokens = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Boolean>
+            sLoadWatchdogFiredTokens = new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.atomic.AtomicInteger sHeavyBindActive =
+            new java.util.concurrent.atomic.AtomicInteger(0);
+
+    static void armLoadWatchdog(final long ohTokenAddr) {
+        if (ohTokenAddr == 0L || sAttachedAbilityTokens.containsKey(ohTokenAddr)) return;
+        java.util.concurrent.ScheduledFuture<?> prev = sLoadWatchdogs.remove(ohTokenAddr);
+        if (prev != null) prev.cancel(false);
+        java.util.concurrent.ScheduledFuture<?> fut = sLoadWatchdogExec.schedule(() -> {
+            sLoadWatchdogs.remove(ohTokenAddr);
+            attachAbilityOnce(ohTokenAddr, true);
+        }, OH_LOAD_WATCHDOG_DELAY_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        sLoadWatchdogs.put(ohTokenAddr, fut);
+    }
+
+    static boolean attachAbilityOnce(final long ohTokenAddr, final boolean fromWatchdog) {
+        if (ohTokenAddr == 0L) return false;
+        java.util.concurrent.ScheduledFuture<?> prev = sLoadWatchdogs.remove(ohTokenAddr);
+        if (prev != null) prev.cancel(false);
+        if (sAttachedAbilityTokens.putIfAbsent(ohTokenAddr, Boolean.TRUE) != null) {
+            return false;
+        }
+        if (fromWatchdog && sLoadWatchdogFiredTokens.putIfAbsent(ohTokenAddr, Boolean.TRUE) == null) {
+            sHeavyBindActive.incrementAndGet();
+            AdapterLog.i(TAG, "[r5g] LOAD watchdog fired: nativeAttachAbilityThread(token=0x"
+                    + Long.toHexString(ohTokenAddr) + ") while main thread is still binding");
+        }
+        try {
+            nativeAttachAbilityThread(ohTokenAddr);
+        } catch (Throwable t) {
+            probeLog("[B47-SLA] nativeAttachAbilityThread failed: " + t);
+        }
+        return true;
+    }
+
+    static void onMainReachedLaunchAbility(final long ohTokenAddr) {
+        attachAbilityOnce(ohTokenAddr, false);
+        if (ohTokenAddr != 0L && sLoadWatchdogFiredTokens.remove(ohTokenAddr) != null) {
+            sHeavyBindActive.decrementAndGet();
+        }
+    }
+
+    static void clearLoadWatchdogState(final long ohTokenAddr) {
+        if (ohTokenAddr == 0L) return;
+        java.util.concurrent.ScheduledFuture<?> prev = sLoadWatchdogs.remove(ohTokenAddr);
+        if (prev != null) prev.cancel(false);
+        sAttachedAbilityTokens.remove(ohTokenAddr);
+        if (sLoadWatchdogFiredTokens.remove(ohTokenAddr) != null) {
+            sHeavyBindActive.decrementAndGet();
+        }
+    }
+
     public static void notifyForegroundDeferred(final int recordId) {
         sPendingForegroundRecordId.set(recordId);
-        if (sSessionInfoWaiters.get() > 0) {
+        if (sSessionInfoWaiters.get() > 0 || sHeavyBindActive.get() > 0) {
+            final boolean heavyBind = sSessionInfoWaiters.get() <= 0;
             Thread t = new Thread(() -> {
+                if (heavyBind) {
+                    try {
+                        Thread.sleep(HEAVY_BIND_FG_FLUSH_DELAY_MS);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
                 if (sPendingForegroundRecordId.compareAndSet(recordId, Integer.MIN_VALUE)) {
-                    AdapterLog.i(TAG, "[r4y] waiter-active flush ApplicationForegrounded(recordId=" + recordId + ")");
+                    AdapterLog.i(TAG, (heavyBind ? "[r5g] heavy-bind" : "[r4y] waiter-active")
+                            + " flush ApplicationForegrounded(recordId=" + recordId + ")");
                     nativeNotifyApplicationForegrounded(recordId);
                 }
             }, "oh-fg-flush");
@@ -281,6 +362,14 @@ public class AppSchedulerBridge {
 
     public static void endSessionInfoWait() {
         sSessionInfoWaiters.decrementAndGet();
+    }
+
+    public static void enterSessionInfoWait() {
+        beginSessionInfoWait();
+    }
+
+    public static void exitSessionInfoWait() {
+        endSessionInfoWait();
     }
 
     // ============================================================
@@ -1750,6 +1839,7 @@ public class AppSchedulerBridge {
                                                       final long ohTokenAddr) {
         probeLog("[B47-SLA] IPC-thread entry, posting to main looper: bundle="
                 + bundleName + " ability=" + abilityName + " recordId=" + abilityRecordId);
+        armLoadWatchdog(ohTokenAddr);
         new Handler(Looper.getMainLooper()).post(new Runnable() {
             @Override public void run() {
                 doScheduleLaunchAbility(appThread, bundleName, abilityName,
@@ -1766,15 +1856,9 @@ public class AppSchedulerBridge {
                                                       String wantJson,
                                                       long ohTokenAddr) {
         // Report attach first, now that the bind Runnable ahead of us in this
-        // same looper queue has completed. This is the point OH expects it:
-        // application launched, ability thread ready. Doing it earlier (from the
-        // IPC thread) started OH's 5 s foreground clock while the bind was still
-        // pending, making that budget cover work the 10 s LOAD budget is for.
-        try {
-            nativeAttachAbilityThread(ohTokenAddr);
-        } catch (Throwable t) {
-            probeLog("[B47-SLA] nativeAttachAbilityThread failed: " + t);
-        }
+        // same looper queue has completed (or reconcile if the r5g LOAD watchdog
+        // already issued AttachAbilityThread off-main-thread for a slow bind).
+        onMainReachedLaunchAbility(ohTokenAddr);
 
         probeLog("[B47-SLA] ENTRY bundle=" + bundleName
                 + " ability=" + abilityName + " recordId=" + abilityRecordId
@@ -2025,6 +2109,7 @@ public class AppSchedulerBridge {
         // destroyed on recents-delete -- the "MainActivity residual" bug.
         AdapterLog.i(TAG, "nativeOnScheduleCleanAbility: ohTokenAddr=0x"
                 + Long.toHexString(ohTokenAddr) + " cache=" + isCacheProcess);
+        clearLoadWatchdogState(ohTokenAddr);
         try {
             final IBinder activityToken =
                     adapter.core.OhTokenRegistry.findByOhToken(ohTokenAddr);
