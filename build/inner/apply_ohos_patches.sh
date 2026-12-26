@@ -64,7 +64,7 @@ _oh_apply_bms_host_patches() (
     local input_digest before snapshot_digest after temp patch_file
     [ -f "$target" ] && [ ! -L "$target" ] || return 1
     input_digest=$(cat -- "$@" | sha256sum) || return 1
-    if [ "${input_digest%% *}" != "731b7ef1931d45501991ea6b4fc06fd783554270bbbf3cb23236826850133995" ]; then
+    if [ "${input_digest%% *}" != "8dc5dac1d3a4a90f74919bfbb42f32fa580aa580bb1028ae9503a028aea5b979" ]; then
         log_warn "P1: unexpected BMS host patch inputs"
         return 1
     fi
@@ -84,7 +84,8 @@ cb095efd94c5a00a94d224860be49dd00fc97399e4d8bbb1e58e2aef39992e37|\
 86e443bf8a7d3868097a8ef0f3527e20520f1647a39be5755422da53a5ee3385|\
 1120b9525497625470c3bbd72270ea554d2c0122f0dbb9d2135609617c355c21|\
 128beac7470922ce9846808b074548e0c43a86e8f0555bbdaa8261ba970ebff8|\
-2c1e2b05f6f9de9dd950a2aba772c39c9c089815196803b66e51d7d370bf35d1)
+2c1e2b05f6f9de9dd950a2aba772c39c9c089815196803b66e51d7d370bf35d1|\
+86dcc88328d9ad75da506f6973f1ecfb93f99da86b21c51e46e579014efeebc7)
             input="$target.bak" ;;
         *)
             log_warn "P1: unknown BMS host preimage: $target"
@@ -397,7 +398,7 @@ apply_ohos_diff_patches() (
     )
 
     local host_impl_rel="foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp"
-    local host_expected="86dcc88328d9ad75da506f6973f1ecfb93f99da86b21c51e46e579014efeebc7"
+    local host_expected="b8f5e0d0d351eceadbd39ff530c06a67257e8e271e70452e84af42d5b243bbab"
     local host_pristine="5af2cae916ec9ad9269889557212c0e08d605cfe3fe5784173252d12c9031538"
     local patch_prefix="$ADAPTER_ROOT/src/ohos_patches/${host_impl_rel%.cpp}"
     local group_patch

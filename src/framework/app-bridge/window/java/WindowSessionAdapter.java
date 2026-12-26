@@ -774,6 +774,16 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                     + "window token -> ADD_BAD_APP_TOKEN");
             return android.view.WindowManagerGlobal.ADD_BAD_APP_TOKEN;
         }
+        // AOSP WindowManagerService.addWindow: TYPE_ACCESSIBILITY_OVERLAY requires an
+        // accessibility window token issued by AccessibilityManagerService. Westlake has
+        // no registered accessibility window tokens yet, so adding one returns
+        // ADD_BAD_APP_TOKEN (BadTokenException) instead of falling through to OH
+        // nativeCreateSession -> WS_ERROR_DEVICE_NOT_SUPPORT (801) -> ADD_INVALID_TYPE.
+        if (windowType == WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY) {
+            AdapterLog.w(TAG, "addToDisplay: TYPE_ACCESSIBILITY_OVERLAY without accessibility "
+                    + "window token -> ADD_BAD_APP_TOKEN");
+            return android.view.WindowManagerGlobal.ADD_BAD_APP_TOKEN;
+        }
         // 2026-05-11 G2.14ak — for MATCH_PARENT / FILL_PARENT (-1) / WRAP_CONTENT (-2)
         // attrs.width/height we must resolve to actual display pixels here, because
         // (a) AOSP IPC carries the raw flag (-1) — server side resolves;
