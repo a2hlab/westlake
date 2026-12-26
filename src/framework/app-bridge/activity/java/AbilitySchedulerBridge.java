@@ -90,6 +90,7 @@ public class AbilitySchedulerBridge {
      * machine.
      */
     private static final long OH_FG_WATCHDOG_DELAY_MS = 1800L;
+    static final long OH_FG_WATCHDOG_FAST_DELAY_MS = 500L;
     static final long OH_BG_WATCHDOG_DELAY_MS = 1200L;
     private static final java.util.concurrent.ScheduledExecutorService sFgWatchdogExec =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
@@ -102,15 +103,28 @@ public class AbilitySchedulerBridge {
     private static final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.ScheduledFuture<?>>
             sBgWatchdogs = new java.util.concurrent.ConcurrentHashMap<>();
 
+    static long computeFgWatchdogDelayMs() {
+        // r5i: If AppSchedulerBridge's 1750ms fg-notify watchdog just flushed
+        // ApplicationForegrounded(), only ~750ms remains before OHOS AMS's
+        // 2500ms LIFECYCLE_HALF_TIMEOUT. Use a 500ms budget (1750+500=2250ms < 2500ms)
+        // instead of stacking another full 1800ms.
+        return AppSchedulerBridge.wasFgNotifyWatchdogFlushedRecently(1500L)
+                ? OH_FG_WATCHDOG_FAST_DELAY_MS
+                : OH_FG_WATCHDOG_DELAY_MS;
+    }
+
     private static void armFgWatchdog(final long tokenAddr) {
         if (tokenAddr == 0L) return;
+        ActivityClientControllerAdapter.noteOhTargetState(tokenAddr,
+                ActivityClientControllerAdapter.OH_STATE_FOREGROUND);
         ActivityClientControllerAdapter.clearOhFgAck(tokenAddr);
         java.util.concurrent.ScheduledFuture<?> prev = sFgWatchdogs.remove(tokenAddr);
         if (prev != null) prev.cancel(false);
+        final long delayMs = computeFgWatchdogDelayMs();
         java.util.concurrent.ScheduledFuture<?> fut = sFgWatchdogExec.schedule(() -> {
             sFgWatchdogs.remove(tokenAddr);
             ActivityClientControllerAdapter.ackOhForegroundFromWatchdog(tokenAddr);
-        }, OH_FG_WATCHDOG_DELAY_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS);
         sFgWatchdogs.put(tokenAddr, fut);
     }
 
@@ -118,11 +132,14 @@ public class AbilitySchedulerBridge {
         if (tokenAddr == 0L) return;
         java.util.concurrent.ScheduledFuture<?> prev = sFgWatchdogs.remove(tokenAddr);
         if (prev != null) prev.cancel(false);
+        ActivityClientControllerAdapter.clearOhTargetState(tokenAddr);
         ActivityClientControllerAdapter.clearOhFgAck(tokenAddr);
     }
 
     static void armBgWatchdog(final long tokenAddr) {
         if (tokenAddr == 0L) return;
+        ActivityClientControllerAdapter.noteOhTargetState(tokenAddr,
+                ActivityClientControllerAdapter.OH_STATE_BACKGROUND);
         ActivityClientControllerAdapter.clearOhBgAck(tokenAddr);
         java.util.concurrent.ScheduledFuture<?> prev = sBgWatchdogs.remove(tokenAddr);
         if (prev != null) prev.cancel(false);

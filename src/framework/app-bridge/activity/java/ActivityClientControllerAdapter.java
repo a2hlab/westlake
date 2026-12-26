@@ -99,8 +99,8 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
     // NOTE: these are the INTERNAL AMS state values. AbilityTransitionDone IPC
     // expects AbilityLifeCycleState (different enum). The translation is done
     // in nativeAbilityTransitionDone (JNI side) — see oh_ability_manager_client.cpp.
-    private static final int OH_STATE_FOREGROUND   = 9;
-    private static final int OH_STATE_BACKGROUND   = 10;
+    static final int OH_STATE_FOREGROUND   = 9;
+    static final int OH_STATE_BACKGROUND   = 10;
     private static final int OH_STATE_INACTIVE     = 1;
     private static final int OH_STATE_INITIAL      = 0;
 
@@ -115,6 +115,25 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
             new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Long, Boolean> sBgAckedCycle =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Integer> sLatestOhTargetState =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    static void noteOhTargetState(long ohTokenAddr, int ohState) {
+        if (ohTokenAddr != 0L) {
+            sLatestOhTargetState.put(ohTokenAddr, ohState);
+        }
+    }
+
+    static void clearOhTargetState(long ohTokenAddr) {
+        if (ohTokenAddr != 0L) {
+            sLatestOhTargetState.remove(ohTokenAddr);
+        }
+    }
+
+    static boolean isOhTargetForeground(long ohTokenAddr) {
+        return ohTokenAddr != 0L
+                && Integer.valueOf(OH_STATE_FOREGROUND).equals(sLatestOhTargetState.get(ohTokenAddr));
+    }
 
     static void clearOhFgAck(long ohTokenAddr) {
         if (ohTokenAddr != 0L) {
@@ -152,6 +171,7 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
     static void ackOhBackgroundFromWatchdog(long ohTokenAddr) {
         if (ohTokenAddr == 0L) return;
         if (adapter.core.OhTokenRegistry.isLaunchFailed(ohTokenAddr)) return;
+        if (isOhTargetForeground(ohTokenAddr)) return;
         if (!tryClaimOhBgAck(ohTokenAddr)) return;
         try {
             int rc = nativeAbilityTransitionDone(ohTokenAddr, OH_STATE_BACKGROUND);
@@ -225,6 +245,11 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
             Long ohAddr = adapter.core.OhTokenRegistry.findOhToken(token);
             if (ohAddr == null || ohAddr == 0L) {
                 AdapterLog.w(TAG, "reportBackgroundAckForToken: no OH token mapping for " + token);
+                return;
+            }
+            if (isOhTargetForeground(ohAddr)) {
+                AdapterLog.i(TAG, "reportBackgroundAckForToken: skipped stale BACKGROUND while target=FOREGROUND token=0x"
+                        + Long.toHexString(ohAddr));
                 return;
             }
             if (!tryClaimOhBgAck(ohAddr)) {
