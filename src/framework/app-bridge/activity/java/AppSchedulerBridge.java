@@ -256,6 +256,8 @@ public class AppSchedulerBridge {
             });
     private static final java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<?>>
             sFgNotifyWatchdog = new java.util.concurrent.atomic.AtomicReference<>();
+    private static final java.util.concurrent.atomic.AtomicLong sFgNotifyWatchdogFlushedAtNs =
+            new java.util.concurrent.atomic.AtomicLong(0L);
     private static final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.ScheduledFuture<?>>
             sLoadWatchdogs = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Long, Boolean>
@@ -268,6 +270,13 @@ public class AppSchedulerBridge {
     private static void cancelFgNotifyWatchdog() {
         java.util.concurrent.ScheduledFuture<?> prev = sFgNotifyWatchdog.getAndSet(null);
         if (prev != null) prev.cancel(false);
+    }
+
+    static boolean wasFgNotifyWatchdogFlushedRecently(long windowMs) {
+        long ts = sFgNotifyWatchdogFlushedAtNs.get();
+        if (ts <= 0L) return false;
+        long elapsedNs = System.nanoTime() - ts;
+        return elapsedNs >= 0L && elapsedNs <= windowMs * 1_000_000L;
     }
 
     static void armLoadWatchdog(final long ohTokenAddr) {
@@ -348,6 +357,7 @@ public class AppSchedulerBridge {
         // Normal fast apps (<1750ms) complete on the main looper and cancel this fallback.
         java.util.concurrent.ScheduledFuture<?> fallback = sLoadWatchdogExec.schedule(() -> {
             if (sPendingForegroundRecordId.compareAndSet(recordId, Integer.MIN_VALUE)) {
+                sFgNotifyWatchdogFlushedAtNs.set(System.nanoTime());
                 AdapterLog.i(TAG, "[r5h] fg-notify watchdog fired: ApplicationForegrounded(recordId="
                         + recordId + ")");
                 nativeNotifyApplicationForegrounded(recordId);
@@ -361,6 +371,7 @@ public class AppSchedulerBridge {
             @Override public void run() {
                 if (sPendingForegroundRecordId.compareAndSet(recordId, Integer.MIN_VALUE)) {
                     cancelFgNotifyWatchdog();
+                    sFgNotifyWatchdogFlushedAtNs.set(0L);
                     AdapterLog.i(TAG, "[G2.14i] main-looper iter: ApplicationForegrounded(recordId=" + recordId + ")");
                     nativeNotifyApplicationForegrounded(recordId);
                 }
