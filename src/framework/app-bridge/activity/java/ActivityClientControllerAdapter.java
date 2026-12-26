@@ -113,6 +113,8 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
     // without sending duplicate AbilityTransitionDone(FOREGROUND) IPCs once onDraw runs.
     private static final java.util.concurrent.ConcurrentHashMap<Long, Boolean> sFgAckedCycle =
             new java.util.concurrent.ConcurrentHashMap<>();
+    private static final java.util.concurrent.ConcurrentHashMap<Long, Boolean> sBgAckedCycle =
+            new java.util.concurrent.ConcurrentHashMap<>();
 
     static void clearOhFgAck(long ohTokenAddr) {
         if (ohTokenAddr != 0L) {
@@ -122,6 +124,16 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
 
     static boolean tryClaimOhFgAck(long ohTokenAddr) {
         return ohTokenAddr != 0L && sFgAckedCycle.putIfAbsent(ohTokenAddr, Boolean.TRUE) == null;
+    }
+
+    static void clearOhBgAck(long ohTokenAddr) {
+        if (ohTokenAddr != 0L) {
+            sBgAckedCycle.remove(ohTokenAddr);
+        }
+    }
+
+    static boolean tryClaimOhBgAck(long ohTokenAddr) {
+        return ohTokenAddr != 0L && sBgAckedCycle.putIfAbsent(ohTokenAddr, Boolean.TRUE) == null;
     }
 
     static void ackOhForegroundFromWatchdog(long ohTokenAddr) {
@@ -134,6 +146,19 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
                     + Long.toHexString(ohTokenAddr) + ", state=FOREGROUND=9) rc=" + rc);
         } catch (Throwable t) {
             AdapterLog.e(TAG, "[RC-05] watchdog foreground ack failed", t);
+        }
+    }
+
+    static void ackOhBackgroundFromWatchdog(long ohTokenAddr) {
+        if (ohTokenAddr == 0L) return;
+        if (adapter.core.OhTokenRegistry.isLaunchFailed(ohTokenAddr)) return;
+        if (!tryClaimOhBgAck(ohTokenAddr)) return;
+        try {
+            int rc = nativeAbilityTransitionDone(ohTokenAddr, OH_STATE_BACKGROUND);
+            AdapterLog.i(TAG, "[r5h] watchdog OH AbilityTransitionDone(token=0x"
+                    + Long.toHexString(ohTokenAddr) + ", state=BACKGROUND=10) rc=" + rc);
+        } catch (Throwable t) {
+            AdapterLog.e(TAG, "[r5h] watchdog background ack failed", t);
         }
     }
 
@@ -202,6 +227,11 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
                 AdapterLog.w(TAG, "reportBackgroundAckForToken: no OH token mapping for " + token);
                 return;
             }
+            if (!tryClaimOhBgAck(ohAddr)) {
+                AdapterLog.i(TAG, "reportBackgroundAckForToken: BACKGROUND already acked for token=0x"
+                        + Long.toHexString(ohAddr));
+                return;
+            }
             int rc = nativeAbilityTransitionDone(ohAddr, OH_STATE_BACKGROUND);
             AdapterLog.i(TAG, "OH background callback ack: AbilityTransitionDone(token=0x"
                     + Long.toHexString(ohAddr) + ", state=BACKGROUND=10) rc=" + rc);
@@ -219,13 +249,22 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
         if (rootOhTokenAddr == 0L) return -1;
         try {
             if (ohState == OH_STATE_FOREGROUND) {
+                clearOhBgAck(rootOhTokenAddr);
                 if (!tryClaimOhFgAck(rootOhTokenAddr)) {
                     AdapterLog.i(TAG, "ohTransitionDoneForTask: FOREGROUND already acked for token=0x"
                             + Long.toHexString(rootOhTokenAddr));
                     return 0;
                 }
-            } else if (ohState == OH_STATE_BACKGROUND || ohState == OH_STATE_INITIAL) {
+            } else if (ohState == OH_STATE_BACKGROUND) {
                 clearOhFgAck(rootOhTokenAddr);
+                if (!tryClaimOhBgAck(rootOhTokenAddr)) {
+                    AdapterLog.i(TAG, "ohTransitionDoneForTask: BACKGROUND already acked for token=0x"
+                            + Long.toHexString(rootOhTokenAddr));
+                    return 0;
+                }
+            } else if (ohState == OH_STATE_INITIAL) {
+                clearOhFgAck(rootOhTokenAddr);
+                clearOhBgAck(rootOhTokenAddr);
             }
             return nativeAbilityTransitionDone(rootOhTokenAddr, ohState);
         } catch (Throwable t) {
