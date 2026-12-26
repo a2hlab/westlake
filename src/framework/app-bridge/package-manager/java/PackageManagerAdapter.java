@@ -4693,6 +4693,10 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         if (android.os.Binder.getCallingUid() != android.os.Process.myUid()) {
             String peer = adapter.activity.D2OperationPermission.authenticatedPackage();
             if (peer == null) throw new SecurityException("Foreign PM caller requires an authenticated package route");
+            if (peer.equals(packageName) && route.admitted() && route.m403() && route.d2()
+                    && GmsPackageQueries.verifyRemoteSelfVisible(peer, route)) {
+                return true;
+            }
             GmsPackageQueries.View view = new GmsPackageQueries.View(
                     GmsPackageTrust.currentIdentity(peer, route.m403()), route.m403(), route.d2(), route.targetUser());
             boolean visible = view.visible(packageName); view.requireSnapshotCurrent(); return visible;

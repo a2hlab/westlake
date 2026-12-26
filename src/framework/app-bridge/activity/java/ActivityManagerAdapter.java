@@ -1360,7 +1360,11 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
             return stickyIntentFor(filter);
         }
 
-        boolean d2Dynamic=adapter.core.GmsM403Flags.dynamicReceivers();
+        boolean d2Dynamic=adapter.core.GmsM403Flags.dynamicReceivers()
+                && (filter.match(adapter.broadcast.ManifestProcessLauncher.LaunchRequest.CHECKIN_COMPLETE,
+                        null, null, null, null, "D2Dynamic") >= 0
+                    || filter.match(adapter.broadcast.ManifestProcessLauncher.LaunchRequest.GSERVICES_CHANGED,
+                        null, null, null, null, "D2Dynamic") >= 0);
         if(d2Dynamic)adapter.broadcast.D2DynamicBroadcasts.prepare();
         // Allocate subscription ID
         int subscriptionId = mNextSubscriptionId.getAndIncrement();

@@ -458,6 +458,71 @@ final class GmsPackageQueries {
                 && adapter.activity.D2OperationPermission.authenticatedPackage() != null;
     }
 
+    private static boolean sameD2Installation(PackageManagerAdapter.D2Installation a,
+            PackageManagerAdapter.D2Installation b) {
+        return a != null && b != null
+                && a.bundle().equals(b.bundle())
+                && a.uid() == b.uid()
+                && a.user() == b.user()
+                && a.token() == b.token()
+                && a.installTime() == b.installTime()
+                && a.updateTime() == b.updateTime()
+                && a.version() == b.version()
+                && a.codePath().equals(b.codePath())
+                && a.fingerprint().equals(b.fingerprint());
+    }
+
+    /**
+     * Single-bundle BMS verification for an authenticated remote D2 peer querying ITSELF
+     * (never any foreign package). Preserves every P27 invariant (calling UID, same OH user,
+     * target user, authenticated scope, host principal, and before/after TOCTOU re-check)
+     * without transferring the full multi-hundred-app BMS catalogue across Binder on every
+     * remote self-metadata lookup. Returns null when single-bundle discovery is absent
+     * (e.g., disabled bundle or host fixture without single-bundle discovery), so callers
+     * fail closed through the full {@link View}.
+     */
+    private static PackageManagerAdapter.D2Installation verifiedRemoteSelfInstallation(
+            String peer, PackageManagerAdapter.PackageReadRoute route) {
+        if (peer == null || peer.isEmpty() || !route.admitted() || !route.m403()
+                || !route.d2() || !route.visibility()) {
+            return null;
+        }
+        int callingUid = android.os.Binder.getCallingUid();
+        if (callingUid < 0 || callingUid == Process.myUid()) return null;
+        if (route.hasTargetUser() && route.targetUser() != UserHandle.getUserId(callingUid)) {
+            return null;
+        }
+        if (!peer.equals(adapter.activity.D2OperationPermission.authenticatedPackage())) {
+            throw new SecurityException("Unproven peer view");
+        }
+        BmsInstallationIdentity hostBefore = GmsM403Runtime.principal(route.m403());
+        int ohUser = hostBefore.uid / OH_BASE_USER_RANGE;
+        if (callingUid / OH_BASE_USER_RANGE != ohUser) return null;
+        PackageManagerAdapter.D2Installation first = PackageManagerAdapter.d2DiscoverInstallation(peer);
+        if (first == null || first.uid() < 0) return null;
+        if (!peer.equals(first.bundle()) || first.uid() != callingUid
+                || first.user() != ohUser || first.uid() / OH_BASE_USER_RANGE != ohUser
+                || first.token() == 0
+                || first.codePath() == null || first.codePath().isEmpty()
+                || first.fingerprint() == null || first.fingerprint().isEmpty()) {
+            throw new SecurityException("Unproven peer view");
+        }
+        if (android.os.Binder.getCallingUid() != callingUid
+                || !peer.equals(adapter.activity.D2OperationPermission.authenticatedPackage())) {
+            throw new SecurityException("Unproven peer view");
+        }
+        hostBefore.requireSame(GmsM403Runtime.principal(route.m403()));
+        PackageManagerAdapter.D2Installation second = PackageManagerAdapter.d2DiscoverInstallation(peer);
+        if (!sameD2Installation(first, second)) {
+            throw new SecurityException("Peer installation changed");
+        }
+        return first;
+    }
+
+    static boolean verifyRemoteSelfVisible(String peer, PackageManagerAdapter.PackageReadRoute route) {
+        return verifiedRemoteSelfInstallation(peer, route) != null;
+    }
+
     /**
      * Resolves a package's BMS minimal record strictly within the remote D2 peer's own
      * {@link View} visibility scope, re-verifying both peer identity and catalogue snapshot.
@@ -469,6 +534,16 @@ final class GmsPackageQueries {
         String peer = adapter.activity.D2OperationPermission.authenticatedPackage();
         if (peer == null) return denied;
         try {
+            if (peer.equals(name)) {
+                PackageManagerAdapter.D2Installation installed = verifiedRemoteSelfInstallation(peer, route);
+                if (installed != null) {
+                    BmsInstallationIdentity id = new BmsInstallationIdentity(
+                            installed.bundle(), installed.uid(), installed.installTime(),
+                            installed.updateTime(), installed.codePath(), installed.fingerprint());
+                    return new BmsMinimalPackageRecord(BmsMinimalPackageRecord.Status.PRESENT,
+                            id, true, installed.version());
+                }
+            }
             BmsInstallationIdentity peerId = GmsPackageTrust.currentIdentity(peer, route.m403());
             if (peerId.uid != android.os.Binder.getCallingUid()) return denied;
             View view = new View(peerId, route.m403(), route.d2(), route.targetUser());

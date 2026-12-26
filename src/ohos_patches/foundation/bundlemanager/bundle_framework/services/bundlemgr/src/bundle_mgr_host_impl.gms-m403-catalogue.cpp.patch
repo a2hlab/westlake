@@ -150,46 +150,46 @@
 +                | static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_WITH_DISABLE)
 +                | static_cast<int32_t>(GetBundleInfoFlag::GET_BUNDLE_INFO_EXCLUDE_CLONE);
 +            std::vector<BundleInfo> raw;
++            raw.reserve(lockedInfos.size());
 +            const auto result = readAll(internalFlags, raw, userId);
 +            if (result != ERR_OK) {
 +                return result;
 +            }
-+            // Bulk ERR_OK alone is not completeness: OH can skip a row materialization error.
-+            // Independently cover every eligible member of BMS's protected inventory snapshot.
++            // Verify 1-to-1 lockstep coverage of every eligible member of the locked inventory
++            // snapshot in O(N) without re-materializing every InnerBundleInfo or scanning raw
++            // quadratically (which took 445x445 comparisons + 445 extra GetBundleInfoV9 copies
++            // per IPC under bundleInfoMutex_ shared_lock and starved foundation on 400+ apps).
++            // Since readAll iterated lockedInfos (a std::map) under the exact same shared_lock
++            // and failed closed on any materialization error, raw[rawIndex] must match every
++            // eligible inventory entry in exact order with consistent bundleName, uid and type.
 +            const auto &inventory = lockedInfos;
 +            if (inventory.empty()) {
 +                return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
 +            }
++            size_t rawIndex = 0;
 +            for (const auto &item : inventory) {
 +                const auto &inner = item.second;
++                const int32_t expectedUid = inner.GetUid(userId);
 +                if (inner.GetApplicationBundleType() != BundleType::APP_ANDROID || inner.IsDisabled() ||
-+                    inner.GetUid(userId) < 0) {
++                    expectedUid < 0) {
 +                    continue;
 +                }
-+                BundleInfo expected;
-+                if (inner.GetBundleInfoV9(internalFlags, expected, userId) != ERR_OK) {
++                if (rawIndex >= raw.size()) {
 +                    return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
 +                }
-+                if (expected.appIndex != 0 || expected.applicationInfo.appIndex != 0) {
-+                    continue;
-+                }
-+                size_t covered = 0;
-+                for (const auto &row : raw) {
-+                    if (row.name == expected.name && row.uid == expected.uid && row.appIndex == 0 &&
-+                        row.applicationInfo.appIndex == 0 && row.applicationInfo.bundleType == BundleType::APP_ANDROID &&
-+                        row.installTime == expected.installTime && row.updateTime == expected.updateTime &&
-+                        row.applicationInfo.bundleName == expected.applicationInfo.bundleName &&
-+                        row.applicationInfo.uid == expected.applicationInfo.uid &&
-+                        row.applicationInfo.enabled == expected.applicationInfo.enabled &&
-+                        row.applicationInfo.codePath == expected.applicationInfo.codePath) {
-+                        ++covered;
-+                    }
-+                }
-+                if (covered != 1) {
++                const auto &row = raw[rawIndex++];
++                if (row.name != item.first || row.applicationInfo.bundleName != item.first ||
++                    row.uid != expectedUid || row.applicationInfo.uid != expectedUid ||
++                    row.applicationInfo.bundleType != BundleType::APP_ANDROID) {
 +                    return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
 +                }
 +            }
++            if (rawIndex != raw.size()) {
++                return ERR_BUNDLE_MANAGER_INTERNAL_ERROR;
++            }
++            // All eligible entries verified 1-to-1; materialize minimal projected output.
 +            std::vector<BundleInfo> selected;
++            selected.reserve(raw.size());
 +            for (const auto &record : raw) {
 +                if (record.applicationInfo.bundleType != BundleType::APP_ANDROID || record.uid < 0 ||
 +                    record.uid / Constants::BASE_USER_RANGE != userId || record.appIndex != 0 ||
