@@ -1,6 +1,6 @@
 --- a/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/base_bundle_installer.cpp
 +++ b/foundation/bundlemanager/bundle_framework/services/bundlemgr/src/base_bundle_installer.cpp
-@@ -14,1603 +14,4141 @@
+@@ -14,1603 +14,4206 @@
   */
  
  #include "base_bundle_installer.h"
@@ -1924,27 +1924,88 @@
 +        return false;
 +    }
 +    const size_t size = static_cast<size_t>(st.st_size);
-+    void *buffer = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    // r5i: Keep small APKs (<= 32 MiB: GMS, Vending, ordinary splits) in fast
++    // anonymous read-only memory; back large split APKs (> 32 MiB) by an
++    // immediately-unlinked private 0600 file mmap(PROT_READ, MAP_PRIVATE) so
++    // >512 MiB XAPKs verify V2/V3/V3.1 signatures with full TOCTOU immutability
++    // and reclaimable page cache rather than anonymous RAM pressure.
++    constexpr size_t maxAnonBytes = 32ULL * 1024 * 1024;
++    if (size <= maxAnonBytes) {
++        void *buffer = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++        if (buffer == MAP_FAILED) {
++            return false;
++        }
++        ScopeGuard unmap([buffer, size] { munmap(buffer, size); });
++        size_t offset = 0;
++        while (offset < size) {
++            const ssize_t count = pread(fd, static_cast<uint8_t *>(buffer) + offset, size - offset, offset);
++            if (count < 0 && errno == EINTR) {
++                continue;
++            }
++            if (count <= 0) {
++                return false;
++            }
++            offset += static_cast<size_t>(count);
++        }
++        if (mprotect(buffer, size, PROT_READ) != 0) {
++            return false;
++        }
++        view = {path.c_str(), static_cast<const uint8_t *>(buffer), size};
++        unmap.Dismiss();
++        remaining -= size;
++        return true;
++    }
++    static std::atomic<uint64_t> snapSequence{0};
++    const std::string streamDir = std::string(ServiceConstants::HAP_COPY_PATH) + "/" +
++        ServiceConstants::STREAM_INSTALL_PATH;
++    const std::string snapPath = streamDir + "/bms_snap_" +
++        std::to_string(BundleUtil::GetCurrentTimeNs()) + "_" + std::to_string(++snapSequence);
++    int snapFd = open(snapPath.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
++    if (snapFd < 0 && errno == ENOENT) {
++        (void)mkdir(streamDir.c_str(), 0700);
++        snapFd = open(snapPath.c_str(), O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
++    }
++    if (snapFd < 0) {
++        return false;
++    }
++    ScopeGuard closeSnap([snapFd] { close(snapFd); });
++    if (unlink(snapPath.c_str()) != 0) {
++        return false;
++    }
++    constexpr size_t copyChunk = 1024ULL * 1024;
++    std::vector<uint8_t> scratch(copyChunk);
++    size_t offset = 0;
++    while (offset < size) {
++        const size_t want = std::min(copyChunk, size - offset);
++        const ssize_t got = pread(fd, scratch.data(), want, static_cast<off_t>(offset));
++        if (got < 0 && errno == EINTR) {
++            continue;
++        }
++        if (got <= 0) {
++            return false;
++        }
++        size_t written = 0;
++        while (written < static_cast<size_t>(got)) {
++            const ssize_t put = write(snapFd, scratch.data() + written, static_cast<size_t>(got) - written);
++            if (put < 0 && errno == EINTR) {
++                continue;
++            }
++            if (put <= 0) {
++                return false;
++            }
++            written += static_cast<size_t>(put);
++        }
++        offset += static_cast<size_t>(got);
++    }
++    struct stat snapSt {};
++    if (fstat(snapFd, &snapSt) != 0 || static_cast<uint64_t>(snapSt.st_size) != size) {
++        return false;
++    }
++    void *buffer = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, snapFd, 0);
 +    if (buffer == MAP_FAILED) {
 +        return false;
 +    }
-+    ScopeGuard unmap([buffer, size] { munmap(buffer, size); });
-+    size_t offset = 0;
-+    while (offset < size) {
-+        const ssize_t count = pread(fd, static_cast<uint8_t *>(buffer) + offset, size - offset, offset);
-+        if (count < 0 && errno == EINTR) {
-+            continue;
-+        }
-+        if (count <= 0) {
-+            return false;
-+        }
-+        offset += static_cast<size_t>(count);
-+    }
-+    if (mprotect(buffer, size, PROT_READ) != 0) {
-+        return false;
-+    }
 +    view = {path.c_str(), static_cast<const uint8_t *>(buffer), size};
-+    unmap.Dismiss();
 +    remaining -= size;
 +    return true;
 +}
@@ -1955,9 +2016,11 @@
 +    if (fd < 0) {
 +        return false;
 +    }
++    constexpr size_t maxWriteChunk = 16ULL * 1024 * 1024;
 +    size_t offset = 0;
 +    while (offset < view.size) {
-+        const ssize_t count = write(fd, view.bytes + offset, view.size - offset);
++        const size_t chunk = std::min(view.size - offset, maxWriteChunk);
++        const ssize_t count = write(fd, view.bytes + offset, chunk);
 +        if (count < 0 && errno == EINTR) {
 +            continue;
 +        }
@@ -3909,8 +3972,10 @@
 +                    }
 +                }
 +            });
-+            constexpr size_t maxSnapshotBytes = 512ULL * 1024 * 1024;
-+            if (verifySignatures && inputBytes > maxSnapshotBytes) {
++            constexpr size_t maxPinnedSnapshotBytes = 512ULL * 1024 * 1024;
++            constexpr size_t maxSnapshotBytes = UINT32_MAX;
++            const size_t snapshotLimit = pinnedIdentity ? maxPinnedSnapshotBytes : maxSnapshotBytes;
++            if (verifySignatures && inputBytes > snapshotLimit) {
 +                return ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
 +            }
 +            const auto sha256 = protectedRequest ?
@@ -3922,7 +3987,7 @@
 +            if (verifySignatures) {
 +                // Bind signer verification, feature metadata and deployment
 +                // to the same bounded, immutable install inputs.
-+                size_t remaining = maxSnapshotBytes;
++                size_t remaining = snapshotLimit;
 +                views.resize(bundlePaths.size());
 +                for (size_t i = 0; i < bundlePaths.size(); ++i) {
 +                    if (!AdapterReadApk(bundlePaths[i], sources[i], remaining, views[i])) {
@@ -5730,7 +5795,7 @@
      // copy the haps to the dir which cannot be accessed from caller
      result = CopyHapsToSecurityDir(installParam, bundlePaths);
      CHECK_RESULT(result, "copy file failed %{public}d");
-@@ -1760,6 +4298,19 @@
+@@ -1760,6 +4363,19 @@
  
      auto &mtx = dataMgr_->GetBundleMutex(bundleName_);
      std::lock_guard lock {mtx};
@@ -5750,7 +5815,7 @@
      // add installing name, when parameters not set installingBundleName
      AddInstallingBundleName(installParam);
      ScopeGuard installBundleNameGuard([&] {
-@@ -2162,6 +4713,17 @@
+@@ -2162,6 +4778,17 @@
      LOG_D(BMS_TAG_INSTALLER, "finsih rollBackMoudleInfo due to rollback");
  }
  
@@ -5768,7 +5833,7 @@
  ErrCode BaseBundleInstaller::ProcessBundleUninstall(
      const std::string &bundleName, const InstallParam &installParam, int32_t &uid)
  {
-@@ -2187,6 +4749,59 @@
+@@ -2187,6 +4814,59 @@
  
      auto &mtx = dataMgr_->GetBundleMutex(bundleName);
      std::lock_guard lock {mtx};
@@ -5828,7 +5893,7 @@
      InnerBundleInfo oldInfo;
      ScopeGuard enableGuard([&] { dataMgr_->EnableBundle(bundleName); });
      bool isAppExist = false;
-@@ -2276,9 +4891,28 @@
+@@ -2276,9 +4956,28 @@
          }
      }
  
@@ -5859,7 +5924,7 @@
      // Uninstall all CLI sandbox apps
      auto cliSandboxInstaller = std::make_shared<BundleCliSandboxInstaller>();
      cliSandboxInstaller->DestroyAllCliSandboxApps(bundleName, userId_);
-@@ -2357,6 +4991,11 @@
+@@ -2357,6 +5056,11 @@
          if (installParam.needSendEvent) {
              PrepareAppSkillStatus(oldInfo, InnerBundleInfo());
          }
@@ -5871,7 +5936,7 @@
          return ERR_OK;
      }
      dataMgr_->DisableBundle(bundleName);
-@@ -2366,6 +5005,13 @@
+@@ -2366,6 +5070,13 @@
          return ERR_APPEXECFWK_UPDATE_BUNDLE_INSTALL_STATUS_ERROR;
      }
  
@@ -5885,7 +5950,7 @@
      std::string packageName;
      oldInfo.SetInstallMark(bundleName, packageName, InstallExceptionStatus::UNINSTALL_BUNDLE_START);
      if (!dataMgr_->SaveInnerBundleInfo(oldInfo)) {
-@@ -2385,6 +5031,9 @@
+@@ -2385,6 +5096,9 @@
          LOG_E(BMS_TAG_INSTALLER, "remove whole bundle failed");
          return result;
      }
@@ -5895,7 +5960,7 @@
  
      result = ProcessBundleUnInstallNative(oldInfo, userId_, bundleName);
      if (result != ERR_OK) {
-@@ -2453,6 +5102,11 @@
+@@ -2453,6 +5167,11 @@
      if (!installParam.isKeepData) {
          StopRelable(oldInfo);
      }
@@ -5907,7 +5972,7 @@
      return ERR_OK;
  }
  
-@@ -2531,6 +5185,11 @@
+@@ -2531,6 +5250,11 @@
  
      auto &mtx = dataMgr_->GetBundleMutex(bundleName);
      std::lock_guard lock {mtx};
@@ -5919,7 +5984,7 @@
      InnerBundleInfo oldInfo;
      bool isAppExist = false;
      if (!InitTempBundleFromCache(oldInfo, isAppExist, bundleName) || !isAppExist) {
-@@ -2603,6 +5262,14 @@
+@@ -2603,6 +5327,14 @@
          }
      }
  
@@ -5934,7 +5999,7 @@
      oldInfo.SetInstallMark(bundleName, modulePackage, InstallExceptionStatus::UNINSTALL_PACKAGE_START);
      if (!dataMgr_->SaveInnerBundleInfo(oldInfo)) {
          LOG_E(BMS_TAG_INSTALLER, "save install mark failed");
-@@ -2814,6 +5481,11 @@
+@@ -2814,6 +5546,11 @@
      {
          auto &mtx = dataMgr_->GetBundleMutex(bundleName);
          std::lock_guard lock {mtx};
@@ -5946,7 +6011,7 @@
          InnerBundleInfo oldInfo;
          InitTempBundleFromCache(oldInfo, isAppExist_, bundleName);
          if (isAppExist_) {
-@@ -5400,8 +8072,16 @@
+@@ -5400,8 +8137,16 @@
  {
      // process install exception mgr
      (void)DelayedSingleton<InstallExceptionMgr>::GetInstance()->HandleBundleExceptionInfo(info.GetBundleName());
@@ -5964,7 +6029,7 @@
      if (result != ERR_OK) {
          LOG_E(BMS_TAG_INSTALLER, "fail to remove bundle code dir %{public}s, error is %{public}d",
              info.GetAppCodePath().c_str(), result);
-@@ -7158,8 +9838,29 @@
+@@ -7158,8 +9903,29 @@
  
  void BaseBundleInstaller::RestoreHaps(const std::vector<std::string> &bundlePaths, const InstallParam &installParam)
  {
@@ -5996,7 +6061,7 @@
          return;
      }
      const std::string newPrefix = std::string(ServiceConstants::BUNDLE_MANAGER_SERVICE_PATH) +
-@@ -7175,19 +9876,9 @@
+@@ -7175,19 +9941,9 @@
          LOG_W(BMS_TAG_INSTALLER, "Invalid bundle path: %{public}s", bundlePaths.front().c_str());
          return;
      }
@@ -6019,7 +6084,7 @@
      }
  }
  
-@@ -7725,18 +10416,25 @@
+@@ -7725,18 +10481,25 @@
          }
          return ERR_OK;
      }
@@ -6047,7 +6112,7 @@
      }
      bundlePaths_ = bundlePaths;
      return ERR_OK;
-@@ -7751,6 +10449,11 @@
+@@ -7751,6 +10514,11 @@
          return ERR_OK;
      }
      LOG_I(BMS_TAG_INSTALLER, "rename install, supportDataCloneInstall:%{public}d", supportDataCloneInstall_);
@@ -6059,7 +6124,7 @@
      int32_t userId = sysEventInfo_.callingUid / Constants::BASE_USER_RANGE;
      const std::string newPrefix = std::string(ServiceConstants::BUNDLE_MANAGER_SERVICE_PATH) +
          ServiceConstants::GALLERY_DOWNLOAD_PATH + std::to_string(userId);
-@@ -7778,7 +10481,9 @@
+@@ -7778,7 +10546,9 @@
              return ERR_APPEXECFWK_INSTALL_RENAME_INSTALL_FILE_PATH_NOT_START_WITH_APP_INSTALL_SANDBOX;
          }
      }

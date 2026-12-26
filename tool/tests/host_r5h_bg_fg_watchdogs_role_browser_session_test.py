@@ -326,6 +326,12 @@ public final class LifecycleAdapter {
     public static IBinder getForegroundToken() { return null; }
 }
 """,
+    "adapter/activity/AppSchedulerBridge.java": """
+package adapter.activity;
+public final class AppSchedulerBridge {
+    static boolean wasFgNotifyWatchdogFlushedRecently(long windowMs) { return false; }
+}
+""",
     "adapter/window/WindowCallbackBridge.java": """
 package adapter.window;
 import java.util.*;
@@ -373,7 +379,7 @@ def build_asb_r5h(asb_src: str) -> str:
 def build_acc_r5h(acc_src: str) -> str:
     ack_block = extract_slice(
         acc_src,
-        "    private static final int OH_STATE_FOREGROUND   = 9;",
+        "    static final int OH_STATE_FOREGROUND   = 9;",
         "    // G2.14ah reportOnCreateDone",
     )
     ack_block = ack_block.replace(
@@ -396,7 +402,7 @@ def build_acc_r5h(acc_src: str) -> str:
         '    static final String TAG = "AccR5hProd";\n'
         "    public static final CopyOnWriteArrayList<String> TRANSITIONS = new CopyOnWriteArrayList<>();\n"
         "    public static void reset() {\n"
-        "        TRANSITIONS.clear(); sFgAckedCycle.clear(); sBgAckedCycle.clear();\n"
+        "        TRANSITIONS.clear(); sFgAckedCycle.clear(); sBgAckedCycle.clear(); sLatestOhTargetState.clear();\n"
         "    }\n"
         "    public static int terminateForTaskWithResult(long oh, int code, Intent data) { return 0; }\n"
         + ack_block
@@ -426,6 +432,10 @@ def build_absb_r5h(absb_src: str) -> str:
         "    private static final int OH_ABILITY_STATE_FOREGROUND_NEW = 5;\n"
         "    private String mapLifecycleStateToItem(int s) { return \"\" + s; }\n"
         "    private void logBridged(String a, String b) {}\n"
+        "    public static boolean hasPendingBgWatchdog(long tok) {\n"
+        "        java.util.concurrent.ScheduledFuture<?> f = sBgWatchdogs.get(tok);\n"
+        "        return f != null && !f.isCancelled() && !f.isDone();\n"
+        "    }\n"
         "    public static void reset() {\n"
         "        sFgWatchdogs.values().forEach(f -> f.cancel(false)); sFgWatchdogs.clear();\n"
         "        sBgWatchdogs.values().forEach(f -> f.cancel(false)); sBgWatchdogs.clear();\n"
@@ -581,6 +591,7 @@ public final class R5hDriver {
         AbsbR5hProd.reset();
         absb.onScheduleAbilityTransaction(0x5003L, "{}", 6 /* BACKGROUND_NEW */, false, 1, "pkg");
         absb.onScheduleAbilityTransaction(0x5003L, "{}", 5 /* FOREGROUND_NEW */, false, 1, "pkg");
+        check(!AbsbR5hProd.hasPendingBgWatchdog(0x5003L), "fg-cancels-pending-bg-watchdog-future");
         Thread.sleep(160L);
         check(!ActivityClientControllerAdapter.TRANSITIONS.contains("5003:10"),
                 "fg-cancels-pending-bg-watchdog");
@@ -673,6 +684,7 @@ MUTANTS = [
         ASB_REL,
         "        java.util.concurrent.ScheduledFuture<?> fallback = sLoadWatchdogExec.schedule(() -> {\n"
         "            if (sPendingForegroundRecordId.compareAndSet(recordId, Integer.MIN_VALUE)) {\n"
+        "                sFgNotifyWatchdogFlushedAtNs.set(System.nanoTime());\n"
         "                AdapterLog.i(TAG, \"[r5h] fg-notify watchdog fired: ApplicationForegrounded(recordId=\"\n"
         "                        + recordId + \")\");\n"
         "                nativeNotifyApplicationForegrounded(recordId);\n"
@@ -684,6 +696,7 @@ MUTANTS = [
         "R5H-M2_asb_fg_notify_watchdog_dups_without_cas",
         ASB_REL,
         "            if (sPendingForegroundRecordId.compareAndSet(recordId, Integer.MIN_VALUE)) {\n"
+        "                sFgNotifyWatchdogFlushedAtNs.set(System.nanoTime());\n"
         "                AdapterLog.i(TAG, \"[r5h] fg-notify watchdog fired: ApplicationForegrounded(recordId=\"\n"
         "                        + recordId + \")\");\n"
         "                nativeNotifyApplicationForegrounded(recordId);\n"

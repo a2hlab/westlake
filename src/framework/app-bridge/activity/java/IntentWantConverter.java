@@ -401,6 +401,17 @@ public class IntentWantConverter {
             // ohos.want.action.OPEN_FILE and ohos.want.action.CREATE_FILE.
             params.bundleName = "com.ohos.filepicker";
             params.abilityName = "MainAbility";
+        } else if ("android.settings.MANAGE_DEFAULT_APPS_SETTINGS".equals(a)
+                || "android.settings.MANAGE_APPLICATIONS_SETTINGS".equals(a)
+                || "android.settings.MANAGE_ALL_APPLICATIONS_SETTINGS".equals(a)
+                || "android.settings.APP_NOTIFICATION_SETTINGS".equals(a)
+                || "android.settings.ACTION_MANAGE_OVERLAY_PERMISSION".equals(a)) {
+            // r5i: OH Settings exposes MainAbility explicitly without Android
+            // settings sub-page implicit skills (prevents ActivityNotFoundException
+            // on Whoscall & Android onboarding settings intents).
+            params.bundleName = OH_SETTINGS_BUNDLE;
+            params.abilityName = "com.ohos.settings.MainAbility";
+            params.action = null;
         }
     }
 
