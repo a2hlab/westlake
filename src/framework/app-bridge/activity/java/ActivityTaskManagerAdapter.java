@@ -280,8 +280,12 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
             return ActivityManager.START_SUCCESS;
         }
         ComponentName cn = intent.getComponent();
-        if (cn != null && "com.android.vpndialogs".equals(cn.getPackageName())) {
-            logBridged("startActivity", "com.android.vpndialogs -> truthful RESULT_CANCELED");
+        if ("android.app.role.action.REQUEST_ROLE".equals(action)
+                || (cn != null && "com.android.vpndialogs".equals(cn.getPackageName()))) {
+            String kind = "android.app.role.action.REQUEST_ROLE".equals(action)
+                    ? "android.app.role.action.REQUEST_ROLE"
+                    : "com.android.vpndialogs";
+            logBridged("startActivity", kind + " -> truthful RESULT_CANCELED");
             if (resultTo != null && requestCode >= 0) {
                 final IBinder tok = resultTo;
                 final String who = resultWho;
@@ -295,7 +299,7 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
                                     android.app.Activity.RESULT_CANCELED, null);
                         }
                     } catch (Throwable t) {
-                        AdapterLog.d(TAG, "vpndialogs result delivery skipped: " + t);
+                        AdapterLog.d(TAG, kind + " result delivery skipped: " + t);
                     }
                 });
             }
@@ -1492,6 +1496,17 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
      * App treats the start as not happened).  OH's positive error codes must
      * never leak through, since a positive value reads as success on Android.
      */
+    static boolean isImplicitHttpViewIntent(Intent intent) {
+        if (intent == null) return false;
+        if (intent.getComponent() != null) return false;
+        String pkg = intent.getPackage();
+        if (pkg != null && !pkg.isEmpty()) return false;
+        if (!Intent.ACTION_VIEW.equals(intent.getAction())) return false;
+        android.net.Uri data = intent.getData();
+        String scheme = data != null ? data.getScheme() : null;
+        return scheme != null && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme));
+    }
+
     static int mapStartResult(int ohRc, boolean explicit, Intent intent) {
         if (ohRc == 0) return ActivityManager.START_SUCCESS;
         int result;
@@ -1500,6 +1515,13 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
                 || (ohRc >= OH_RESOLVE_REFINE_BEGIN && ohRc <= OH_RESOLVE_REFINE_END)) {
             result = explicit ? ActivityManager.START_CLASS_NOT_FOUND
                               : ActivityManager.START_INTENT_NOT_RESOLVED;
+        } else if (ohRc == OH_CHECK_PERMISSION_FAILED && isImplicitHttpViewIntent(intent)) {
+            // r5h: IntentWantConverter rewrites implicit ACTION_VIEW http(s):// links to
+            // ohos.samples.browser1/MainAbility. When OH AMS denies with 2097177
+            // (START_ABILITIES_FROM_BACKGROUND / CHECK_PERMISSION_FAILED), mirror AOSP's
+            // Background Activity Launch contract (START_ABORTED) rather than throwing a
+            // fatal SecurityException in OAuth / browser handoff activities.
+            result = ActivityManager.START_ABORTED;
         } else if (ohRc == OH_CHECK_PERMISSION_FAILED || ohRc == OH_RESOLVE_CALL_NO_PERMISSIONS
                 || ohRc == OH_ERR_INVALID_CALLER || ohRc == OH_ERR_STATIC_CFG_PERMISSION
                 || (ohRc >= OH_CALLER_REFINE_BEGIN && ohRc <= OH_CALLER_REFINE_END)) {

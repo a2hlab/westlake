@@ -1839,6 +1839,20 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                     + " rc=" + rc);
             return rc;
         }
+        IBinder existingActToken = adapter.core.OhTokenRegistry.findByOhToken(ohTokenAddr);
+        int existingMainId = (existingActToken != null)
+                ? adapter.core.OhTokenRegistry.getMainSessionId(existingActToken) : -1;
+        if (existingMainId > 0) {
+            adapter.core.OhTokenRegistry.setMainSessionId(existingActToken, -1);
+            WindowCallbackBridge.clearRebindForSession(existingMainId);
+            int rc = resultData != null
+                    ? terminateSessionWithResult(existingMainId, resultCode, resultData)
+                    : nativeTerminateSession(existingMainId, resultCode);
+            AdapterLog.i(TAG, "terminateUnconnectedSession: terminated already-connected persistentId="
+                    + existingMainId + " code=" + resultCode + " hasData=" + (resultData != null)
+                    + " rc=" + rc);
+            return rc;
+        }
         String b = (bundleName != null && !bundleName.isEmpty()) ? bundleName : "android";
         String a = (abilityName != null && !abilityName.isEmpty()) ? abilityName : "MainAbility";
         int pid = persistentIdForOhToken(ohTokenAddr);

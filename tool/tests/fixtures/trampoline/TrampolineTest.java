@@ -374,6 +374,8 @@ public class TrampolineTest {
         static String mapLifecycleStateToItem(int wireState) { return "" + wireState; }
         static void armFgWatchdog(long tokenAddr) {}
         static void cancelFgWatchdog(long tokenAddr) {}
+        static void armBgWatchdog(long tokenAddr) {}
+        static void cancelBgWatchdog(long tokenAddr) {}
         void logBridged(String source, String destination) {}
 
         /* OH_TRANSACTION */

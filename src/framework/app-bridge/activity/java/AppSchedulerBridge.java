@@ -247,12 +247,15 @@ public class AppSchedulerBridge {
     // OH-FgWatchdog) instead of SIGKILLing the app with APP_FREEZE.
     static final long OH_LOAD_WATCHDOG_DELAY_MS = 2500L;
     private static final long HEAVY_BIND_FG_FLUSH_DELAY_MS = 50L;
+    static final long FG_NOTIFY_WATCHDOG_DELAY_MS = 1750L;
     private static final java.util.concurrent.ScheduledExecutorService sLoadWatchdogExec =
             java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
                 Thread t = new Thread(r, "OH-LoadWatchdog");
                 t.setDaemon(true);
                 return t;
             });
+    private static final java.util.concurrent.atomic.AtomicReference<java.util.concurrent.ScheduledFuture<?>>
+            sFgNotifyWatchdog = new java.util.concurrent.atomic.AtomicReference<>();
     private static final java.util.concurrent.ConcurrentHashMap<Long, java.util.concurrent.ScheduledFuture<?>>
             sLoadWatchdogs = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Long, Boolean>
@@ -261,6 +264,11 @@ public class AppSchedulerBridge {
             sLoadWatchdogFiredTokens = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.atomic.AtomicInteger sHeavyBindActive =
             new java.util.concurrent.atomic.AtomicInteger(0);
+
+    private static void cancelFgNotifyWatchdog() {
+        java.util.concurrent.ScheduledFuture<?> prev = sFgNotifyWatchdog.getAndSet(null);
+        if (prev != null) prev.cancel(false);
+    }
 
     static void armLoadWatchdog(final long ohTokenAddr) {
         if (ohTokenAddr == 0L || sAttachedAbilityTokens.containsKey(ohTokenAddr)) return;
@@ -312,6 +320,7 @@ public class AppSchedulerBridge {
 
     public static void notifyForegroundDeferred(final int recordId) {
         sPendingForegroundRecordId.set(recordId);
+        cancelFgNotifyWatchdog();
         if (sSessionInfoWaiters.get() > 0 || sHeavyBindActive.get() > 0) {
             final boolean heavyBind = sSessionInfoWaiters.get() <= 0;
             Thread t = new Thread(() -> {
@@ -332,10 +341,26 @@ public class AppSchedulerBridge {
             t.start();
             return;
         }
+        // r5h: Arm an off-main-thread fallback watchdog (1750ms < OHOS AMS 2500ms
+        // LIFECYCLE_HALF_TIMEOUT) so warm BG->FG resumes whose main looper is briefly
+        // blocked (e.g. D2 IPC, WebView, Unity) still deliver ApplicationForegrounded()
+        // before AMS aborts the foreground transition with LIFECYCLE_TIMEOUT.
+        // Normal fast apps (<1750ms) complete on the main looper and cancel this fallback.
+        java.util.concurrent.ScheduledFuture<?> fallback = sLoadWatchdogExec.schedule(() -> {
+            if (sPendingForegroundRecordId.compareAndSet(recordId, Integer.MIN_VALUE)) {
+                AdapterLog.i(TAG, "[r5h] fg-notify watchdog fired: ApplicationForegrounded(recordId="
+                        + recordId + ")");
+                nativeNotifyApplicationForegrounded(recordId);
+            }
+        }, FG_NOTIFY_WATCHDOG_DELAY_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        java.util.concurrent.ScheduledFuture<?> prevFallback = sFgNotifyWatchdog.getAndSet(fallback);
+        if (prevFallback != null) prevFallback.cancel(false);
+
         Handler h = new Handler(Looper.getMainLooper());
         h.post(new Runnable() {
             @Override public void run() {
                 if (sPendingForegroundRecordId.compareAndSet(recordId, Integer.MIN_VALUE)) {
+                    cancelFgNotifyWatchdog();
                     AdapterLog.i(TAG, "[G2.14i] main-looper iter: ApplicationForegrounded(recordId=" + recordId + ")");
                     nativeNotifyApplicationForegrounded(recordId);
                 }
@@ -348,6 +373,7 @@ public class AppSchedulerBridge {
      * Activity waits for OH AMS's ScheduleAbilityTransaction(SessionInfo).
      */
     public static void flushPendingApplicationForegrounded() {
+        cancelFgNotifyWatchdog();
         int recordId = sPendingForegroundRecordId.getAndSet(Integer.MIN_VALUE);
         if (recordId != Integer.MIN_VALUE) {
             AdapterLog.i(TAG, "[r4y] early flush ApplicationForegrounded(recordId=" + recordId + ")");
