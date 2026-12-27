@@ -59,6 +59,7 @@ public class TrampolineTest {
         String bundle() { return component == null ? null : component.pkg(); }
         String getAction() { return "view"; }
         String getType() { return null; }
+        String getPackage() { return null; }
         boolean hasCategory(String value) { return false; }
         void removeCategory(String value) {}
         void setAction(String value) { throw new AssertionError(value); }

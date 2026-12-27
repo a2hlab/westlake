@@ -962,6 +962,19 @@ final class TaskLifecycleDriver {
             scheduleDestroy(task, finishing);
             return;
         }
+        if (!next.deferred && !next.ownsOhToken && next.state == TaskActivityRecord.State.INITIALIZING) {
+            // r5l: next was pushed by an in-process start racing this finish's pause
+            // (finish top -> startActivity before activityPaused, e.g. PixAI #527,
+            // Hypic #553, MangoTV #598). Do not send a doomed ResumeActivityItem for
+            // an unlaunched Activity or mutate its state out of INITIALIZING (which
+            // would cause continueStart -> launchNow to skip LaunchActivityItem and
+            // leave a phantom windowless top); arm drawWait so finishing is destroyed
+            // once continueStart launches and draws next.
+            armDrawWait(task, next);
+            task.drawWaitActions.add(() -> scheduleDestroy(task, finishing));
+            diag("reveal " + next.shortName() + " deferred to pending in-process launch");
+            return;
+        }
         if (next.visible && next.windowDrawn && !next.deferred) {
             // T4a: the next one was visible (and drawn) under a translucent /
             // floating top, so there is no first frame to wait for: it resumes

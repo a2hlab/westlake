@@ -1337,13 +1337,17 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
         }
         IntentWantConverter.WantParams want = IntentWantConverter.intentToWant(intent);
         boolean explicit = want.bundleName != null && !want.bundleName.isEmpty();
-        if (!explicit && (want.action == null || want.action.isEmpty())) {
-            // RC-57: Implicit Android Intents whose custom action has no OH Want
-            // action equivalent can still resolve against installed Android APKs
-            // via PackageManagerAdapter (real PackageParser intent-filter matching).
-            // Promote a match to its explicit (bundleName, abilityName) target and
-            // preserve the original Android action via __android_action; OH AMS
-            // still enforces ability visibility / export boundaries on StartAbility.
+        String explicitPkg = intent.getPackage();
+        boolean hasExplicitPkg = explicitPkg != null && !explicitPkg.isEmpty();
+        if (!explicit && ((want.action == null || want.action.isEmpty()) || hasExplicitPkg)) {
+            // RC-57 / r5l: Implicit Android Intents whose custom action has no OH Want
+            // action equivalent, or package-targeted implicit Intents (e.g. ACTION_VIEW
+            // market://details?id=... pkg=com.android.vending), can resolve against
+            // installed Android APKs via PackageManagerAdapter (real PackageParser
+            // intent-filter matching). Promote a match to its explicit (bundleName,
+            // abilityName) target and preserve the original Android action via
+            // __android_action; OH AMS still enforces ability visibility / export
+            // boundaries on StartAbility.
             try {
                 android.content.pm.IPackageManager pm =
                         android.app.ActivityThread.getPackageManager();
@@ -1507,6 +1511,17 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
         return scheme != null && ("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme));
     }
 
+    static boolean isExternalMarketOrHttpViewIntent(Intent intent) {
+        if (isImplicitHttpViewIntent(intent)) return true;
+        if (intent == null || intent.getComponent() != null) return false;
+        if (!Intent.ACTION_VIEW.equals(intent.getAction())) return false;
+        String pkg = intent.getPackage();
+        if (pkg != null && !pkg.isEmpty() && !"com.android.vending".equals(pkg)) return false;
+        android.net.Uri data = intent.getData();
+        String scheme = data != null ? data.getScheme() : null;
+        return scheme != null && "market".equalsIgnoreCase(scheme);
+    }
+
     static int mapStartResult(int ohRc, boolean explicit, Intent intent) {
         if (ohRc == 0) return ActivityManager.START_SUCCESS;
         int result;
@@ -1521,6 +1536,13 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
             // (START_ABILITIES_FROM_BACKGROUND / CHECK_PERMISSION_FAILED), mirror AOSP's
             // Background Activity Launch contract (START_ABORTED) rather than throwing a
             // fatal SecurityException in OAuth / browser handoff activities.
+            result = ActivityManager.START_ABORTED;
+        } else if (ohRc == OH_ERR_INVALID_CALLER && isExternalMarketOrHttpViewIntent(intent)) {
+            // r5l: When a finishing/background Activity launches an external Play Store
+            // market:// or implicit http(s):// ACTION_VIEW link (e.g. Hang Seng #586),
+            // OH AMS rejects the terminated/background caller token with 2097205
+            // (ERR_INVALID_CALLER). Mirror AOSP Background Activity Launch
+            // (START_ABORTED) rather than throwing a fatal SecurityException.
             result = ActivityManager.START_ABORTED;
         } else if (ohRc == OH_CHECK_PERMISSION_FAILED || ohRc == OH_RESOLVE_CALL_NO_PERMISSIONS
                 || ohRc == OH_ERR_INVALID_CALLER || ohRc == OH_ERR_STATIC_CFG_PERMISSION
