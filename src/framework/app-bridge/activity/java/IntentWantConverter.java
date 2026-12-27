@@ -405,10 +405,22 @@ public class IntentWantConverter {
                 || "android.settings.MANAGE_APPLICATIONS_SETTINGS".equals(a)
                 || "android.settings.MANAGE_ALL_APPLICATIONS_SETTINGS".equals(a)
                 || "android.settings.APP_NOTIFICATION_SETTINGS".equals(a)
-                || "android.settings.ACTION_MANAGE_OVERLAY_PERMISSION".equals(a)) {
-            // r5i: OH Settings exposes MainAbility explicitly without Android
+                || "android.settings.ACTION_MANAGE_OVERLAY_PERMISSION".equals(a)
+                || "android.settings.LOCATION_SOURCE_SETTINGS".equals(a)
+                || "android.settings.BLUETOOTH_SETTINGS".equals(a)
+                || "android.settings.PRIVACY_SETTINGS".equals(a)
+                || "android.settings.SECURITY_SETTINGS".equals(a)
+                || "android.settings.APPLICATION_SETTINGS".equals(a)
+                || "android.settings.DISPLAY_SETTINGS".equals(a)
+                || "android.settings.DATE_SETTINGS".equals(a)
+                || "android.settings.SOUND_SETTINGS".equals(a)
+                || "android.settings.CHANNEL_NOTIFICATION_SETTINGS".equals(a)
+                || "android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS".equals(a)
+                || "android.settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS".equals(a)
+                || "android.settings.ACCESSIBILITY_SETTINGS".equals(a)) {
+            // r5i/r5k: OH Settings exposes MainAbility explicitly without Android
             // settings sub-page implicit skills (prevents ActivityNotFoundException
-            // on Whoscall & Android onboarding settings intents).
+            // on Whoscall, The Weather Channel & Android onboarding settings intents).
             params.bundleName = OH_SETTINGS_BUNDLE;
             params.abilityName = "com.ohos.settings.MainAbility";
             params.action = null;

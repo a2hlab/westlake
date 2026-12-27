@@ -714,13 +714,28 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
     /**
      * [BRIDGED] addToDisplay -> OH ISceneSessionManager.CreateAndConnectSpecificSession
      */
+    static {
+        // r5k: Wire watchdog preconnect defensively on class load as well as in
+        // ActivityClientControllerAdapter's constructor.
+        adapter.activity.ActivityClientControllerAdapter.setFgWatchdogPreconnector(
+                WindowSessionAdapter::ensureSessionForegroundForStart);
+    }
+
     @Override
     public int addToDisplay(IWindow window, WindowManager.LayoutParams attrs,
             int viewVisibility, int layerStackId, int requestedVisibleTypes,
             InputChannel outInputChannel, WindowRelayoutResult outResult)
             throws RemoteException {
-        int res = addToDisplayInner(window, attrs, viewVisibility, layerStackId,
-                requestedVisibleTypes, outInputChannel, outResult);
+        int res;
+        if (attrs != null && isMainAppWindow(attrs.type)) {
+            synchronized (sMainConnectLock) {
+                res = addToDisplayInner(window, attrs, viewVisibility, layerStackId,
+                        requestedVisibleTypes, outInputChannel, outResult);
+            }
+        } else {
+            res = addToDisplayInner(window, attrs, viewVisibility, layerStackId,
+                    requestedVisibleTypes, outInputChannel, outResult);
+        }
         // P2.4: an Activity's main window just went in -> windows of the same
         // Activity added before it (Dialog from onCreate) get their OH sessions
         // now and become visible with the Activity (AOSP commitVisibility).
@@ -1679,6 +1694,10 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
 
     private static final java.util.concurrent.ConcurrentHashMap<Long, PendingHeadlessTerminate>
             sPendingHeadlessTerminates = new java.util.concurrent.ConcurrentHashMap<>();
+    // r5k: Serialize main SceneSession connect/reuse between off-main OH-FgWatchdog
+    // ensureSessionForegroundForStart() and main-thread addToDisplay() so they can
+    // never race and double-connect connectMainSession() (wsErr=14).
+    private static final Object sMainConnectLock = new Object();
     // r4y: Main SceneSessions pre-connected + foregrounded before an early
     // onCreate() StartAbility (trampoline) so SceneBoard sees STATE_FOREGROUND
     // instead of STATE_DISCONNECT (DisallowActivationFromPendingBackground).
@@ -1785,43 +1804,72 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                     + Long.toHexString(ohTokenAddr));
             return 0;
         }
-        String pkg = android.app.ActivityThread.currentPackageName();
-        String b = (pkg != null && !pkg.isEmpty()) ? pkg : "android";
-        String a = "MainAbility";
-        android.app.ActivityThread at = android.app.ActivityThread.currentActivityThread();
-        if (at != null) {
-            android.app.Activity act = at.getActivity(activityToken);
-            if (act != null && act.getComponentName() != null
-                    && act.getComponentName().getClassName() != null) {
-                a = act.getComponentName().getClassName();
-            }
-        }
-        int[] dispWH = self != null ? self.getDefaultDisplaySize() : new int[] { 1080, 2400 };
-        WindowCallbackBridge.PreconnectPlaceholder placeholder =
-                new WindowCallbackBridge.PreconnectPlaceholder();
-        try {
-            int[] info = nativeCreateSession(placeholder, b, a, "entry", "PreConnectStart",
-                    WindowManager.LayoutParams.TYPE_BASE_APPLICATION, 0, dispWH[0], dispWH[1],
-                    android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED,
-                    0, ohTokenAddr, -1);
-            if (info == null || info.length < 6 || info[0] <= 0) {
-                AdapterLog.w(TAG, "ensureSessionForegroundForStart: connect failed ohToken=0x"
-                        + Long.toHexString(ohTokenAddr) + " persistentId=" + pid);
+        synchronized (sMainConnectLock) {
+            // Re-check under sMainConnectLock in case main-thread addToDisplay connected
+            // or the Activity started destroying while we waited for SessionInfo.
+            if (adapter.core.OhTokenRegistry.isDestroying(activityToken)) {
                 return 0;
             }
-            int sessionId = info[0];
-            int showRc = nativeShowWindow(sessionId);
-            sPreconnectedSessions.put(ohTokenAddr, sessionId);
-            adapter.core.OhTokenRegistry.setMainSessionId(activityToken, sessionId);
-            WindowCallbackBridge.rememberRebindOrigin(sessionId, placeholder);
-            AdapterLog.i(TAG, "ensureSessionForegroundForStart: connected & foregrounded persistentId="
-                    + sessionId + " ohToken=0x" + Long.toHexString(ohTokenAddr)
-                    + " showRc=" + showRc);
-            return sessionId;
-        } catch (Throwable t) {
-            AdapterLog.w(TAG, "ensureSessionForegroundForStart failed for ohToken=0x"
-                    + Long.toHexString(ohTokenAddr) + ": " + t);
-            return 0;
+            WindowSessionAdapter liveSelf = sInstance;
+            if (liveSelf != null && liveSelf.mainWindowRecordOf(activityToken) != null) {
+                return 0;
+            }
+            adapter.activity.AdapterTaskManager liveTasks = adapter.activity.AdapterTaskManager.getInstance();
+            if (liveTasks != null && liveTasks.sessionIdOf(activityToken) > 0) {
+                return 0;
+            }
+            Integer alreadyLocked = sPreconnectedSessions.get(ohTokenAddr);
+            if (alreadyLocked != null && alreadyLocked > 0) {
+                return alreadyLocked;
+            }
+            int existingLocked = adapter.core.OhTokenRegistry.getMainSessionId(activityToken);
+            if (existingLocked > 0) {
+                try {
+                    nativeShowWindow(existingLocked);
+                } catch (Throwable ignored) { }
+                return existingLocked;
+            }
+            String pkg = android.app.ActivityThread.currentPackageName();
+            String b = (pkg != null && !pkg.isEmpty()) ? pkg : "android";
+            String a = "MainAbility";
+            android.app.ActivityThread at = android.app.ActivityThread.currentActivityThread();
+            if (at != null) {
+                android.app.Activity act = at.getActivity(activityToken);
+                if (act != null && act.getComponentName() != null
+                        && act.getComponentName().getClassName() != null) {
+                    a = act.getComponentName().getClassName();
+                }
+            }
+            int orientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+            try {
+                orientation = resolveActivityOrientation(activityToken);
+            } catch (Throwable ignored) { }
+            int[] dispWH = liveSelf != null ? liveSelf.getDefaultDisplaySize() : new int[] { 1080, 2400 };
+            WindowCallbackBridge.PreconnectPlaceholder placeholder =
+                    new WindowCallbackBridge.PreconnectPlaceholder();
+            try {
+                int[] info = nativeCreateSession(placeholder, b, a, "entry", "PreConnectStart",
+                        WindowManager.LayoutParams.TYPE_BASE_APPLICATION, 0, dispWH[0], dispWH[1],
+                        orientation, 0, ohTokenAddr, -1);
+                if (info == null || info.length < 6 || info[0] <= 0) {
+                    AdapterLog.w(TAG, "ensureSessionForegroundForStart: connect failed ohToken=0x"
+                            + Long.toHexString(ohTokenAddr) + " persistentId=" + pid);
+                    return 0;
+                }
+                int sessionId = info[0];
+                int showRc = nativeShowWindow(sessionId);
+                sPreconnectedSessions.put(ohTokenAddr, sessionId);
+                adapter.core.OhTokenRegistry.setMainSessionId(activityToken, sessionId);
+                WindowCallbackBridge.rememberRebindOrigin(sessionId, placeholder);
+                AdapterLog.i(TAG, "ensureSessionForegroundForStart: connected & foregrounded persistentId="
+                        + sessionId + " ohToken=0x" + Long.toHexString(ohTokenAddr)
+                        + " orientation=" + orientation + " showRc=" + showRc);
+                return sessionId;
+            } catch (Throwable t) {
+                AdapterLog.w(TAG, "ensureSessionForegroundForStart failed for ohToken=0x"
+                        + Long.toHexString(ohTokenAddr) + ": " + t);
+                return 0;
+            }
         }
     }
 
@@ -3853,7 +3901,24 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
         if (!isMainAppWindow(windowType)) return;
         // Session system bars follow the task top; others keep their request
         // recorded for applyTaskTop (design 5.4).
-        if (isTaskWindowNotTop(mBySession.get(sessionId))) return;
+        WindowSessionRecord rec = mBySession.get(sessionId);
+        if (isTaskWindowNotTop(rec)) return;
+        // r5k: When reusing a pre-connected main session (connected by OH-FgWatchdog
+        // while Application.onCreate() was still running, before ActivityClientRecord
+        // existed), apply the Activity's resolved manifest/runtime orientation now so
+        // landscape games rotate cleanly instead of staying portrait.
+        if ("add-reuse".equals(when) && rec != null && rec.activityToken != null) {
+            int reusedOrient = resolveActivityOrientation(rec.activityToken);
+            if (reusedOrient != android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                try {
+                    int orc = nativeUpdateSessionOrientation(sessionId, reusedOrient);
+                    AdapterLog.i(TAG, "[OH_WSA] orientation(add-reuse) session=" + sessionId
+                            + " orientation=" + reusedOrient + " rc=" + orc);
+                } catch (UnsatisfiedLinkError e) {
+                    AdapterLog.e(TAG, "applySystemBarRequest(add-reuse orientation): native unavailable", e);
+                }
+            }
+        }
         boolean status = (requestedVisibleTypes & android.view.WindowInsets.Type.statusBars()) != 0;
         boolean nav = (requestedVisibleTypes & android.view.WindowInsets.Type.navigationBars()) != 0;
         try {
