@@ -77,6 +77,7 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
     }
 
     public ActivityClientControllerAdapter() {
+        sFgWatchdogPreconnector = adapter.window.WindowSessionAdapter::ensureSessionForegroundForStart;
         AdapterLog.i(TAG, "ActivityClientControllerAdapter created (extends Stub)");
     }
 
@@ -155,10 +156,28 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
         return ohTokenAddr != 0L && sBgAckedCycle.putIfAbsent(ohTokenAddr, Boolean.TRUE) == null;
     }
 
+    // r5k: Pre-connect the main SceneSession before sending watchdog FOREGROUND ack
+    // so heavy cold-start apps (e.g. Unity games with 5-8s onCreate) do not leave
+    // SceneBoard's ISession in STATE_DISCONNECT past SceneBoard's ~5s timeout
+    // (which otherwise fails late connectMainSession with code 29189 / wsErr=1005).
+    private static volatile java.util.function.LongConsumer sFgWatchdogPreconnector;
+
+    public static void setFgWatchdogPreconnector(java.util.function.LongConsumer preconnector) {
+        sFgWatchdogPreconnector = preconnector;
+    }
+
     static void ackOhForegroundFromWatchdog(long ohTokenAddr) {
         if (ohTokenAddr == 0L) return;
         if (adapter.core.OhTokenRegistry.isLaunchFailed(ohTokenAddr)) return;
         if (!tryClaimOhFgAck(ohTokenAddr)) return;
+        java.util.function.LongConsumer preconnect = sFgWatchdogPreconnector;
+        if (preconnect != null) {
+            try {
+                preconnect.accept(ohTokenAddr);
+            } catch (Throwable t) {
+                AdapterLog.w(TAG, "[r5k] watchdog preconnect failed: " + t);
+            }
+        }
         try {
             int rc = nativeAbilityTransitionDone(ohTokenAddr, OH_STATE_FOREGROUND);
             AdapterLog.i(TAG, "[RC-05] watchdog OH AbilityTransitionDone(token=0x"

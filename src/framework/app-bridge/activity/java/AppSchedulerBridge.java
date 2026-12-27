@@ -2153,7 +2153,8 @@ public class AppSchedulerBridge {
             PendingOhLaunchGate.destroyed(activityToken);
             if (activityToken == null) {
                 AdapterLog.w(TAG, "nativeOnScheduleCleanAbility: no Android token for OH 0x"
-                        + Long.toHexString(ohTokenAddr) + " -- skip");
+                        + Long.toHexString(ohTokenAddr) + " -- AbilityCleaned");
+                nativeAbilityCleaned(ohTokenAddr);
                 return;
             }
             if (adapter.core.OhTokenRegistry.isLaunchFailed(ohTokenAddr)) {
@@ -2186,8 +2187,9 @@ public class AppSchedulerBridge {
             // the reverse ScheduleCleanAbility that OH sends back must NOT redispatch
             // a second DestroyActivityItem onto an already-gone Activity.
             if (adapter.core.OhTokenRegistry.isDestroying(activityToken)) {
-                AdapterLog.i(TAG, "nativeOnScheduleCleanAbility: token already destroying -- skip dup");
+                AdapterLog.i(TAG, "nativeOnScheduleCleanAbility: token already destroying -- skip dup, AbilityCleaned");
                 adapter.core.OhTokenRegistry.removeByOhToken(ohTokenAddr);
+                nativeAbilityCleaned(ohTokenAddr);
                 return;
             }
             adapter.core.OhTokenRegistry.markDestroying(activityToken);
@@ -2222,8 +2224,11 @@ public class AppSchedulerBridge {
                         AdapterLog.e(TAG, "nativeOnScheduleCleanAbility: destroy dispatch failed", t);
                     } finally {
                         // Drop registry maps for the dead token (hazard F/G: covers
-                        // non-proxy tokens that have no DeathRecipient).
+                        // non-proxy tokens that have no DeathRecipient) and answer
+                        // OH AppMgr::AbilityCleaned so it tears down cleanly without
+                        // waiting on TERMINATE_ABILITY_TIMEOUT (r5k).
                         adapter.core.OhTokenRegistry.removeByOhToken(fOhTokenAddr);
+                        nativeAbilityCleaned(fOhTokenAddr);
                     }
                 }
             });
