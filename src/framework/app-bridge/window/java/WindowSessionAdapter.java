@@ -153,6 +153,7 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             if (!r.deferredHide) continue;
             r.deferredHide = false;
             int sid = r.sessionId;
+            sPendingFocusSessions.remove(sid);
             int rc = nativeHideWindow(sid);
             if (AdapterLog.on(AdapterLog.DEBUG)) AdapterLog.d(TAG, "[OH_WSA-relayout] flush deferred hide session=" + sid + " rc=" + rc);
         }
@@ -229,7 +230,10 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             return;   // R2: no valid mapping -> do not guess a window
         }
         try {
-            nativeRequestFocus(sessionId);
+            int rc = nativeRequestFocus(sessionId);
+            if (rc == 0) {
+                sPendingFocusSessions.remove(sessionId);
+            }
         } catch (UnsatisfiedLinkError e) {
             AdapterLog.e(TAG, "requestFocusForSession: native unavailable, session=" + sessionId, e);
         }
@@ -247,9 +251,44 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             return;   // R2
         }
         try {
-            nativeRequestFocusByOhToken(ohTokenAddr);
+            int rc = nativeRequestFocusByOhToken(ohTokenAddr);
+            int sid = resolveMainSessionIdForOhToken(ohTokenAddr);
+            if (rc == 0) {
+                if (sid > 0) sPendingFocusSessions.remove(sid);
+            } else if (sid > 0) {
+                // r5l: Foreground focus arrived before relayout called nativeShowWindow
+                // (e.g. Unity/SurfaceView warm BG->FG ret=8 on #518/#589). Remember this
+                // session and replay once immediately after nativeShowWindow succeeds.
+                sPendingFocusSessions.add(sid);
+            }
         } catch (UnsatisfiedLinkError e) {
             AdapterLog.e(TAG, "requestFocusForOhToken: native unavailable", e);
+        }
+    }
+
+    private static int resolveMainSessionIdForOhToken(long ohTokenAddr) {
+        int sid = persistentIdForOhToken(ohTokenAddr);
+        if (sid > 0) return sid;
+        WindowSessionAdapter self = sInstance;
+        android.os.IBinder actToken = adapter.core.OhTokenRegistry.findByOhToken(ohTokenAddr);
+        if (self != null && actToken != null) {
+            for (WindowSessionRecord r : self.mBySession.values()) {
+                if (actToken.equals(r.activityToken) && r.parentSessionId <= 0) {
+                    return r.taskSessionId > 0 ? r.taskSessionId : r.sessionId;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static void replayPendingFocusAfterShow(int sessionId) {
+        if (sessionId <= 0 || !sPendingFocusSessions.remove(sessionId)) return;
+        try {
+            int rc = nativeRequestFocus(sessionId);
+            AdapterLog.i(TAG, "[OH_WSA-relayout] replayed deferred focus after show session="
+                    + sessionId + " rc=" + rc);
+        } catch (UnsatisfiedLinkError e) {
+            AdapterLog.e(TAG, "replayPendingFocusAfterShow: native unavailable, session=" + sessionId, e);
         }
     }
     private static native long nativeGetSurfaceNodeId(int sessionId);
@@ -1406,6 +1445,7 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
         if (rec.taskRootWindow) mTaskRootWindows.remove(windowBinder);
         WindowCallbackBridge.clearRebindForSession(rec.sessionId);
         mNotifiedDrawingSessions.remove(rec.sessionId);
+        sPendingFocusSessions.remove(rec.sessionId);
         mBySession.remove(rec.sessionId, rec);
         disarmToastHideTimeout(rec);
         // Destroy order unchanged: surface first, then the OH session.  Neither
@@ -1528,6 +1568,8 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                 if (rcShow != 0) {
                     AdapterLog.d(TAG, "[OH_WSA-relayout] task nativeShowWindow session=" + session
                             + " rc=" + rcShow);
+                } else {
+                    replayPendingFocusAfterShow(session);
                 }
             }
             flushDeferredHides();
@@ -1537,6 +1579,7 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
         for (WindowSessionRecord r : taskWindowsFor(session)) {
             if (r != rec && r.lastViewVis == android.view.View.VISIBLE) return;
         }
+        sPendingFocusSessions.remove(session);
         int rcHide = nativeHideWindow(session);
         if (rcHide != 0) {
             AdapterLog.d(TAG, "[OH_WSA-relayout] task nativeHideWindow session=" + session
@@ -1705,6 +1748,11 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             sPreconnectedSessions = new java.util.concurrent.ConcurrentHashMap<>();
     private static final java.util.concurrent.ConcurrentHashMap<Long, Object>
             sSessionInfoSignals = new java.util.concurrent.ConcurrentHashMap<>();
+    // r5l: Sessions whose foreground requestFocusForOhToken failed while hidden
+    // (e.g. ret=8 during warm BG->FG before relayout calls nativeShowWindow);
+    // replayed once when nativeShowWindow succeeds, cleared on hide/destroy.
+    private static final java.util.Set<Integer>
+            sPendingFocusSessions = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private static final long PRECONNECT_SESSION_WAIT_MS = 1000L;
     private static final long MAIN_SESSION_WAIT_MS = 1500L;
 
@@ -2051,6 +2099,7 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             self.mNotifiedDrawingSessions.remove(sessionId);
         }
         if (sessionId <= 0) return;
+        sPendingFocusSessions.remove(sessionId);
         nativeDestroySession(sessionId);
         AdapterLog.i(TAG, "task session destroyed: id=" + sessionId);
     }
@@ -3043,6 +3092,8 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             if (rcShow != 0) {
                 AdapterLog.d(TAG, "[OH_WSA-relayout] nativeShowWindow session=" + sessionId
                         + " rc=" + rcShow);
+            } else {
+                replayPendingFocusAfterShow(sessionId);
             }
             // 2026-06-02 deterministic show-before-hide: the covering window is now
             // up, so flush any windows whose removal was deferred when they were
@@ -3072,6 +3123,7 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                         + " covered by newer sibling -> DEFER hide (flush on coverer show)");
             } else {
                 rec.deferredHide = false;
+                sPendingFocusSessions.remove(sessionId);
                 int rcHide = nativeHideWindow(sessionId);
                 if (rcHide != 0) {
                     AdapterLog.d(TAG, "[OH_WSA-relayout] nativeHideWindow session=" + sessionId
