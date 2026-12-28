@@ -317,6 +317,16 @@ void AppSchedulerAdapter::stopD2Listener()
             ALOGW("D2 listener shutdown failed; process exit continues");
             env->ExceptionClear();
         }
+        jclass subProcType = adapter_bridge_load_class(env, "adapter/activity/SameAppSubProcessManager");
+        if (subProcType != nullptr) {
+            jmethodID stopChildren = env->GetStaticMethodID(subProcType, "terminateAllChildren", "()V");
+            if (stopChildren != nullptr) env->CallStaticVoidMethod(subProcType, stopChildren);
+            env->DeleteLocalRef(subProcType);
+        }
+        if (env->ExceptionCheck()) {
+            ALOGW("Same-app sub-process shutdown failed; process exit continues");
+            env->ExceptionClear();
+        }
     }
     if (detach) jvm_->DetachCurrentThread();
 }

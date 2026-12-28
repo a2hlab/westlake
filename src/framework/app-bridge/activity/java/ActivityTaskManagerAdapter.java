@@ -1373,6 +1373,19 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
                 AdapterLog.w(TAG, "bridgeStartAbility [RC-57]: resolveIntent threw: " + t);
             }
         }
+        if (!explicit && hasExplicitPkg
+                && !(explicitPkg.startsWith("com.ohos.") || explicitPkg.startsWith("ohos."))) {
+            // r5m: Caller constrained an implicit Intent to a specific Android package
+            // (e.g. ACTION_VIEW https://... pkg=com.instagram.android) and PackageManager
+            // found no matching Activity in that package. Match AOSP ActivityTaskManagerService
+            // by returning START_INTENT_NOT_RESOLVED (ActivityNotFoundException) so the app's
+            // fallback handler runs, rather than dropping pkg and sending an unconstrained OH
+            // Want that fails with 2097177 (SecurityException).
+            AdapterLog.w(TAG, "bridgeStartAbility: package-scoped implicit Intent action="
+                    + intent.getAction() + " pkg=" + explicitPkg
+                    + " unresolved -> START_INTENT_NOT_RESOLVED");
+            return ActivityManager.START_INTENT_NOT_RESOLVED;
+        }
         if (!explicit && (want.action == null || want.action.isEmpty())) {
             // No component and no OH action to match on: nothing on OH can
             // resolve this.  Report it the way Android does (the App's

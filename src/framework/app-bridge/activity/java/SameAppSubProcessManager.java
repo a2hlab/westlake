@@ -122,6 +122,13 @@ public final class SameAppSubProcessManager {
     private static final Map<String, ChildRecord> sChildren = new HashMap<>();
     private static final java.util.Set<String> sStartingChildren = new java.util.HashSet<>();
     private static final Map<String, Object> sSpawnLocks = new HashMap<>();
+    // r5m: Track every spawned child PID (including in-flight handshakes) and
+    // pending accept listeners so terminateAllChildren() immediately SIGKILLs
+    // even a pre-execve child stuck with SIGTERM masked before it can survive
+    // as an orphan holding inherited SOCK_CLOEXEC D2 listener descriptors.
+    private static volatile boolean sTerminating;
+    private static final java.util.Set<Integer> sTrackedPids = ConcurrentHashMap.newKeySet();
+    private static final java.util.Set<D2UnixSocket> sPendingListeners = ConcurrentHashMap.newKeySet();
     private static final ControlBinder sHostControlBinder = new ControlBinder(/*isHost=*/true);
 
     // ---- Shared client & hosted bind tracking ----
@@ -702,6 +709,7 @@ public final class SameAppSubProcessManager {
     }
 
     private static ChildRecord spawnAndHandshakeChild(String targetProc) {
+        if (sTerminating) return null;
         final String ownPkg = ownPackageName();
         final int myUid = Process.myUid();
         final int myPid = Process.myPid();
@@ -713,6 +721,10 @@ public final class SameAppSubProcessManager {
         final CountDownLatch handshakeDone = new CountDownLatch(1);
         try {
             listener = D2UnixSocket.listen(socketAddr);
+            sPendingListeners.add(listener);
+            if (sTerminating) {
+                throw new IOException("parent terminating before spawn");
+            }
             String[] argv = new String[] {
                 APP_PROCESS_BINARY,
                 BOOT_IMAGE_ARG,
@@ -729,7 +741,13 @@ public final class SameAppSubProcessManager {
             };
             long t0 = System.nanoTime();
             childPid = spawnSubProcessOnPermanentThread(APP_PROCESS_BINARY, argv, extraEnv);
+            if (childPid > 1) {
+                sTrackedPids.add(childPid);
+            }
             AdapterLog.i(TAG, "spawned same-app sub-process " + targetProc + " pid=" + childPid);
+            if (sTerminating) {
+                throw new IOException("parent terminating after spawn");
+            }
 
             final int spawnedPid = childPid;
             final D2UnixSocket boundListener = listener;
@@ -781,6 +799,7 @@ public final class SameAppSubProcessManager {
             }
             handshakeDone.countDown();
             // Immediately retire the 1-shot listener so the abstract socket disappears.
+            sPendingListeners.remove(listener);
             listener.close();
             listener = null;
 
@@ -807,18 +826,27 @@ public final class SameAppSubProcessManager {
         } catch (Throwable t) {
             handshakeDone.countDown();
             AdapterLog.e(TAG, "spawnAndHandshakeChild(" + targetProc + ") failed: " + t);
-            if (listener != null) listener.close();
+            if (listener != null) {
+                sPendingListeners.remove(listener);
+                listener.close();
+            }
             if (accepted != null) accepted.close();
             if (childPid > 1) {
-                nativeKillProcess(childPid, SIGTERM);
+                nativeKillProcess(childPid, sTerminating ? SIGKILL : SIGTERM);
                 final int deadPid = childPid;
                 Thread cleanup = new Thread(() -> {
-                    for (int i = 0; i < 10; i++) {
-                        if (nativeWaitPid(deadPid, true) != -2) return;
-                        try { Thread.sleep(50); } catch (InterruptedException ie) { return; }
+                    if (!sTerminating) {
+                        for (int i = 0; i < 4; i++) {
+                            if (nativeWaitPid(deadPid, true) != -2) {
+                                sTrackedPids.remove(deadPid);
+                                return;
+                            }
+                            try { Thread.sleep(50); } catch (InterruptedException ie) { break; }
+                        }
+                        nativeKillProcess(deadPid, SIGKILL);
                     }
-                    nativeKillProcess(deadPid, SIGKILL);
                     nativeWaitPid(deadPid, false);
+                    sTrackedPids.remove(deadPid);
                 }, "WL-SubProc-Kill-" + deadPid);
                 cleanup.setDaemon(true);
                 cleanup.start();
@@ -827,9 +855,57 @@ public final class SameAppSubProcessManager {
         }
     }
 
+    /**
+     * [r5m] Immediately terminate and best-effort reap all same-app child
+     * sub-processes (both ready children and in-flight spawns stuck before
+     * execve with SIGTERM masked) during process teardown so no orphan can
+     * survive holding inherited D2 listener or abstract socket descriptors.
+     */
+    public static void terminateAllChildren() {
+        if (sIsSubProcess) return;
+        sTerminating = true;
+        for (D2UnixSocket pending : new ArrayList<>(sPendingListeners)) {
+            sPendingListeners.remove(pending);
+            try {
+                pending.close();
+            } catch (Throwable ignored) {
+            }
+        }
+        List<ChildRecord> records;
+        synchronized (sChildrenLock) {
+            records = new ArrayList<>(sChildren.values());
+            sChildren.clear();
+            sStartingChildren.clear();
+        }
+        for (ChildRecord rec : records) {
+            rec.alive = false;
+            try {
+                rec.channel.close();
+            } catch (Throwable ignored) {
+            }
+            try {
+                rec.orderedQueue.shutdownNow();
+            } catch (Throwable ignored) {
+            }
+        }
+        for (Integer pidObj : new ArrayList<>(sTrackedPids)) {
+            int pid = pidObj != null ? pidObj.intValue() : -1;
+            if (pid <= 1) {
+                sTrackedPids.remove(pidObj);
+                continue;
+            }
+            int krc = nativeKillProcess(pid, SIGKILL);
+            AdapterLog.i(TAG, "terminateAllChildren: SIGKILL pid=" + pid + " rc=" + krc);
+            if (nativeWaitPid(pid, true) != -2) {
+                sTrackedPids.remove(pidObj);
+            }
+        }
+    }
+
     private static void startReaper(String targetProc, int childPid, SameAppBinderChannel channel) {
         Thread reaper = new Thread(() -> {
             int exitCode = nativeWaitPid(childPid, false);
+            sTrackedPids.remove(childPid);
             AdapterLog.i(TAG, "reaped sub-process " + targetProc + " pid=" + childPid
                     + " status=" + exitCode);
             onChildChannelClosed(targetProc, childPid);
