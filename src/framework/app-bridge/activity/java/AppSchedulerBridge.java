@@ -273,6 +273,11 @@ public class AppSchedulerBridge {
     }
 
     static boolean wasFgNotifyWatchdogFlushedRecently(long windowMs) {
+        // r5m: When the r5g LOAD watchdog already spent 2.5s waiting for a heavy
+        // cold-start bind, SceneBoard's ~5.0s ISession connect deadline is already
+        // half elapsed; signal AbilitySchedulerBridge to use its 500ms fast FG
+        // watchdog delay instead of stacking another 1800ms (>5.0s -> wsErr=1005).
+        if (sHeavyBindActive.get() > 0) return true;
         long ts = sFgNotifyWatchdogFlushedAtNs.get();
         if (ts <= 0L) return false;
         long elapsedNs = System.nanoTime() - ts;
@@ -341,6 +346,9 @@ public class AppSchedulerBridge {
                     }
                 }
                 if (sPendingForegroundRecordId.compareAndSet(recordId, Integer.MIN_VALUE)) {
+                    if (heavyBind) {
+                        sFgNotifyWatchdogFlushedAtNs.getAndSet(System.nanoTime());
+                    }
                     AdapterLog.i(TAG, (heavyBind ? "[r5g] heavy-bind" : "[r4y] waiter-active")
                             + " flush ApplicationForegrounded(recordId=" + recordId + ")");
                     nativeNotifyApplicationForegrounded(recordId);
@@ -2330,6 +2338,10 @@ public class AppSchedulerBridge {
     public void onScheduleTerminateApplication(boolean isLastProcess) {
         logBridged("ScheduleTerminateApplication", "-> IApplicationThread.scheduleExit");
         try {
+            SameAppSubProcessManager.terminateAllChildren();
+        } catch (Throwable ignored) {
+        }
+        try {
             if (isLastProcess) {
                 invokeApplicationThread("scheduleSuicide", null, null);
             } else {
@@ -2345,6 +2357,10 @@ public class AppSchedulerBridge {
      */
     public void onScheduleProcessSecurityExit() {
         logBridged("ScheduleProcessSecurityExit", "-> IApplicationThread.scheduleSuicide");
+        try {
+            SameAppSubProcessManager.terminateAllChildren();
+        } catch (Throwable ignored) {
+        }
         try {
             invokeApplicationThread("scheduleSuicide", null, null);
         } catch (Exception e) {

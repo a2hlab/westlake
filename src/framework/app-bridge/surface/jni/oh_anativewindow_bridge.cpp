@@ -992,8 +992,23 @@ int aanw_perform(struct ANativeWindow* w, int op, ...) {
                 }
             }
             rc = NativeWindowDisconnect(a->oh);
-            ALOGI("perform API_DISCONNECT: NativeWindowDisconnect rc=%{public}d anw=%{public}p",
-                  rc, (void*)a);
+            {
+                // r5m: OH NativeWindowDisconnect returns GSERROR_CONSUMER_DISCONNECTED
+                // (41211000, graphic_common_c.h) when the surface was already disconnected
+                // (e.g. eglDestroySurface disconnected immediately before
+                // SurfaceView.notifySurfaceDestroyed -> Surface.forceScopedDisconnect).
+                // Match AOSP BufferQueueProducer::disconnect() idempotence (NO_ERROR = 0)
+                // instead of leaking 41211000 into Surface.java:910.
+                constexpr int32_t kOhGsErrorConsumerDisconnected = 41211000;
+                if (rc == kOhGsErrorConsumerDisconnected) {
+                    ALOGI("perform API_DISCONNECT: already disconnected (OH rc=%{public}d) -> 0 anw=%{public}p",
+                          rc, (void*)a);
+                    rc = 0;
+                } else {
+                    ALOGI("perform API_DISCONNECT: NativeWindowDisconnect rc=%{public}d anw=%{public}p",
+                          rc, (void*)a);
+                }
+            }
             break;
         case NATIVE_WINDOW_SET_BUFFER_COUNT: {
             // OH BufferQueue 的 queue size 通过 SetQueueSize 在 RS 端配置；

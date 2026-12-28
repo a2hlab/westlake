@@ -247,9 +247,11 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_adapter_activity_SameAppSubProcessManager_nativeInitChildProcess(
         JNIEnv* env, jclass, jstring jProcessName, jint expectedParentPid) {
 #if defined(__linux__)
-    // Arm parent-death signal BEFORE checking getppid() to close the race where
-    // the parent died before execve() completed.
-    (void)prctl(PR_SET_PDEATHSIG, SIGTERM);
+    // Arm unmaskable parent-death signal BEFORE checking getppid() to close the
+    // race where the parent died before execve() completed. Use SIGKILL (r5m) so
+    // third-party SDKs/RASP blocking or catching SIGTERM can never keep a
+    // same-app child alive as an orphan after parent termination.
+    (void)prctl(PR_SET_PDEATHSIG, SIGKILL);
     if (expectedParentPid > 1 && getppid() != static_cast<pid_t>(expectedParentPid)) {
         return JNI_FALSE;
     }
