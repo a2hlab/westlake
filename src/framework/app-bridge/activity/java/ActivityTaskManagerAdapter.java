@@ -389,12 +389,82 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
         return startViaOhForResult("startActivityAsUser", intent, resultTo, resultWho, requestCode);
     }
 
+    // r5n: Bounded retry budget for a same-package Activity start racing a
+    // sibling session's SceneBoard termination (e.g. a finishing permission
+    // trampoline returning control to its parent Activity 2-60 ms before
+    // SceneBoard activates the parent session; OH AMS returns 2097177 /
+    // ABMS13204 during that window).
+    static final int SAME_PKG_BAL_MAX_RETRIES = 4;
+    static final long SAME_PKG_BAL_RETRY_MS = 40L;
+
+    static boolean isOwnPackageTarget(Intent intent) {
+        if (intent == null) return false;
+        String selfPkg;
+        try {
+            selfPkg = android.app.ActivityThread.currentPackageName();
+        } catch (Throwable t) {
+            return false;
+        }
+        if (selfPkg == null || selfPkg.isEmpty()) return false;
+        ComponentName cn = intent.getComponent();
+        if (cn != null) {
+            return selfPkg.equals(cn.getPackageName());
+        }
+        String pkg = intent.getPackage();
+        return pkg != null && selfPkg.equals(pkg);
+    }
+
+    static void sleepForBalRetry(long delayMs) throws InterruptedException {
+        Thread.sleep(delayMs);
+    }
+
     private int startViaOhForResult(final String what, final Intent intent,
             final IBinder resultTo, final String resultWho, final int requestCode) {
+        final int retryLaunchFlags = InProcessActivityStarter.peekOhLaunchFlags(intent);
         if (requestCode >= 0 && resultTo != null && intent != null) {
             CrossProcessResultBridge.attachStartRequest(intent, resultTo, resultWho, requestCode);
         }
-        return startViaOh(what, intent, resultTo);
+        PendingOhLaunchGate.clearLastStartRc();
+        int rc = startViaOh(what, intent, resultTo);
+        if (rc == ActivityManager.START_PERMISSION_DENIED
+                && PendingOhLaunchGate.lastStartRc() == OH_CHECK_PERMISSION_FAILED
+                && isOwnPackageTarget(intent)) {
+            rc = retryOwnPackageBalTransition(what, intent, resultTo, resultWho,
+                    requestCode, retryLaunchFlags);
+        }
+        return rc;
+    }
+
+    private int retryOwnPackageBalTransition(final String what, final Intent intent,
+            final IBinder resultTo, final String resultWho, final int requestCode,
+            final int launchFlags) {
+        int rc = ActivityManager.START_PERMISSION_DENIED;
+        for (int attempt = 1; attempt <= SAME_PKG_BAL_MAX_RETRIES; attempt++) {
+            try {
+                sleepForBalRetry(SAME_PKG_BAL_RETRY_MS);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+            if (requestCode >= 0 && resultTo != null && intent != null) {
+                CrossProcessResultBridge.attachStartRequest(intent, resultTo, resultWho, requestCode);
+            }
+            PendingOhLaunchGate.clearLastStartRc();
+            rc = bridgeStartAbility(intent, resultTo, launchFlags);
+            if (rc != ActivityManager.START_PERMISSION_DENIED
+                    || PendingOhLaunchGate.lastStartRc() != OH_CHECK_PERMISSION_FAILED) {
+                AdapterLog.i(TAG, what + " own-pkg 2097177 retry #" + attempt + " -> rc=" + rc);
+                return rc;
+            }
+        }
+        // Exhausted retries while OH AMS still reports 2097177
+        // (START_ABILITIES_FROM_BACKGROUND) for a strictly same-package start.
+        // Mirror AOSP Background Activity Launch (START_ABORTED) instead of
+        // throwing a fatal SecurityException; cross-app starts and non-2097177
+        // denials are never retried or remapped.
+        AdapterLog.w(TAG, what + " own-pkg 2097177 persisted after " + SAME_PKG_BAL_MAX_RETRIES
+                + " retries -> START_ABORTED");
+        return ActivityManager.START_ABORTED;
     }
 
     /**

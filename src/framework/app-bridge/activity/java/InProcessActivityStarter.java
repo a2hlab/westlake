@@ -114,6 +114,19 @@ public final class InProcessActivityStarter {
         return intent != null ? intent.getFlags() : 0;
     }
 
+    /**
+     * Non-consuming peek of the OH launch flags computed for {@code intent},
+     * used by same-package transition retries after {@link #takeOhHandOff} has
+     * consumed the initial hand-off.
+     */
+    public static int peekOhLaunchFlags(Intent intent) {
+        Object[] e = sOhHandOff.get();
+        if (intent != null && e != null && e[0] == intent) {
+            return ((OhHandOff) e[1]).launchFlags;
+        }
+        return intent != null ? intent.getFlags() : 0;
+    }
+
     /** Flags a startActivities set cannot carry when folded in-process (5.9). */
     private static final int T3_TASK_FLAGS =
             Intent.FLAG_ACTIVITY_NEW_TASK
