@@ -90,11 +90,11 @@ apply_aosp_fwk_patches() {
     sig=$( { for rel in "${FWK_PATCHES[@]}"; do cat "$ADAPTER_ROOT/src/aosp_patches/$rel" 2>/dev/null; done
              for rel in "${FWK_COPIES[@]}"; do cat "$ADAPTER_ROOT/${rel%%|*}" 2>/dev/null; done
            } | md5sum | awk '{print $1}')
-    local targets_manifest="$ADAPTER_ROOT/build/inner/aosp_fwk/aosp-fwk-16e23a0e.sha256"
+    local targets_manifest="$ADAPTER_ROOT/build/inner/aosp_fwk/aosp-fwk-0cb1f4d2.sha256"
     local activity_thread="frameworks/base/core/java/android/app/ActivityThread.java"
     local patch_targets manifest_content manifest_identity
     local -r manifest_count=20
-    if [ "$sig" != "16e23a0e17c97b25d8a2dfa693547288" ]; then
+    if [ "$sig" != "0cb1f4d23e6f84583fca1f8a3b2af081" ]; then
         log_warn "fwk-java FAIL: patch inputs do not match the pinned target manifest"
         return 1
     fi
@@ -215,6 +215,8 @@ apply_aosp_fwk_patches() {
                             migration=Binder-d2-delegated-call.patch ;;
                         frameworks/base/core/java/android/app/ContextImpl.java:d9c66489b4227f002294461af885a0d18f6d0f0f15fc504e379a0cb92ad810be)
                             migration=ContextImpl-d2-redacted-prefs-migration.patch ;;
+                        frameworks/base/core/java/android/app/ContextImpl.java:9ca2a9bda2c4680436436014e934f039e21149e5ddf8e0cdd058c6b49f5b5aab)
+                            migration=ContextImpl-d2-redacted-filesdir-migration.patch ;;
                         *) log_warn "fwk-java FAIL: unknown framework preimage: $path"; return 1 ;;
                     esac
                     patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
@@ -226,15 +228,24 @@ apply_aosp_fwk_patches() {
                             patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
                                 < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-placeholder-migration.patch" || return 1
                             patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
-                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-prefs-migration.patch" || return 1 ;;
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-prefs-migration.patch" || return 1
+                            patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-filesdir-migration.patch" || return 1 ;;
                         ContextImpl-d2-enablement-migration.patch)
                             patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
                                 < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-placeholder-migration.patch" || return 1
                             patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
-                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-prefs-migration.patch" || return 1 ;;
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-prefs-migration.patch" || return 1
+                            patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-filesdir-migration.patch" || return 1 ;;
                         ContextImpl-d2-redacted-placeholder-migration.patch)
                             patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
-                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-prefs-migration.patch" || return 1 ;;
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-prefs-migration.patch" || return 1
+                            patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-filesdir-migration.patch" || return 1 ;;
+                        ContextImpl-d2-redacted-prefs-migration.patch)
+                            patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
+                                < "$ADAPTER_ROOT/build/inner/aosp_fwk/ContextImpl-d2-redacted-filesdir-migration.patch" || return 1 ;;
                         PermissionManager-d2-frame-migration.patch|PermissionManager-d2-frame-r1-migration.patch)
                             patch --batch --forward -F0 --no-backup-if-mismatch "$stage/$path" \
                                 < "$ADAPTER_ROOT/build/inner/aosp_fwk/PermissionManager-d2-r3-poison.patch" || return 1 ;;

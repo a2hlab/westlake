@@ -2187,7 +2187,11 @@ bool OhSceneSessionClient::getSystemBarInsets(int32_t persistentId, int32_t out[
         LOGW("getSystemBarInsets: unknown persistentId=%{public}d", persistentId);
         return false;
     }
-    // TYPE_SYSTEM = the SystemUI area: status bar = topRect_, nav bar = bottomRect_.
+    // TYPE_SYSTEM = the SystemUI area: status bar = topRect_, 3-button nav bar = bottomRect_.
+    // On OHOS 7.0 SceneBoard with gesture navigation, TYPE_SYSTEM.bottomRect_ is empty while
+    // SCBGestureNavBar (e.g. 78px, Z=2200) is reported in TYPE_NAVIGATION_INDICATOR.bottomRect_.
+    // Falling back to TYPE_NAVIGATION_INDICATOR gives Android 15+ edge-to-edge apps truthful
+    // navigationBars().bottom insets so bottom actions stay above the gesture bar and clickable.
     OHOS::Rosen::AvoidArea area = rec->session->GetAvoidAreaByType(OHOS::Rosen::AvoidAreaType::TYPE_SYSTEM);
     bool any = false;
     const OHOS::Rosen::Rect& s = area.topRect_;
@@ -2198,7 +2202,36 @@ bool OhSceneSessionClient::getSystemBarInsets(int32_t persistentId, int32_t out[
         out[3] = s.posY_ + static_cast<int32_t>(s.height_);
         any = true;
     }
-    const OHOS::Rosen::Rect& n = area.bottomRect_;
+    OHOS::Rosen::Rect n = area.bottomRect_;
+    if (n.width_ == 0 || n.height_ == 0) {
+        OHOS::Rosen::AvoidArea navInd = rec->session->GetAvoidAreaByType(
+            OHOS::Rosen::AvoidAreaType::TYPE_NAVIGATION_INDICATOR);
+        if (navInd.bottomRect_.width_ > 0 && navInd.bottomRect_.height_ > 0) {
+            n = navInd.bottomRect_;
+            // TYPE_NAVIGATION_INDICATOR returns only the centered gesture pill (e.g. [351,2262,378x78])
+            // while SCBGestureNavBar spans the full display width. AOSP InsetsSource.calculateInsets()
+            // only produces a non-zero bottom inset when the bar covers the window's horizontal span
+            // (left <= frame.left && right >= frame.right); a centered pill yields navigationBars().bottom == 0.
+            // Expand horizontally to the session/status-bar span while preserving OHOS's exact top Y & height.
+            int32_t spanX = 0;
+            int32_t spanW = 0;
+            {
+                std::lock_guard<std::mutex> lock(rec->m);
+                if (rec->width > 0) {
+                    spanX = rec->x;
+                    spanW = rec->width;
+                }
+            }
+            if (spanW <= 0 && s.width_ > 0) {
+                spanX = s.posX_;
+                spanW = static_cast<int32_t>(s.width_);
+            }
+            if (spanW > static_cast<int32_t>(n.width_)) {
+                n.posX_ = spanX;
+                n.width_ = static_cast<uint32_t>(spanW);
+            }
+        }
+    }
     navBarPresent_.store(n.width_ > 0 && n.height_ > 0);
     navBarKnown_.store(true);
     if (n.width_ > 0 && n.height_ > 0) {

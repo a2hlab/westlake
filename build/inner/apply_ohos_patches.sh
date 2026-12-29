@@ -64,7 +64,7 @@ _oh_apply_bms_host_patches() (
     local input_digest before snapshot_digest after temp patch_file
     [ -f "$target" ] && [ ! -L "$target" ] || return 1
     input_digest=$(cat -- "$@" | sha256sum) || return 1
-    if [ "${input_digest%% *}" != "8dc5dac1d3a4a90f74919bfbb42f32fa580aa580bb1028ae9503a028aea5b979" ]; then
+    if [ "${input_digest%% *}" != "464f51cb60b2e3970484d8f56b64ddc8648a2ed729c95e439465c6196a9ba5e2" ]; then
         log_warn "P1: unexpected BMS host patch inputs"
         return 1
     fi
@@ -85,7 +85,8 @@ cb095efd94c5a00a94d224860be49dd00fc97399e4d8bbb1e58e2aef39992e37|\
 1120b9525497625470c3bbd72270ea554d2c0122f0dbb9d2135609617c355c21|\
 128beac7470922ce9846808b074548e0c43a86e8f0555bbdaa8261ba970ebff8|\
 2c1e2b05f6f9de9dd950a2aba772c39c9c089815196803b66e51d7d370bf35d1|\
-86dcc88328d9ad75da506f6973f1ecfb93f99da86b21c51e46e579014efeebc7)
+86dcc88328d9ad75da506f6973f1ecfb93f99da86b21c51e46e579014efeebc7|\
+b8f5e0d0d351eceadbd39ff530c06a67257e8e271e70452e84af42d5b243bbab)
             input="$target.bak" ;;
         *)
             log_warn "P1: unknown BMS host preimage: $target"
@@ -213,6 +214,7 @@ apply_ohos_diff_patches() (
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.gms-d2.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.gms-m403-catalogue.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.gms-m403-gsf-self.cpp.patch"
+        "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.gms-auth-read.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.vending-installer.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.settings-attest.cpp.patch"
         "foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_permission_mgr.gms-m403-self.cpp.patch"
@@ -398,14 +400,14 @@ apply_ohos_diff_patches() (
     )
 
     local host_impl_rel="foundation/bundlemanager/bundle_framework/services/bundlemgr/src/bundle_mgr_host_impl.cpp"
-    local host_expected="b8f5e0d0d351eceadbd39ff530c06a67257e8e271e70452e84af42d5b243bbab"
+    local host_expected="59659d773763e67737344996931648d655002f404e2954c5d8359bba7ce2cddc"
     local host_pristine="5af2cae916ec9ad9269889557212c0e08d605cfe3fe5784173252d12c9031538"
     local patch_prefix="$ADAPTER_ROOT/src/ohos_patches/${host_impl_rel%.cpp}"
     local group_patch
     local -a remaining_patches=()
     for group_patch in "${OH_DIFF_PATCH_LIST[@]}"; do
         case "$group_patch" in
-            "$host_impl_rel.patch"|"${host_impl_rel%.cpp}.gms-d2.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-catalogue.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-gsf-self.cpp.patch"|"${host_impl_rel%.cpp}.vending-installer.cpp.patch"|"${host_impl_rel%.cpp}.settings-attest.cpp.patch")
+            "$host_impl_rel.patch"|"${host_impl_rel%.cpp}.gms-d2.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-catalogue.cpp.patch"|"${host_impl_rel%.cpp}.gms-m403-gsf-self.cpp.patch"|"${host_impl_rel%.cpp}.gms-auth-read.cpp.patch"|"${host_impl_rel%.cpp}.vending-installer.cpp.patch"|"${host_impl_rel%.cpp}.settings-attest.cpp.patch")
                 continue ;;
         esac
         if awk -v target="$host_impl_rel" '
@@ -508,8 +510,8 @@ apply_ohos_diff_patches() (
     # The hash-pinned host group retains its authorization on the staged input.
     DRY_RUN=0 _oh_apply_bms_host_patches "$stage/next/$host_impl_rel" "$host_pristine" "$host_expected" \
         "$patch_prefix.cpp.patch" "$patch_prefix.gms-d2.cpp.patch" "$patch_prefix.gms-m403-catalogue.cpp.patch" \
-        "$patch_prefix.gms-m403-gsf-self.cpp.patch" "$patch_prefix.vending-installer.cpp.patch" \
-        "$patch_prefix.settings-attest.cpp.patch" || return 1
+        "$patch_prefix.gms-m403-gsf-self.cpp.patch" "$patch_prefix.gms-auth-read.cpp.patch" \
+        "$patch_prefix.vending-installer.cpp.patch" "$patch_prefix.settings-attest.cpp.patch" || return 1
 
     for rel in "${remaining_patches[@]}"; do
         input="$ADAPTER_ROOT/src/ohos_patches/$rel"

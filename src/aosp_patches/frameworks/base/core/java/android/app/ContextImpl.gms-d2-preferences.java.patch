@@ -22,18 +22,18 @@
 +            } catch (RuntimeException failure) {
 +                if (deviceProtected) guardUnresolvedD2Preference(name + ".xml");
 +                throw failure;
-             }
++            }
 +            synchronized (ContextImpl.class) {
 +                file = mSharedPrefsPaths.get(name);
 +                if (file == null) {
 +                    file = resolved;
 +                    mSharedPrefsPaths.put(name, file);
 +                }
-+            }
+             }
          }
          return getSharedPreferences(file, mode);
-+    }
-+
+     }
+ 
 +    // Redacted foreign GMS resource contexts carry a synthetic /nonexistent
 +    // placeholder data dir. Returning an immutable in-memory empty preference
 +    // view avoids disk I/O and leaks zero GMS state while keeping real foreign
@@ -236,8 +236,8 @@
 +            }
 +        }
 +        return new File(canonicalStoragePath(parent), leaf);
-     }
-
++    }
++
 +    private static File d2PreferenceSpelling(File path) {
 +        // Compare alternate spellings of an already guarded request. This
 +        // lexical key is never used for cache lookup or filesystem access.
@@ -285,9 +285,7 @@
 +            }
 +        }
 +        final Runnable storageCheck;
-         synchronized (ContextImpl.class) {
--            final ArrayMap<File, SharedPreferencesImpl> cache = getSharedPreferencesCacheLocked();
--            sp = cache.get(file);
++        synchronized (ContextImpl.class) {
 +            sp = getSharedPreferencesCacheLocked().get(storageKey);
 +            if (d2) checkD2PreferenceAliasLocked(spelling, storageKey);
 +            Runnable check = d2 ? findD2PreferenceCheckLocked(storageKey) : null;
@@ -322,8 +320,9 @@
 +
 +        checkMode(mode);
 +        credentialProtectedStorageCheck();
-+        synchronized (ContextImpl.class) {
-+            final ArrayMap<File, SharedPreferencesImpl> cache = getSharedPreferencesCacheLocked();
+         synchronized (ContextImpl.class) {
+             final ArrayMap<File, SharedPreferencesImpl> cache = getSharedPreferencesCacheLocked();
+-            sp = cache.get(file);
 +            sp = cache.get(storageKey);
 +            if (d2) checkD2PreferenceAliasLocked(spelling, storageKey);
              if (sp == null) {
@@ -355,7 +354,7 @@
 @@ -679,6 +990,46 @@
          return sp;
      }
-
+ 
 +    private File d2PreferencesDataDir() {
 +        if (isDeviceProtectedStorage() && mPackageInfo != null) {
 +            final File root = mPackageInfo.getDeviceProtectedDataDirFile();
@@ -400,7 +399,7 @@
      private void credentialProtectedStorageCheck() {
          if (getApplicationInfo().targetSdkVersion >= android.os.Build.VERSION_CODES.O) {
 @@ -772,19 +1123,25 @@
-
+ 
      @Override
      public boolean moveSharedPreferencesFrom(Context sourceContext, String name) {
 +        final File source = sourceContext.getSharedPreferencesPath(name);
@@ -433,7 +432,7 @@
              return res != -1;
          }
 @@ -792,19 +1149,22 @@
-
+ 
      @Override
      public boolean deleteSharedPreferences(String name) {
 +        final File prefs = getSharedPreferencesPath(name);
@@ -444,33 +443,40 @@
 -            final File prefsBackup = SharedPreferencesImpl.makeBackupFile(prefs);
 +            if (d2) checkD2PreferenceAliasLocked(d2PreferenceSpelling(prefs), key);
 +            final File prefsBackup = SharedPreferencesImpl.makeBackupFile(key);
-
+ 
              // Evict any in-memory caches
              final ArrayMap<File, SharedPreferencesImpl> cache = getSharedPreferencesCacheLocked();
 -            cache.remove(prefs);
 +            cache.remove(key);
-
+ 
 -            prefs.delete();
 +            key.delete();
              prefsBackup.delete();
-
+ 
              // We failed if files are still lingering
 -            return !(prefs.exists() || prefsBackup.exists());
 +            return !(key.exists() || prefsBackup.exists());
          }
      }
-
-@@ -3550,11 +3910,12 @@
+ 
+@@ -912,6 +1272,10 @@
+             if (mFilesDir == null) {
+                 mFilesDir = new File(getDataDir(), "files");
+             }
++            if (d2StorageEnabled() && !isDeviceProtectedStorage() && isRedactedGmsPlaceholder()
++                    && "/nonexistent/redacted/com.google.android.gms/files".equals(mFilesDir.getPath())) {
++                return mFilesDir;
++            }
+             checkD2StoragePath(mFilesDir);
+             return ensurePrivateDirExists(mFilesDir);
+         }
+@@ -3550,7 +3914,8 @@
          return mResources.getDisplayAdjustments();
      }
-
+ 
 -    private static boolean d2StorageEnabled() {
 +    @RavenwoodKeep
 +    static boolean d2StorageEnabled() {
          try {
              return android.os.SystemProperties.getBoolean("persist.oh.adapter.gms_d2", false);
          } catch (IllegalArgumentException denied) {
-             return false;
-         }
-     }
-
