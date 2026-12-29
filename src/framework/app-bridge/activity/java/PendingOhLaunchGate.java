@@ -24,6 +24,16 @@ final class PendingOhLaunchGate {
     private static final long CLOSE_RETRY_MS = 50;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<IBinder, Caller> CALLERS = new WeakHashMap<>();
+    private static final ThreadLocal<Integer> sLastStartRc = new ThreadLocal<>();
+
+    static void clearLastStartRc() {
+        sLastStartRc.remove();
+    }
+
+    static int lastStartRc() {
+        Integer rc = sLastStartRc.get();
+        return rc != null ? rc.intValue() : 0;
+    }
 
     private static final class Caller {
         final long address;
@@ -108,6 +118,7 @@ final class PendingOhLaunchGate {
     }
 
     static synchronized void complete(Attempt attempt, int rc) {
+        sLastStartRc.set(rc);
         if (attempt == null) return;
         Caller caller = attempt.caller;
         IBinder token = OhTokenRegistry.findByOhToken(caller.address);
