@@ -205,7 +205,7 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
 
     @Override
     public PermissionGroupInfo getPermissionGroupInfo(String name, int flags) {
-        return null;
+        return PermissionManagerAdapter.getInstance().getPermissionGroupInfo(name, flags);
     }
 
     @Override

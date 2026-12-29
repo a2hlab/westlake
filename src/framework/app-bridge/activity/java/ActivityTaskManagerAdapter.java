@@ -170,7 +170,7 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
         // token; the Android launch flags are read from the Intent inside
         // bridgeStartAbility and threaded to OH, which decides task grouping
         // server-side (mirrors AOSP ATMS ActivityStarter).
-        return startViaOhForResult("startActivity", intent, resultTo, resultWho, requestCode);
+        return startViaOhForResultOrDeferMainBal("startActivity", intent, resultTo, resultWho, requestCode);
     }
 
     /**
@@ -386,7 +386,7 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
                 resultWho, requestCode, options);
         if (inProc != InProcessActivityStarter.NOT_HANDLED) return inProc;
         logBridged("startActivityAsUser", "-> OH IAbilityManager.StartAbility");
-        return startViaOhForResult("startActivityAsUser", intent, resultTo, resultWho, requestCode);
+        return startViaOhForResultOrDeferMainBal("startActivityAsUser", intent, resultTo, resultWho, requestCode);
     }
 
     // r5n: Bounded retry budget for a same-package Activity start racing a
@@ -465,6 +465,120 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
         AdapterLog.w(TAG, what + " own-pkg 2097177 persisted after " + SAME_PKG_BAL_MAX_RETRIES
                 + " retries -> START_ABORTED");
         return ActivityManager.START_ABORTED;
+    }
+
+    // r5o: Non-blocking main-Looper deferred retry for fire-and-forget same-package
+    // starts (requestCode < 0) that hit 2097177 while a sibling trampoline Activity's
+    // finish() IPC is still queued behind the main Looper (#774 MacroDroid).
+    // Sleeping synchronously on the main Looper stalls the trampoline's onTerminateScene
+    // beyond the retry window; posting on the main Handler lets SceneBoard reactivate
+    // the parent session while PendingOhLaunchGate keeps the parent session alive if
+    // the parent immediately calls finish().
+    static final int SAME_PKG_BAL_MAIN_MAX_RETRIES = 8;
+    static final long SAME_PKG_BAL_MAIN_RETRY_MS = 40L;
+
+    static boolean isOnMainLooper() {
+        try {
+            android.os.Looper main = android.os.Looper.getMainLooper();
+            return main != null && android.os.Looper.myLooper() == main;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static boolean postDelayedMain(Runnable r, long delayMs) {
+        try {
+            android.os.Looper main = android.os.Looper.getMainLooper();
+            if (main == null) return false;
+            return new android.os.Handler(main).postDelayed(r, delayMs);
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static long resolveCallerOhTokenAddr(IBinder resultTo) {
+        if (resultTo != null) {
+            try {
+                Long ohAddr = adapter.core.OhTokenRegistry.findTaskOhToken(resultTo);
+                if (ohAddr != null) return ohAddr.longValue();
+            } catch (Throwable t) {
+                AdapterLog.w(TAG, "resolveCallerOhTokenAddr: task token lookup threw: " + t);
+            }
+        }
+        try {
+            IBinder fg = LifecycleAdapter.getForegroundToken();
+            if (fg != null) {
+                Long fgAddr = adapter.core.OhTokenRegistry.findTaskOhToken(fg);
+                if (fgAddr != null) return fgAddr.longValue();
+            }
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "resolveCallerOhTokenAddr: fg token lookup threw: " + t);
+        }
+        return 0L;
+    }
+
+    private int startViaOhForResultOrDeferMainBal(final String what, final Intent intent,
+            final IBinder resultTo, final String resultWho, final int requestCode) {
+        if (requestCode >= 0 || !isOnMainLooper()) {
+            return startViaOhForResult(what, intent, resultTo, resultWho, requestCode);
+        }
+        final int retryLaunchFlags = InProcessActivityStarter.peekOhLaunchFlags(intent);
+        PendingOhLaunchGate.clearLastStartRc();
+        int rc = startViaOh(what, intent, resultTo);
+        if (rc == ActivityManager.START_PERMISSION_DENIED
+                && PendingOhLaunchGate.lastStartRc() == OH_CHECK_PERMISSION_FAILED
+                && isOwnPackageTarget(intent)) {
+            if (scheduleMainLooperOwnPkgBalRetry(what, intent, resultTo, retryLaunchFlags)) {
+                return ActivityManager.START_SUCCESS;
+            }
+            return retryOwnPackageBalTransition(what, intent, resultTo, resultWho,
+                    requestCode, retryLaunchFlags);
+        }
+        return rc;
+    }
+
+    private boolean scheduleMainLooperOwnPkgBalRetry(final String what, final Intent intent,
+            final IBinder resultTo, final int launchFlags) {
+        final long callerOhTokenAddr = resolveCallerOhTokenAddr(resultTo);
+        final PendingOhLaunchGate.Attempt guard =
+                PendingOhLaunchGate.begin(callerOhTokenAddr, true, null);
+        final Intent retryIntent = intent != null ? new Intent(intent) : null;
+        final int[] attemptRef = new int[] { 0 };
+        final Runnable[] stepRef = new Runnable[1];
+        stepRef[0] = () -> {
+            boolean rescheduled = false;
+            try {
+                int attempt = ++attemptRef[0];
+                PendingOhLaunchGate.clearLastStartRc();
+                int retryRc = bridgeStartAbility(retryIntent, resultTo, launchFlags);
+                int ohRc = PendingOhLaunchGate.lastStartRc();
+                if (retryRc != ActivityManager.START_PERMISSION_DENIED
+                        || ohRc != OH_CHECK_PERMISSION_FAILED) {
+                    AdapterLog.i(TAG, what + " own-pkg 2097177 main-deferred retry #"
+                            + attempt + " -> rc=" + retryRc + " ohRc=" + ohRc);
+                    return;
+                }
+                if (attempt < SAME_PKG_BAL_MAIN_MAX_RETRIES) {
+                    rescheduled = postDelayedMain(stepRef[0], SAME_PKG_BAL_MAIN_RETRY_MS);
+                    if (rescheduled) {
+                        return;
+                    }
+                }
+                AdapterLog.w(TAG, what + " own-pkg 2097177 main-deferred exhausted after "
+                        + attempt + " retries -> releasing caller guard");
+            } finally {
+                if (!rescheduled) {
+                    PendingOhLaunchGate.complete(guard, -1);
+                }
+            }
+        };
+        if (!postDelayedMain(stepRef[0], SAME_PKG_BAL_MAIN_RETRY_MS)) {
+            PendingOhLaunchGate.complete(guard, -1);
+            return false;
+        }
+        AdapterLog.i(TAG, what + " own-pkg 2097177 on main Looper -> scheduled non-blocking retry (max="
+                + SAME_PKG_BAL_MAIN_MAX_RETRIES + "x" + SAME_PKG_BAL_MAIN_RETRY_MS + "ms)");
+        return true;
     }
 
     /**
