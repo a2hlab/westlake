@@ -467,15 +467,42 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
         return ActivityManager.START_ABORTED;
     }
 
-    // r5o: Non-blocking main-Looper deferred retry for fire-and-forget same-package
+    // r5o/r5p: Non-blocking main-Looper deferred retry for fire-and-forget same-package
     // starts (requestCode < 0) that hit 2097177 while a sibling trampoline Activity's
     // finish() IPC is still queued behind the main Looper (#774 MacroDroid).
-    // Sleeping synchronously on the main Looper stalls the trampoline's onTerminateScene
-    // beyond the retry window; posting on the main Handler lets SceneBoard reactivate
-    // the parent session while PendingOhLaunchGate keeps the parent session alive if
-    // the parent immediately calls finish().
+    // Progressive 8-step backoff keeps retry #1 fast (40ms) while extending total
+    // coverage to 1990ms (~2.0s) so slow SceneBoard sibling detaches (~1.6s) settle
+    // before the caller's PendingOhLaunchGate window closes.
     static final int SAME_PKG_BAL_MAIN_MAX_RETRIES = 8;
     static final long SAME_PKG_BAL_MAIN_RETRY_MS = 40L;
+    static final long[] SAME_PKG_BAL_MAIN_BACKOFF_MS = new long[] {
+        40L, 80L, 120L, 200L, 250L, 350L, 450L, 500L
+    };
+
+    static long mainBalRetryDelayMs(int nextAttemptIndex) {
+        if (nextAttemptIndex <= 0) {
+            return SAME_PKG_BAL_MAIN_BACKOFF_MS[0];
+        }
+        if (nextAttemptIndex < SAME_PKG_BAL_MAIN_BACKOFF_MS.length) {
+            return SAME_PKG_BAL_MAIN_BACKOFF_MS[nextAttemptIndex];
+        }
+        return SAME_PKG_BAL_MAIN_BACKOFF_MS[SAME_PKG_BAL_MAIN_BACKOFF_MS.length - 1];
+    }
+
+    static IBinder resolveLiveRetryCallerToken(IBinder resultTo) {
+        if (resultTo != null && !PendingOhLaunchGate.isDestroyed(resultTo)) {
+            return resultTo;
+        }
+        try {
+            IBinder fg = LifecycleAdapter.getForegroundToken();
+            if (fg != null && !PendingOhLaunchGate.isDestroyed(fg)) {
+                return fg;
+            }
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "resolveLiveRetryCallerToken: fg lookup threw: " + t);
+        }
+        return resultTo;
+    }
 
     static boolean isOnMainLooper() {
         try {
@@ -542,6 +569,7 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
         final long callerOhTokenAddr = resolveCallerOhTokenAddr(resultTo);
         final PendingOhLaunchGate.Attempt guard =
                 PendingOhLaunchGate.begin(callerOhTokenAddr, true, null);
+        PendingOhLaunchGate.extendDeferredBalGuard(guard);
         final Intent retryIntent = intent != null ? new Intent(intent) : null;
         final int[] attemptRef = new int[] { 0 };
         final Runnable[] stepRef = new Runnable[1];
@@ -550,7 +578,8 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
             try {
                 int attempt = ++attemptRef[0];
                 PendingOhLaunchGate.clearLastStartRc();
-                int retryRc = bridgeStartAbility(retryIntent, resultTo, launchFlags);
+                IBinder effectiveCaller = resolveLiveRetryCallerToken(resultTo);
+                int retryRc = bridgeStartAbility(retryIntent, effectiveCaller, launchFlags);
                 int ohRc = PendingOhLaunchGate.lastStartRc();
                 if (retryRc != ActivityManager.START_PERMISSION_DENIED
                         || ohRc != OH_CHECK_PERMISSION_FAILED) {
@@ -559,7 +588,7 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
                     return;
                 }
                 if (attempt < SAME_PKG_BAL_MAIN_MAX_RETRIES) {
-                    rescheduled = postDelayedMain(stepRef[0], SAME_PKG_BAL_MAIN_RETRY_MS);
+                    rescheduled = postDelayedMain(stepRef[0], mainBalRetryDelayMs(attempt));
                     if (rescheduled) {
                         return;
                     }
@@ -572,12 +601,12 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
                 }
             }
         };
-        if (!postDelayedMain(stepRef[0], SAME_PKG_BAL_MAIN_RETRY_MS)) {
+        if (!postDelayedMain(stepRef[0], mainBalRetryDelayMs(0))) {
             PendingOhLaunchGate.complete(guard, -1);
             return false;
         }
         AdapterLog.i(TAG, what + " own-pkg 2097177 on main Looper -> scheduled non-blocking retry (max="
-                + SAME_PKG_BAL_MAIN_MAX_RETRIES + "x" + SAME_PKG_BAL_MAIN_RETRY_MS + "ms)");
+                + SAME_PKG_BAL_MAIN_MAX_RETRIES + ", progressive ~1990ms)");
         return true;
     }
 

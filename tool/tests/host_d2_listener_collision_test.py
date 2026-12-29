@@ -292,7 +292,7 @@ def main():
                     'D2LC14_CLOSED_SOCKET':'closed socket rejected before local service dispatch',
                     'D2LC1_BIND_TYPE':'collision retry reaches publication','D2LC2_NO_RETRY':'collision retry reaches publication',
                     'D2LC3_FOREIGN_UID':'untrusted peer slept','D2LC4_SHARED_UID':'shared UID strictly verified once, no UID fallback',
-                    'D2LC5_FALSE_SUCCESS':'failure has no false publication/listener','D2LC6_NO_STOP':'stop before scheduleExit',
+                    'D2LC5_FALSE_SUCCESS':'failure has no false publication/listener','D2LC6_NO_STOP':'stop before scheduleSuicide',
                     'D2LC7_NO_ACCEPT_HANGUP':'stop unbound address before process exit','D2LC8_PROOF_ORDER':'timeout/unknown must reject publication',
                     'D2LC9_ENTRY_GATE':'exact production admission rejection','D2LC10_DROP_DEFERRED':'retirement closes asynchronous publication socket','D2LC11_LATE_BIND':'retirement rechecked after manager wait','D2LC12_EARLY_RETIRE':'retirement closes asynchronous publication socket',
                 }[name]
