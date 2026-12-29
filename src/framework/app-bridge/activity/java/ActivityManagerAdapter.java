@@ -1289,12 +1289,16 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         logStub("setProcessStateSummary", "No OH equivalent");
     }
 
-    // [STUB] getHistoricalProcessStartReasons
+    // [BRIDGED] getHistoricalProcessStartReasons -> empty list (OH keeps no start history)
     @Override
     public ParceledListSlice<ApplicationStartInfo> getHistoricalProcessStartReasons(
             String packageName, int maxNum, int userId) throws RemoteException {
-        logStub("getHistoricalProcessStartReasons", "No OH equivalent");
-        return null;
+        // OH keeps no per-process start history; mirror getHistoricalProcessExitReasons
+        // by returning an empty ParceledListSlice instead of null so callers iterating
+        // ApplicationStartInfo (e.g. API-35/37 startup telemetry) never crash with NPE.
+        logBridged("getHistoricalProcessStartReasons",
+                packageName + " -> empty (OH keeps no start history)");
+        return ParceledListSlice.emptyList();
     }
 
     // setApplicationStartInfoCompleteListener was replaced in AOSP 17 by
