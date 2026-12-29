@@ -1974,7 +1974,7 @@ public final class AndroidPackageResolver {
                     + inApk + ", device supports " + java.util.Arrays.toString(abis));
         }
         if (cacheKey != null) {
-            if (sApkZipAbiCache.size() >= 256) sApkZipAbiCache.clear();
+            if (sApkZipAbiCache.size() >= 4096) sApkZipAbiCache.clear();
             sApkZipAbiCache.put(cacheKey, matched != null ? matched : NO_ZIP_ABI);
         }
         return matched;
@@ -2117,7 +2117,7 @@ public final class AndroidPackageResolver {
             findSplitsBesideBase(apkPath, d);
         }
         boolean redactLog = (route.d2() || route.admitted()) && d.uid != android.os.Process.myUid();
-        AdapterLog.i(TAG, "[RESOLVE] device paths " + pkgName + ": uid=" + d.uid
+        AdapterLog.d(TAG, "[RESOLVE] device paths " + pkgName + ": uid=" + d.uid
                 + " dataDir=" + (redactLog ? "<redacted>" : d.dataDir)
                 + " nativeLibraryDir=" + (redactLog ? "<redacted>" : d.nativeLibraryDir)
                 + " abi=" + d.primaryCpuAbi + " (" + abiSource + ")"

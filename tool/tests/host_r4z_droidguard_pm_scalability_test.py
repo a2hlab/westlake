@@ -431,6 +431,8 @@ public class GmsPackageQueries {
         public List<String> visibleNames() { return new ArrayList<>(fixtureNames); }
         public void requireSnapshotCurrent() { snapshotChecks++; }
     }
+    public static View enterInstalledCatalogueScope(View view) { return null; }
+    public static void exitInstalledCatalogueScope(View previous) {}
 }""",
     "adapter/packagemanager/PackageInfoBuilder.java": "package adapter.packagemanager; import android.content.pm.PackageInfo; public class PackageInfoBuilder { public static PackageInfo fromBundleInfo(String j, PackageManagerAdapter.PackageReadRoute r) { return null; } }",
     "adapter/packagemanager/AndroidPackageResolver.java": """package adapter.packagemanager;

@@ -584,6 +584,15 @@ public class AppSchedulerBridge {
             } catch (Throwable t) {
                 AdapterLog.e(TAG, "[keystore] software AndroidKeyStore not installed", t);
             }
+            // 2d. Point Mesa's disk shader cache at this app's own writable cache directory
+            //     before any HWUI/EGL/OpenGL/Flutter/Unity thread initializes (OH libEGL_mesa.so
+            //     otherwise defaults to /data/storage/el2/base/cache/ and disables disk caching
+            //     with EACCES in Android app processes).
+            try {
+                AdapterLog.d(TAG, "[mesa-cache] " + MesaShaderCacheEnv.configureAtBind(appInfo.dataDir));
+            } catch (Throwable t) {
+                AdapterLog.w(TAG, "[mesa-cache] shader cache env setup skipped", t);
+            }
 
             // 2. Build Android Configuration from OH key/value + display snapshot.
             // Inlined to avoid PathClassLoader cross-class resolution issue

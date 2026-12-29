@@ -1463,6 +1463,13 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         // never lending the host's privileged single-record BMS IPC.
         if (GmsPackageQueries.remotePeerRecordCandidate(route))
             return GmsPackageQueries.admittedRemotePeerRecord(packageName, route);
+        // Scoped local core getInstalledPackages snapshot: serves foreign entries from the already-
+        // fetched GmsBmsCatalogue snapshot while getInstalledPackages re-verifies the entire
+        // catalogue via view.requireSnapshotCurrent() before returning.
+        if (GmsPackageQueries.installedCatalogueRecordCandidate(route)) {
+            BmsMinimalPackageRecord scoped = GmsPackageQueries.installedCatalogueRecord(packageName, route);
+            if (scoped != null) return scoped;
+        }
         return readAdmittedPackageMinimalRecord(packageName, route.admitted());
     }
 
@@ -1676,22 +1683,27 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
                 Thread[] workers = new Thread[threads];
                 for (int t = 0; t < threads; t++) {
                     workers[t] = new Thread(() -> {
-                        int idx;
-                        while (workerFailure.get() == null
-                                && (idx = nextIdx.getAndIncrement()) < visibleNames.size()) {
-                            try {
-                                String pkg = visibleNames.get(idx);
-                                PackageInfo pi = AndroidPackageResolver.getPackageInfo(pkg, (int) flags, route);
-                                if (pi == null) {
-                                    workerFailure.compareAndSet(null,
-                                            new IllegalStateException("Admitted package metadata unavailable"));
+                        GmsPackageQueries.View prevScope = GmsPackageQueries.enterInstalledCatalogueScope(view);
+                        try {
+                            int idx;
+                            while (workerFailure.get() == null
+                                    && (idx = nextIdx.getAndIncrement()) < visibleNames.size()) {
+                                try {
+                                    String pkg = visibleNames.get(idx);
+                                    PackageInfo pi = AndroidPackageResolver.getPackageInfo(pkg, (int) flags, route);
+                                    if (pi == null) {
+                                        workerFailure.compareAndSet(null,
+                                                new IllegalStateException("Admitted package metadata unavailable"));
+                                        return;
+                                    }
+                                    resolved[idx] = pi;
+                                } catch (RuntimeException ex) {
+                                    workerFailure.compareAndSet(null, ex);
                                     return;
                                 }
-                                resolved[idx] = pi;
-                            } catch (RuntimeException ex) {
-                                workerFailure.compareAndSet(null, ex);
-                                return;
                             }
+                        } finally {
+                            GmsPackageQueries.exitInstalledCatalogueScope(prevScope);
                         }
                     }, "PmInstalledWarm-" + t);
                     workers[t].setDaemon(true);
@@ -1707,20 +1719,25 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
                 RuntimeException err = workerFailure.get();
                 if (err != null) throw err;
             }
-            for (int i = 0; i < visibleNames.size(); i++) {
-                String name = visibleNames.get(i);
-                PackageInfo info = resolved[i] != null
-                        ? resolved[i] : AndroidPackageResolver.getPackageInfo(name, (int) flags, route);
-                if (info == null) throw new IllegalStateException("Admitted package metadata unavailable");
-                GmsBmsCatalogue.Entry entry = view.entries.get(name);
-                if (info.applicationInfo != null) {
-                    info.applicationInfo.enabled = entry.enabled;
-                    if (info.applicationInfo.uid < 0 && entry.identity != null && entry.identity.uid >= 0) {
-                        info.applicationInfo.uid = entry.identity.uid;
+            GmsPackageQueries.View prevScope = GmsPackageQueries.enterInstalledCatalogueScope(view);
+            try {
+                for (int i = 0; i < visibleNames.size(); i++) {
+                    String name = visibleNames.get(i);
+                    PackageInfo info = resolved[i] != null
+                            ? resolved[i] : AndroidPackageResolver.getPackageInfo(name, (int) flags, route);
+                    if (info == null) throw new IllegalStateException("Admitted package metadata unavailable");
+                    GmsBmsCatalogue.Entry entry = view.entries.get(name);
+                    if (info.applicationInfo != null) {
+                        info.applicationInfo.enabled = entry.enabled;
+                        if (info.applicationInfo.uid < 0 && entry.identity != null && entry.identity.uid >= 0) {
+                            info.applicationInfo.uid = entry.identity.uid;
+                        }
                     }
+                    info.firstInstallTime = entry.identity.installTime; info.lastUpdateTime = entry.identity.updateTime;
+                    result.add(info);
                 }
-                info.firstInstallTime = entry.identity.installTime; info.lastUpdateTime = entry.identity.updateTime;
-                result.add(info);
+            } finally {
+                GmsPackageQueries.exitInstalledCatalogueScope(prevScope);
             }
             if (AndroidPackageResolver.canResolve(AndroidPackageResolver.PLATFORM_PACKAGE, route)) {
                 PackageInfo platform = AndroidPackageResolver.getPackageInfo(AndroidPackageResolver.PLATFORM_PACKAGE, (int) flags, route);
