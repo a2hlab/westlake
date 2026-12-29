@@ -71,7 +71,7 @@
  namespace {
  constexpr const char* BMS_KEY = "KEY";
  constexpr const char* BMS_VALUE = "VALUE";
-@@ -39,6 +96,756 @@
+@@ -39,6 +96,767 @@
  constexpr int32_t RETRY_INTERVAL = 500; // 500ms
  constexpr const char* INTEGRITY_CHECK = "PRAGMA integrity_check";
  constexpr const char* CHECK_OK = "ok";
@@ -614,8 +614,7 @@
 +        return restoreError;
 +    }
 +    const bool resume = binding.IsPending();
-+    const bool healthy = unreplacedPrimary != nullptr || ((resume || emptyPending) && binding.IsHealthy());
-+    const char *pendingPrefix = healthy ? HEALTHY_PENDING_PREFIX : RESTORE_PENDING_PREFIX;
++    bool healthy = unreplacedPrimary != nullptr || ((resume || emptyPending) && binding.IsHealthy());
 +    const int marker = hasNativeMarker ? openat(dir, BUNDLE_RESTORING, readFlags) : -1;
 +    const int primary = openat(dir, BUNDLE_PRIMARY, readFlags);
 +    ScopeGuard closeFiles([=] {
@@ -652,6 +651,18 @@
 +        return NativeRdb::E_OK;
 +    }
 +    const auto proof = hasPending ? ReadBundleRestoreProofFd(pending) : std::string();
++    // If foundation crashed between publishing BUNDLE_RESTORE_PENDING and finishing a normal
++    // open of an already-bound healthy primary, unreplacedPrimary is nullptr on restart even
++    // though native repair never started (!hasNativeMarker), primary inode matches the completed
++    // healthy binding, and pending proof equals the bound digest. Row-level SHA-256 verification
++    // below still validates all rows (including active WAL) before clearing pending.
++    if (!healthy && !emptyPending && hasPending && !hasNativeMarker &&
++        binding.complete && binding.IsBound() && binding.IsHealthy() &&
++        binding.Matches(primaryEntry) && IsRestoreDigest(binding.digest) &&
++        proof == binding.digest) {
++        healthy = true;
++    }
++    const char *pendingPrefix = healthy ? HEALTHY_PENDING_PREFIX : RESTORE_PENDING_PREFIX;
 +    // Pending and uncompleted bound records both require the exact digest.
 +    // A legacy identity-only bound record cannot prove the recovered rows.
 +    if (resume && (!binding.Matches(primaryEntry) || binding.digest.empty())) {
@@ -828,7 +839,7 @@
  const std::unordered_map<int32_t, int32_t> RDB_ERR_MAP = {
      {NativeRdb::E_OK, ERR_OK},
      {NativeRdb::E_NOT_SELECT, ERR_APPEXECFWK_DB_SQL_MUST_BE_QUERY_STATEMENT},
-@@ -73,6 +880,55 @@
+@@ -73,6 +891,55 @@
  };
  }
  
@@ -884,7 +895,8 @@
  std::mutex RdbDataManager::restoreRdbMapMutex_;
  std::unordered_map<std::string, std::mutex> RdbDataManager::restoreRdbMap_;
  
-@@ -113,11 +969,151 @@
+@@ -112,12 +979,152 @@
+ 
  ErrCode RdbDataManager::GetRdbStoreFromNative()
  {
 +#ifdef OH_ADAPTER_ANDROID
@@ -1036,7 +1048,7 @@
      rdbStoreConfig.SetHaMode(NativeRdb::HAMode::MAIN_REPLICA);
      // for check db exist or not
      bool isNewDb = false;
-@@ -132,10 +1128,21 @@
+@@ -132,10 +1139,21 @@
      }
      int32_t errCode = NativeRdb::E_OK;
      BmsRdbOpenCallback bmsRdbOpenCallback(bmsRdbConfig_);
@@ -1062,7 +1074,7 @@
      if (rdbStore_ == nullptr) {
          APP_LOGE("GetRdbStore failed, errCode:%{public}d", errCode);
          SendDbErrorEvent(bmsRdbConfig_.dbName, static_cast<int32_t>(DB_OPERATION_TYPE::OPEN), errCode);
-@@ -146,20 +1153,92 @@
+@@ -146,20 +1164,92 @@
      }
      CheckSystemSizeAndHisysEvent(bmsRdbConfig_.dbPath, bmsRdbConfig_.dbName);
      bool isNeedRebuildDb = false;
@@ -1156,7 +1168,7 @@
          if (restoreRet != NativeRdb::E_OK) {
              APP_LOGE("rdb restore failed ret:%{public}d", restoreRet);
          } else {
-@@ -169,13 +1248,40 @@
+@@ -169,13 +1259,40 @@
          SendDbErrorEvent(bmsRdbConfig_.dbName, static_cast<int32_t>(DB_OPERATION_TYPE::REBUILD), rebuildCode);
          return restoreRet;
      }
@@ -1197,7 +1209,7 @@
          result = GetRdbStoreFromNative();
      }
      auto it = RDB_ERR_MAP.find(result);
-@@ -185,12 +1291,64 @@
+@@ -185,12 +1302,64 @@
          result = ERR_APPEXECFWK_INSTALL_INTERNAL_ERROR;
      }
  
@@ -1262,7 +1274,7 @@
  void RdbDataManager::CheckSystemSizeAndHisysEvent(const std::string &path, const std::string &fileName)
  {
      if (!CheckIsSatisfyTime()) {
-@@ -224,7 +1382,12 @@
+@@ -224,7 +1393,12 @@
  {
      APP_LOGD("InsertData start");
      ErrCode ret = ERR_OK;
@@ -1275,7 +1287,7 @@
      if (rdbStore == nullptr) {
          APP_LOGE("RdbStore is null");
          return false;
-@@ -242,7 +1405,12 @@
+@@ -242,7 +1416,12 @@
  {
      APP_LOGD("InsertData start");
      ErrCode ret = ERR_OK;
@@ -1288,7 +1300,7 @@
      if (rdbStore == nullptr) {
          APP_LOGE("RdbStore is null");
          return ret;
-@@ -259,7 +1427,12 @@
+@@ -259,7 +1438,12 @@
  {
      APP_LOGD("InsertData start");
      ErrCode ret = ERR_OK;
@@ -1301,7 +1313,7 @@
      if (rdbStore == nullptr) {
          APP_LOGE("RdbStore is null");
          return false;
-@@ -274,7 +1447,12 @@
+@@ -274,7 +1458,12 @@
  {
      APP_LOGD("BatchInsert start");
      ErrCode ret = ERR_OK;
@@ -1314,7 +1326,7 @@
      if (rdbStore == nullptr) {
          APP_LOGE("RdbStore is null");
          return false;
-@@ -287,7 +1465,12 @@
+@@ -287,7 +1476,12 @@
  {
      APP_LOGD("UpdateData start");
      ErrCode ret = ERR_OK;
@@ -1327,7 +1339,7 @@
      if (rdbStore == nullptr) {
          APP_LOGE("RdbStore is null");
          return false;
-@@ -308,7 +1491,12 @@
+@@ -308,7 +1502,12 @@
  {
      APP_LOGD("UpdateData start");
      ErrCode ret = ERR_OK;
@@ -1340,7 +1352,7 @@
      if (rdbStore == nullptr) {
          APP_LOGE("RdbStore is null");
          return false;
-@@ -327,7 +1515,12 @@
+@@ -327,7 +1526,12 @@
  {
      APP_LOGD("UpdateOrInsertData start");
      ErrCode ret = ERR_OK;
@@ -1353,7 +1365,7 @@
      if (rdbStore == nullptr) {
          APP_LOGE("RdbStore is null");
          return false;
-@@ -351,7 +1544,12 @@
+@@ -351,7 +1555,12 @@
  {
      APP_LOGD("DeleteData start");
      ErrCode ret = ERR_OK;
@@ -1366,7 +1378,7 @@
      if (rdbStore == nullptr) {
          APP_LOGE("RdbStore is null");
          return false;
-@@ -367,7 +1565,12 @@
+@@ -367,7 +1576,12 @@
  bool RdbDataManager::DeleteData(const NativeRdb::AbsRdbPredicates &absRdbPredicates)
  {
      ErrCode ret = ERR_OK;
@@ -1379,7 +1391,7 @@
      if (rdbStore == nullptr) {
          APP_LOGE("RdbStore is null");
          return false;
-@@ -438,6 +1641,11 @@
+@@ -438,6 +1652,11 @@
  
  bool RdbDataManager::QueryAllData(std::map<std::string, std::string> &datas)
  {
@@ -1391,7 +1403,7 @@
      APP_LOGD("QueryAllData start");
      ErrCode ret = ERR_OK;
      auto rdbStore = GetRdbStore(ret);
-@@ -447,14 +1655,65 @@
+@@ -447,14 +1666,65 @@
      }
  
      NativeRdb::AbsRdbPredicates absRdbPredicates(bmsRdbConfig_.tableName);
@@ -1433,10 +1445,10 @@
 +        }
 +    }
 +#endif
-     if (absSharedResultSet == nullptr) {
++    if (absSharedResultSet == nullptr) {
 +        absSharedResultSet = rdbStore->QueryByStep(absRdbPredicates, std::vector<std::string>());
 +    }
-+    if (absSharedResultSet == nullptr) {
+     if (absSharedResultSet == nullptr) {
          APP_LOGE("absSharedResultSet failed");
          return false;
      }
@@ -1459,7 +1471,7 @@
          APP_LOGE("GoToFirstRow failed");
          return false;
      }
-@@ -473,8 +1732,9 @@
+@@ -473,8 +1743,9 @@
          }
  
          datas.emplace(key, value);
@@ -1471,7 +1483,7 @@
  }
  
  bool RdbDataManager::CreateTable()
-@@ -489,7 +1749,12 @@
+@@ -489,7 +1760,12 @@
          createTableSql = bmsRdbConfig_.createTableSql;
      }
      ErrCode ret = ERR_OK;
@@ -1484,7 +1496,7 @@
      if (rdbStore == nullptr) {
          APP_LOGE("RdbStore is null");
          return false;
-@@ -511,7 +1776,12 @@
+@@ -511,7 +1787,12 @@
  bool RdbDataManager::ExecuteSql()
  {
      ErrCode ret = ERR_OK;

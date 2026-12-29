@@ -1,0 +1,13 @@
+--- a/frameworks/base/core/java/android/app/ContextImpl.java
++++ b/frameworks/base/core/java/android/app/ContextImpl.java
+@@ -1272,6 +1272,10 @@
+             if (mFilesDir == null) {
+                 mFilesDir = new File(getDataDir(), "files");
+             }
++            if (d2StorageEnabled() && !isDeviceProtectedStorage() && isRedactedGmsPlaceholder()
++                    && "/nonexistent/redacted/com.google.android.gms/files".equals(mFilesDir.getPath())) {
++                return mFilesDir;
++            }
+             checkD2StoragePath(mFilesDir);
+             return ensurePrivateDirExists(mFilesDir);
+         }
