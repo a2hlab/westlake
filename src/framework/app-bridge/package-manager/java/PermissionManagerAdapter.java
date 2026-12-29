@@ -208,6 +208,18 @@ public final class PermissionManagerAdapter extends Binder
 
     @Override
     public PermissionGroupInfo getPermissionGroupInfo(String groupName, int flags) {
+        if (groupName != null && !groupName.isEmpty()) {
+            try {
+                PermissionGroupInfo platform =
+                        PlatformPermissionGroups.permissionGroupInfo(groupName, flags);
+                if (platform != null) {
+                    return platform;
+                }
+            } catch (RuntimeException | LinkageError groupUnavailable) {
+                AdapterLog.w(TAG, "getPermissionGroupInfo(" + groupName
+                        + ") platform lookup failed: " + groupUnavailable);
+            }
+        }
         logHonest("getPermissionGroupInfo " + groupName);
         return null;  // AOSP semantics: unknown group -> null
     }

@@ -417,7 +417,9 @@ public class IntentWantConverter {
                 || "android.settings.CHANNEL_NOTIFICATION_SETTINGS".equals(a)
                 || "android.settings.IGNORE_BATTERY_OPTIMIZATION_SETTINGS".equals(a)
                 || "android.settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS".equals(a)
-                || "android.settings.ACCESSIBILITY_SETTINGS".equals(a)) {
+                || "android.settings.ACCESSIBILITY_SETTINGS".equals(a)
+                || "android.settings.ADD_ACCOUNT_SETTINGS".equals(a)
+                || "android.settings.SYNC_SETTINGS".equals(a)) {
             // r5i/r5k: OH Settings exposes MainAbility explicitly without Android
             // settings sub-page implicit skills (prevents ActivityNotFoundException
             // on Whoscall, The Weather Channel & Android onboarding settings intents).
