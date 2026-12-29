@@ -20,6 +20,7 @@ final class PendingOhLaunchGate {
     static final String WANT_LAUNCH_ID = "__android_trampoline_launch_id";
     private static final long START_WINDOW_MS = 2000;
     private static final long SAME_APP_TIMEOUT_MS = 1500;
+    private static final long DEFERRED_BAL_TIMEOUT_MS = 2200;
     private static final long CROSS_APP_TIMEOUT_MS = 500;
     private static final long CLOSE_RETRY_MS = 50;
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -56,6 +57,7 @@ final class PendingOhLaunchGate {
         private long started = SystemClock.uptimeMillis();
         private final boolean sameApp;
         private final String launchId;
+        private long timeoutMs;
         private boolean replied;
         private boolean observed;
         private boolean expired;
@@ -64,6 +66,7 @@ final class PendingOhLaunchGate {
             this.caller = caller;
             this.sameApp = sameApp;
             this.launchId = launchId;
+            this.timeoutMs = sameApp ? SAME_APP_TIMEOUT_MS : CROSS_APP_TIMEOUT_MS;
         }
 
         private boolean waiting() {
@@ -71,7 +74,7 @@ final class PendingOhLaunchGate {
         }
 
         private long deadline() {
-            return caller.finishTime + (sameApp ? SAME_APP_TIMEOUT_MS : CROSS_APP_TIMEOUT_MS);
+            return caller.finishTime + timeoutMs;
         }
     }
 
@@ -115,6 +118,21 @@ final class PendingOhLaunchGate {
             postTimer(caller);
         }
         return attempt;
+    }
+
+    /**
+     * r5p: Extend ONLY an active deferred own-package BAL retry guard to cover the
+     * progressive 1,990 ms main-Looper retry window without changing the ordinary
+     * 1,500 ms same-app trampoline timeout contract.
+     */
+    static synchronized void extendDeferredBalGuard(Attempt attempt) {
+        if (attempt == null || !attempt.sameApp) return;
+        attempt.timeoutMs = Math.max(attempt.timeoutMs, DEFERRED_BAL_TIMEOUT_MS);
+        Caller caller = attempt.caller;
+        if (caller.close != null && !caller.claimed.get() && caller.timer != null) {
+            MAIN.removeCallbacks(caller.timer);
+            postTimer(caller);
+        }
     }
 
     static synchronized void complete(Attempt attempt, int rc) {

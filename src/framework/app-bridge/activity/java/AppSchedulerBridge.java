@@ -2330,25 +2330,22 @@ public class AppSchedulerBridge {
     }
 
     /**
-     * [BRIDGED] ScheduleTerminateApplication -> IApplicationThread.scheduleExit
+     * [BRIDGED] ScheduleTerminateApplication -> IApplicationThread.scheduleSuicide
      *
-     * OH requests app process termination.
-     * Android uses scheduleExit() or scheduleSuicide().
+     * OH requests app process termination. Always uses scheduleSuicide() because
+     * AOSP 17's main Looper is non-quittable (scheduleExit throws
+     * IllegalStateException: "Main thread not allowed to quit.").
      */
     public void onScheduleTerminateApplication(boolean isLastProcess) {
-        logBridged("ScheduleTerminateApplication", "-> IApplicationThread.scheduleExit");
+        logBridged("ScheduleTerminateApplication", "-> IApplicationThread.scheduleSuicide");
         try {
             SameAppSubProcessManager.terminateAllChildren();
         } catch (Throwable ignored) {
         }
         try {
-            if (isLastProcess) {
-                invokeApplicationThread("scheduleSuicide", null, null);
-            } else {
-                invokeApplicationThread("scheduleExit", null, null);
-            }
+            invokeApplicationThread("scheduleSuicide", null, null);
         } catch (Exception e) {
-            AdapterLog.e(TAG, "Failed to schedule exit", e);
+            AdapterLog.e(TAG, "Failed to schedule suicide", e);
         }
     }
 

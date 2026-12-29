@@ -438,6 +438,8 @@ def run_suite(
             "        LAST_START_RC = rc;\n"
             "        if (attempt != null) { COMPLETE_COUNT++; ACTIVE_GUARDS.remove(attempt); }\n"
             "    }\n"
+            "    static boolean isDestroyed(android.os.IBinder tok) { return false; }\n"
+            "    static void extendDeferredBalGuard(Attempt attempt) {}\n"
             "}\n"
         )
         (base / "adapter/activity/AtmR5oProd.java").write_text(

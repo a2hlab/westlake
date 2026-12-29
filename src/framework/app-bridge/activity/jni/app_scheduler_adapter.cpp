@@ -334,13 +334,15 @@ void AppSchedulerAdapter::stopD2Listener()
 void AppSchedulerAdapter::ScheduleTerminateApplication(bool isLastProcess)
 {
     stopD2Listener();
-    ALOGI("[BRIDGED] ScheduleTerminateApplication(isLastProcess=%{public}d) -> scheduleExit/scheduleSuicide",
+    // r5p: AOSP 17's main Looper is created with quitAllowed=false, so calling
+    // IApplicationThread.scheduleExit() unconditionally crashes with
+    // IllegalStateException("Main thread not allowed to quit.") (#443 HKeMobility,
+    // #259 Holy Quran, #588 VICQ). Always route OHOS process termination to
+    // scheduleSuicide() after D2/subprocess cleanup so the process exits cleanly.
+    ALOGI("[BRIDGED] ScheduleTerminateApplication(isLastProcess=%{public}d) -> scheduleSuicide",
           isLastProcess);
-    if (isLastProcess) {
-        callJavaMethod("scheduleSuicide", "()V");
-    } else {
-        callJavaMethod("scheduleExit", "()V");
-    }
+    (void)isLastProcess;
+    callJavaMethod("scheduleSuicide", "()V");
 }
 
 void AppSchedulerAdapter::ScheduleProcessSecurityExit()
