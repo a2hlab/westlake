@@ -34,6 +34,66 @@ final class GmsPackageQueries {
     private static final int OH_BASE_USER_RANGE = 200000;
     /** Tracks foreign core packages already pre-warmed into FOREIGN_CACHE to skip redundant prewarm-only IPCs. */
     private static final Set<String> PREWARMED_FOREIGN_CORES = java.util.concurrent.ConcurrentHashMap.newKeySet();
+    /**
+     * Strictly thread-scoped local core catalogue snapshot active ONLY inside
+     * {@link PackageManagerAdapter#getInstalledPackages} (and its worker threads) before
+     * {@link View#requireSnapshotCurrent()} re-verifies the full catalogue.
+     */
+    private static final ThreadLocal<View> INSTALLED_CATALOGUE_SCOPE = new ThreadLocal<>();
+
+    static View enterInstalledCatalogueScope(View view) {
+        View previous = INSTALLED_CATALOGUE_SCOPE.get();
+        if (view != null && view.complete && !view.remote && view.self != null
+                && view.self.uid == Process.myUid() && core(view.self.packageName)) {
+            INSTALLED_CATALOGUE_SCOPE.set(view);
+        }
+        return previous;
+    }
+
+    static void exitInstalledCatalogueScope(View previous) {
+        if (previous == null) {
+            INSTALLED_CATALOGUE_SCOPE.remove();
+        } else {
+            INSTALLED_CATALOGUE_SCOPE.set(previous);
+        }
+    }
+
+    static boolean installedCatalogueRecordCandidate(PackageManagerAdapter.PackageReadRoute route) {
+        return route != null && route.admitted() && !route.hasTargetUser()
+                && INSTALLED_CATALOGUE_SCOPE.get() != null
+                && android.os.Binder.getCallingUid() == Process.myUid()
+                && android.os.Binder.getCallingPid() == Process.myPid()
+                && adapter.activity.D2OperationPermission.authenticatedPackage() == null;
+    }
+
+    static BmsMinimalPackageRecord installedCatalogueRecord(
+            String packageName, PackageManagerAdapter.PackageReadRoute route) {
+        if (packageName == null || packageName.isEmpty() || !installedCatalogueRecordCandidate(route)) {
+            return null;
+        }
+        View view = INSTALLED_CATALOGUE_SCOPE.get();
+        if (view == null || !view.complete || view.remote || view.m403Enabled != route.m403()
+                || view.self == null || view.self.uid != Process.myUid()
+                || !core(view.self.packageName) || view.self.packageName.equals(packageName)) {
+            return null;
+        }
+        GmsBmsCatalogue.Entry entry = view.entries.get(packageName);
+        if (entry == null || entry.identity == null || !packageName.equals(entry.identity.packageName)) {
+            return null;
+        }
+        int expectedUser = Process.myUid() / OH_BASE_USER_RANGE;
+        if (entry.identity.uid < 0 || entry.identity.uid / OH_BASE_USER_RANGE != expectedUser
+                || entry.versionCode < 0 || entry.versionCode > 0xffffffffL) {
+            return null;
+        }
+        String path = entry.identity.codePath;
+        if (path == null || !path.startsWith("/") || path.indexOf('\0') >= 0
+                || !java.nio.file.Path.of(path).normalize().toString().equals(path)) {
+            return null;
+        }
+        return new BmsMinimalPackageRecord(
+                BmsMinimalPackageRecord.Status.PRESENT, entry.identity, entry.enabled, entry.versionCode);
+    }
     private static final class ForeignCoreAbsentException extends IllegalStateException {
         private static final long serialVersionUID = 1L;
         ForeignCoreAbsentException() { super("Foreign core installation unverified"); }
