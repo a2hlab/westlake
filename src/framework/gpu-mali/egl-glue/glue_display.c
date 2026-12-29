@@ -137,6 +137,75 @@ EGLAPI EGLDisplay EGLAPIENTRY eglGetPlatformDisplayEXT(EGLenum platform, void *n
 //       render_service Mesa EGL composite cleanly (zero format_0xe drops).
 // ---------------------------------------------------------------------------
 #define GLUE_MAX_CONFIGS 256
+#define GLUE_MAX_ATTRIB_INTS 256
+
+#ifndef EGL_RECORDABLE_ANDROID
+#define EGL_RECORDABLE_ANDROID 0x3142
+#endif
+#ifndef EGL_FRAMEBUFFER_TARGET_ANDROID
+#define EGL_FRAMEBUFFER_TARGET_ANDROID 0x3147
+#endif
+
+static int glue_is_android_bool_config_attrib(EGLint attr)
+{
+    return attr == EGL_RECORDABLE_ANDROID || attr == EGL_FRAMEBUFFER_TARGET_ANDROID;
+}
+
+static int glue_is_valid_egl_bool_or_dont_care(EGLint val)
+{
+    return val == EGL_TRUE || val == EGL_FALSE || val == EGL_DONT_CARE;
+}
+
+// r5q: Android callers (MediaCodec surface encoders, video editors such as
+// Alight Motion) pass EGL_RECORDABLE_ANDROID (0x3142) or
+// EGL_FRAMEBUFFER_TARGET_ANDROID (0x3147) to eglChooseConfig.  The OH Mali/Mesa
+// EGL driver does not advertise those Android-specific config attributes and
+// returns EGL_BAD_ATTRIBUTE (0x3004).  Strip them ONLY when their values are
+// legal (EGL_TRUE / EGL_FALSE / EGL_DONT_CARE) so genuinely invalid attribute
+// values still surface EGL_BAD_ATTRIBUTE.
+static const EGLint *glue_filter_android_config_attribs(const EGLint *attrib_list,
+                                                        EGLint *scratch,
+                                                        size_t scratch_cap)
+{
+    size_t i;
+    size_t out = 0;
+    int stripped = 0;
+
+    if (attrib_list == NULL || scratch == NULL || scratch_cap < 2) {
+        return attrib_list;
+    }
+
+    for (i = 0; i + 1 < scratch_cap; i += 2) {
+        EGLint attr = attrib_list[i];
+        EGLint val;
+        if (attr == EGL_NONE) {
+            break;
+        }
+        val = attrib_list[i + 1];
+        if (glue_is_android_bool_config_attrib(attr)) {
+            if (!glue_is_valid_egl_bool_or_dont_care(val)) {
+                return attrib_list;
+            }
+            stripped++;
+        }
+    }
+    if (stripped == 0 || i + 1 >= scratch_cap || attrib_list[i] != EGL_NONE) {
+        return attrib_list;
+    }
+
+    for (i = 0; attrib_list[i] != EGL_NONE; i += 2) {
+        EGLint attr = attrib_list[i];
+        EGLint val = attrib_list[i + 1];
+        if (glue_is_android_bool_config_attrib(attr)) {
+            continue;
+        }
+        scratch[out++] = attr;
+        scratch[out++] = val;
+    }
+    scratch[out] = EGL_NONE;
+    GLUE_LOGI("r5q: stripped %d Android EGL config attrib(s) in eglChooseConfig", stripped);
+    return scratch;
+}
 
 static int glue_is_uncompositable_lowbit_window_config(EGLDisplay dpy, EGLConfig cfg)
 {
@@ -294,12 +363,15 @@ EGLAPI EGLBoolean EGLAPIENTRY eglChooseConfig(EGLDisplay dpy, const EGLint *attr
 {
     fn_chooseConfig_t fn = (fn_chooseConfig_t)g_mali_slots[GLUE_SLOT_eglChooseConfig];
     EGLConfig all[GLUE_MAX_CONFIGS];
+    EGLint filtered[GLUE_MAX_ATTRIB_INTS];
+    const EGLint *eff_attribs = glue_filter_android_config_attribs(
+            attrib_list, filtered, sizeof(filtered) / sizeof(filtered[0]));
     EGLint total = 0;
 
-    if (num_config == NULL || glue_attribs_exclude_window(attrib_list)) {
-        return fn(dpy, attrib_list, configs, config_size, num_config);
+    if (num_config == NULL || glue_attribs_exclude_window(eff_attribs)) {
+        return fn(dpy, eff_attribs, configs, config_size, num_config);
     }
-    if (!fn(dpy, attrib_list, all, GLUE_MAX_CONFIGS, &total)) {
+    if (!fn(dpy, eff_attribs, all, GLUE_MAX_CONFIGS, &total)) {
         return EGL_FALSE;
     }
     if (total <= 0) {
