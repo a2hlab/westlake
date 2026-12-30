@@ -616,6 +616,26 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // device-identifier / phone-number denial (-1) and privileged mutator rejection.
             case "legacy_permission":
                 return getAdapterBinder("adapter.packagemanager.LegacyPermissionManagerAdapter");
+            // r5x: Context.VIBRATOR_MANAGER_SERVICE ("vibrator_manager"). Android 12-17
+            // haptics manager; honest 0-vibrator baseline with fail-closed privileged APIs.
+            case "vibrator_manager":
+                return getAdapterBinder("adapter.vibrator.VibratorManagerAdapter");
+            // r5x: Context.APP_FUNCTION_SERVICE ("app_function"). Android 16-17
+            // AppFunctionManager; honest disabled/empty baseline with cross-user & foreign denial.
+            case "app_function":
+                return getAdapterBinder("adapter.appfunctions.AppFunctionManagerAdapter");
+            // r5x: GraphicsStatsService ("graphicsstats"). HardwareRenderer queries
+            // IGraphicsStats on GPU init; validates own package & returns null gracefully.
+            case "graphicsstats":
+                return getAdapterBinder("adapter.graphics.GraphicsStatsAdapter");
+            // r5x: ProfilingServiceManager ("profiling_service"). Android 15-17
+            // ProfilingManager; immediately resolves requests with ERROR_UNKNOWN & denies system APIs.
+            case "profiling_service":
+                return getAdapterBinder("adapter.profiling.ProfilingServiceAdapter");
+            // r5x: Context.PROTOLOG_CONFIGURATION_SERVICE ("protolog_configuration").
+            // Bounded in-process client tracking; eliminates ProtoLogConfigurationClient ERROR logs.
+            case "protolog_configuration":
+                return getAdapterBinder("adapter.protolog.ProtoLogConfigurationAdapter");
             // Explicit stub-null whitelist (feedback.txt line 12): services
             // for which OH has no analog and HelloWorld path tolerates null.
             case "network_management":
