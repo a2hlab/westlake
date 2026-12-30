@@ -584,6 +584,20 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // UnsupportedOperationException("Android is missing rollback service") on Install.
             case "rollback":
                 return getAdapterBinder("adapter.rollback.RollbackManagerAdapter");
+            // r5v: Context.ACCESSIBILITY_SERVICE ("accessibility"). AccessibilityManager.getInstance()
+            // looks up IAccessibilityManager; unrouted, every app (Jetpack Compose, Material 3,
+            // ViewRootImpl, YouTube, Translate, Trip.com, VLC) repeatedly re-queried a null binder.
+            case "accessibility":
+                return getAdapterBinder("adapter.accessibility.AccessibilityManagerAdapter");
+            // r5v: Context.SENSITIVE_CONTENT_PROTECTION_SERVICE. Every Android 17 ViewRootImpl
+            // queries ISensitiveContentProtectionManager and logs E ViewRootImpl when null.
+            case "sensitive_content_protection_service":
+                return getAdapterBinder("adapter.window.SensitiveContentProtectionManagerAdapter");
+            // r5v: Context.DEVICE_STATE_SERVICE ("device_state"). DeviceStateManagerGlobal
+            // (Jetpack WindowManager / Compose Adaptive) queries IDeviceStateManager; candybar
+            // non-foldable hardware exposes a single DEFAULT state.
+            case "device_state":
+                return getAdapterBinder("adapter.window.DeviceStateManagerAdapter");
             // Explicit stub-null whitelist (feedback.txt line 12): services
             // for which OH has no analog and HelloWorld path tolerates null.
             case "network_management":

@@ -37,6 +37,8 @@ import android.content.res.Resources;
 import android.os.Environment;
 import android.os.IVoldTaskListener;
 import android.os.ParcelFileDescriptor;
+import android.os.ParcelableException;
+import android.os.Process;
 import android.os.RemoteException;
 import android.os.UserHandle;
 import android.os.storage.DiskInfo;
@@ -47,9 +49,15 @@ import android.os.storage.IStorageShutdownObserver;
 import android.os.storage.StorageVolume;
 import android.os.storage.VolumeInfo;
 import android.os.storage.VolumeRecord;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import adapter.core.AdapterLog;
 
 import java.io.File;
+import java.util.ArrayList;
+import java.util.List;
 
 // Direct 'implements' kept deliberately: app hook frameworks proxy via
 // getClass().getInterfaces(), which omits interfaces inherited from Stub.
@@ -85,6 +93,87 @@ public final class StorageManagerAdapter extends IStorageManager.Stub implements
 
     private StorageManagerAdapter() {
         AdapterLog.i(TAG, "instantiated (routes \"mount\" → OH storage_service / app sandbox)");
+    }
+
+    private final StorageQuotaLogic mQuotaLogic = new StorageQuotaLogic(new QuotaHost());
+
+    private final class QuotaHost implements StorageQuotaLogic.Host {
+        @Override
+        public int callingUid() {
+            return Process.myUid();
+        }
+
+        @Override
+        public String dataDirectory() {
+            return Environment.getDataDirectory().getPath();
+        }
+
+        @Override
+        public long totalSpace(String path) {
+            return new File(path).getTotalSpace();
+        }
+
+        @Override
+        public long usableSpace(String path) {
+            return new File(path).getUsableSpace();
+        }
+
+        @Override
+        public String[] ownCacheDirs() {
+            List<String> dirs = new ArrayList<>(3);
+            try {
+                Application app = ActivityThread.currentApplication();
+                String dataDir = null;
+                String pkg = ActivityThread.currentPackageName();
+                if (app != null && app.getApplicationInfo() != null) {
+                    dataDir = app.getApplicationInfo().dataDir;
+                    if (pkg == null) pkg = app.getPackageName();
+                } else if (pkg != null) {
+                    ActivityThread thread = ActivityThread.currentActivityThread();
+                    LoadedApk bound = thread == null ? null : thread.peekPackageInfo(pkg, true);
+                    if (bound != null && bound.getApplicationInfo() != null) {
+                        dataDir = bound.getApplicationInfo().dataDir;
+                    }
+                }
+                if (dataDir != null && !dataDir.isEmpty()) {
+                    dirs.add(new File(dataDir, "cache").getPath());
+                    dirs.add(new File(dataDir, "code_cache").getPath());
+                    if (pkg != null && !pkg.isEmpty()) {
+                        dirs.add(new File(new File(dataDir, "ext"),
+                                "Android/data/" + pkg + "/cache").getPath());
+                    }
+                }
+            } catch (RuntimeException | LinkageError e) {
+                AdapterLog.w(TAG, "ownCacheDirs: failed to resolve app cache paths: " + e);
+            }
+            return dirs.toArray(new String[0]);
+        }
+
+        @Override
+        public StorageQuotaLogic.Stat lstat(String path) {
+            try {
+                StructStat s = Os.lstat(path);
+                return new StorageQuotaLogic.Stat(OsConstants.S_ISDIR(s.st_mode),
+                        OsConstants.S_ISLNK(s.st_mode), s.st_blocks, s.st_dev, s.st_ino);
+            } catch (ErrnoException e) {
+                return null;
+            }
+        }
+
+        @Override
+        public String[] list(String path) {
+            return new File(path).list();
+        }
+
+        @Override
+        public SecurityException systemOnly(String method) {
+            return AdapterLog.systemOnly(TAG, method);
+        }
+
+        @Override
+        public void logPartial(String message) {
+            AdapterLog.partial(TAG, message);
+        }
     }
 
     // --- native bridge (liboh_adapter_bridge.so, runs in app process / app uid) ---
@@ -251,7 +340,9 @@ public final class StorageManagerAdapter extends IStorageManager.Stub implements
     @Override public void setVolumeUserFlags(String fsUuid, int flags, int mask) throws RemoteException { throw nyi("setVolumeUserFlags"); }
     @Override public void forgetVolume(String fsUuid) throws RemoteException { throw nyi("forgetVolume"); }
     @Override public void forgetAllVolumes() throws RemoteException { throw nyi("forgetAllVolumes"); }
-    @Override public String getPrimaryStorageUuid() throws RemoteException { throw nyi("getPrimaryStorageUuid"); }
+    @Override public String getPrimaryStorageUuid() throws RemoteException {
+        return mQuotaLogic.getPrimaryStorageUuid();
+    }
     @Override public void setPrimaryStorageUuid(String volumeUuid, IPackageMoveObserver callback) throws RemoteException { throw nyi("setPrimaryStorageUuid"); }
     @Override public void benchmark(String volId, IVoldTaskListener listener) throws RemoteException { throw nyi("benchmark"); }
     @Override public void setDebugFlags(int flags, int mask) throws RemoteException { throw nyi("setDebugFlags"); }
@@ -262,10 +353,34 @@ public final class StorageManagerAdapter extends IStorageManager.Stub implements
     @Override public void fstrim(int flags, IVoldTaskListener listener) throws RemoteException { throw nyi("fstrim"); }
     @Override public com.android.internal.os.AppFuseMount mountProxyFileDescriptorBridge() throws RemoteException { throw nyi("mountProxyFileDescriptorBridge"); }
     @Override public ParcelFileDescriptor openProxyFileDescriptor(int mountPointId, int fileId, int mode) throws RemoteException { throw nyi("openProxyFileDescriptor"); }
-    @Override public long getCacheQuotaBytes(String volumeUuid, int uid) throws RemoteException { throw nyi("getCacheQuotaBytes"); }
-    @Override public long getCacheSizeBytes(String volumeUuid, int uid) throws RemoteException { throw nyi("getCacheSizeBytes"); }
-    @Override public long getAllocatableBytes(String volumeUuid, int flags, String callingPackage) throws RemoteException { throw nyi("getAllocatableBytes"); }
-    @Override public void allocateBytes(String volumeUuid, long bytes, int flags, String callingPackage) throws RemoteException { throw nyi("allocateBytes"); }
+    @Override public long getCacheQuotaBytes(String volumeUuid, int uid) throws RemoteException {
+        try {
+            return mQuotaLogic.getCacheQuotaBytes(volumeUuid, uid);
+        } catch (StorageQuotaLogic.Parcel p) {
+            throw new ParcelableException(p.cause);
+        }
+    }
+    @Override public long getCacheSizeBytes(String volumeUuid, int uid) throws RemoteException {
+        try {
+            return mQuotaLogic.getCacheSizeBytes(volumeUuid, uid);
+        } catch (StorageQuotaLogic.Parcel p) {
+            throw new ParcelableException(p.cause);
+        }
+    }
+    @Override public long getAllocatableBytes(String volumeUuid, int flags, String callingPackage) throws RemoteException {
+        try {
+            return mQuotaLogic.getAllocatableBytes(volumeUuid, flags, callingPackage);
+        } catch (StorageQuotaLogic.Parcel p) {
+            throw new ParcelableException(p.cause);
+        }
+    }
+    @Override public void allocateBytes(String volumeUuid, long bytes, int flags, String callingPackage) throws RemoteException {
+        try {
+            mQuotaLogic.allocateBytes(volumeUuid, bytes, flags, callingPackage);
+        } catch (StorageQuotaLogic.Parcel p) {
+            throw new ParcelableException(p.cause);
+        }
+    }
     @Override public void commitChanges() throws RemoteException { throw nyi("commitChanges"); }
     @Override public boolean supportsCheckpoint() throws RemoteException { throw nyi("supportsCheckpoint"); }
     @Override public void startCheckpoint(int numTries) throws RemoteException { throw nyi("startCheckpoint"); }
