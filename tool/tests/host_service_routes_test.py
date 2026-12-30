@@ -475,6 +475,9 @@ NAME_SOURCES = [
     (TSM, 'public ServiceRegisterer getPhoneSubServiceRegisterer() {\n        return new ServiceRegisterer("iphonesubinfo");',
      TM, 'return IPhoneSubInfo.Stub.asInterface(\n                TelephonyFrameworkInitializer\n                        .getTelephonyServiceManager()\n                        .getPhoneSubServiceRegisterer()\n                        .get());',
      'getPhoneSubServiceRegisterer()'),
+    (TSM, 'public ServiceRegisterer getSubscriptionServiceRegisterer() {\n        return new ServiceRegisterer("isub");',
+     TM, 'ISub.Stub.asInterface(\n                    TelephonyFrameworkInitializer\n                            .getTelephonyServiceManager()\n                            .getSubscriptionServiceRegisterer()\n                            .get());',
+     'getSubscriptionServiceRegisterer()'),
     (JOB_INIT,
      'SystemServiceRegistry.registerContextAwareService(\n'
      '                Context.JOB_SCHEDULER_SERVICE, JobScheduler.class,\n'

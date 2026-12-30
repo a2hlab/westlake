@@ -388,6 +388,9 @@ public class ContentProviderBridge extends ContentProviderNative {
                 }
                 return Bundle.EMPTY;
             }
+            Bundle configReply = SettingsConfigBridge.call(method, extras,
+                    () -> generationRegistry("config"));
+            if (configReply != null) return configReply;
         }
         return nativeCall(mNativeHandle, authority, method, arg, extras);
     }

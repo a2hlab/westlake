@@ -527,6 +527,8 @@ public final class OHServiceManager extends IServiceManager.Stub {
                 return getAdapterBinder("adapter.telephony.TelephonyManagerAdapter");
             case "iphonesubinfo":
                 return getAdapterBinder("adapter.telephony.PhoneSubInfoAdapter");
+            case "isub":
+                return getAdapterBinder("adapter.telephony.SubscriptionManagerAdapter");
             // 2026-11-18 (fix/telephony-registry, R-ADP-070): "telephony.registry" real-routed to
             // the in-process TelephonyRegistryAdapter.  TelephonyRegistryManager caches
             // getService("telephony.registry") in a static and calls it unchecked; unrouted,
