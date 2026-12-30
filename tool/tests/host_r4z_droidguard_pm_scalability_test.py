@@ -480,6 +480,7 @@ public class PackageManagerAdapter {
     static final UserQueryPolicy sUsers = new UserQueryPolicy();
     static final NormalPermissionPolicy sNormalPermissions = new NormalPermissionPolicy();
     static volatile boolean sNormalPermissionFailureNoted;
+    private boolean appDefinedPermissionGrantedFor(String perm, String pkg) { return false; }
     record PackageReadRoute(boolean admitted, boolean visibility, boolean content, boolean m403, boolean d2) {}
     static volatile PackageReadRoute fixtureRoute = new PackageReadRoute(true, true, true, true, true);
     static PackageReadRoute packageReadRoute() { return fixtureRoute; }

@@ -32,6 +32,9 @@
 // own thunks.  Everything goes through g_mali_slots[], filled from the blob
 // handle in glue_init.c.
 // ============================================================================
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
 #define EGL_EGLEXT_PROTOTYPES
 
 #include <EGL/egl.h>
@@ -42,6 +45,7 @@
 
 #include "glue_slots.h"
 #include "glue_diag.h"
+#include "glue_mesa_cache_guard.h"
 
 // Diagnostics go through glue_diag.h (hilog), NEVER through __android_log_* or
 // async_safe_*: those transports are dead on this device and a message sent
@@ -70,9 +74,17 @@ typedef EGLBoolean (*fn_querySurface_t)(EGLDisplay, EGLSurface, EGLint, EGLint *
 // to hand out THIS address for the platform-display synthesis, and because it
 // is the anchor the synthesised entries route to.
 // ---------------------------------------------------------------------------
+static void glue_mesa_cache_log(const char *msg)
+{
+    GLUE_LOGI("%s", msg);
+}
+
 EGLAPI EGLDisplay EGLAPIENTRY eglGetDisplay(EGLNativeDisplayType display_id)
 {
+    struct glue_mesa_cache_saved cache_saved;
+    glue_mesa_cache_save(&cache_saved);
     EGLDisplay dpy = ((fn_getDisplay_t)g_mali_slots[GLUE_SLOT_eglGetDisplay])(display_id);
+    (void)glue_mesa_cache_restore(&cache_saved, glue_mesa_cache_log);
     GLUE_LOGI("eglGetDisplay(%p) -> %p", (void *)display_id, dpy);
     return dpy;
 }
@@ -102,8 +114,14 @@ static EGLDisplay glue_platform_display(EGLenum platform, void *native_display,
     if (have_attribs) {
         GLUE_LOGW("%s: attribute list ignored (blob has only eglGetDisplay)", who);
     }
-    return ((fn_getDisplay_t)g_mali_slots[GLUE_SLOT_eglGetDisplay])(
-            (EGLNativeDisplayType)native_display);
+    {
+        struct glue_mesa_cache_saved cache_saved;
+        glue_mesa_cache_save(&cache_saved);
+        EGLDisplay dpy = ((fn_getDisplay_t)g_mali_slots[GLUE_SLOT_eglGetDisplay])(
+                (EGLNativeDisplayType)native_display);
+        (void)glue_mesa_cache_restore(&cache_saved, glue_mesa_cache_log);
+        return dpy;
+    }
 }
 
 EGLAPI EGLDisplay EGLAPIENTRY eglGetPlatformDisplay(EGLenum platform, void *native_display,

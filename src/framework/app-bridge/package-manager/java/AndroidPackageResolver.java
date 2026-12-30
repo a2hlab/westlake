@@ -1815,6 +1815,25 @@ public final class AndroidPackageResolver {
     }
 
     /**
+     * r5t: The package's <permission> definitions (name -> protectionLevel, merged strictly so
+     * non-normal wins over normal and dangerous/internal wins over signature), null if not parsed.
+     */
+    public static java.util.Map<String, Integer> definedPermissionLevels(String pkgName) {
+        PackageParser.Package pkg = getParsedPackage(pkgName);
+        if (pkg == null) return null;
+        if (pkg.permissions == null || pkg.permissions.isEmpty()) {
+            return java.util.Collections.emptyMap();
+        }
+        java.util.Map<String, Integer> out = new java.util.HashMap<>(pkg.permissions.size() * 2);
+        for (PackageParser.Permission p : pkg.permissions) {
+            if (p != null && !p.tree && p.info != null && p.info.name != null && !p.info.name.isEmpty()) {
+                AppDefinedPermissionPolicy.mergeDefinition(out, p.info.name, p.info.protectionLevel);
+            }
+        }
+        return java.util.Collections.unmodifiableMap(out);
+    }
+
+    /**
      * Pad flags with MATCH_DIRECT_BOOT_AWARE|UNAWARE when the caller expressed
      * no boot-state preference — exactly as getPackageArchiveInfo does
      * (PackageManager.java:8337-8344).  Without this, generatePackageInfo's

@@ -366,6 +366,7 @@ def run_c_suite(glue_src: str) -> tuple[bool, str]:
         td = Path(td_s)
         (td / "glue_slots.h").write_text(SLOTS)
         (td / "glue_diag.h").write_text((GLUE_DIR / "glue_diag.h").read_text())
+        (td / "glue_mesa_cache_guard.h").write_text((GLUE_DIR / "glue_mesa_cache_guard.h").read_text())
         (td / "glue_display.c").write_text(glue_src)
         (td / "driver.c").write_text(DRIVER)
         exe = td / "test_r5q_egl"
