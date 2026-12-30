@@ -2050,6 +2050,11 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         if (permName == null) {
             return android.content.pm.PackageManager.PERMISSION_DENIED;
         }
+        if (appDefinedPermissionGrantedFor(permName, pkgName)) {
+            logBridged("checkPermission", permName + " for " + pkgName
+                    + " -> GRANTED (app-defined install-time permission)");
+            return android.content.pm.PackageManager.PERMISSION_GRANTED;
+        }
         logBridged("checkPermission", permName + " for " + pkgName);
         String[] ohPerms = PermissionMapper.mapToOHAll(permName);
         if (ohPerms == null || ohPerms.length == 0) {
@@ -2071,6 +2076,19 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         }
     }
 
+    private boolean appDefinedPermissionGrantedFor(String perm, String pkg) {
+        try {
+            return appDefinedPermissions().grantsToPackage(perm, pkg);
+        } catch (Throwable t) {
+            if (!sAppDefinedPermissionFailureNoted) {
+                sAppDefinedPermissionFailureNoted = true;
+                logPartial("checkPermission", perm + ": app-defined permission check failed (" + t
+                        + ") -> no decision (logged once)");
+            }
+            return false;
+        }
+    }
+
     private int checkPermissionWithUid(String permName, String pkgName, int userId, int knownUid) {
         if (noPackageName(pkgName)) {
             logBridged("checkPermission", permName + " for null/empty package -> DENIED");
@@ -2082,6 +2100,11 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
         }
         if (permName == null) {
             return android.content.pm.PackageManager.PERMISSION_DENIED;
+        }
+        if (appDefinedPermissionGrantedFor(permName, pkgName)) {
+            logBridged("checkPermission", permName + " for " + pkgName
+                    + " -> GRANTED (app-defined install-time permission)");
+            return android.content.pm.PackageManager.PERMISSION_GRANTED;
         }
         logBridged("checkPermission", permName + " for " + pkgName);
         String[] ohPerms = PermissionMapper.mapToOHAll(permName);
@@ -2186,6 +2209,64 @@ public class PackageManagerAdapter extends IPackageManager.Stub implements IPack
     /** ActivityManagerAdapter.checkPermission's question: is this a requested normal permission of the uid? */
     public static boolean grantsNormalPermission(String permission, int uid) {
         return sNormalPermissions.grants(permission, uid);
+    }
+
+    /** checkPermission: a failure of the app-defined permission policy has been logged once. */
+    private static volatile boolean sAppDefinedPermissionFailureNoted;
+    /** Lazily constructed so PackageManagerAdapter class initialization stays side-effect-free. */
+    private static volatile AppDefinedPermissionPolicy sAppDefinedPermissions;
+
+    /**
+     * r5t: App-defined install-time normal and signature permissions with no OH counterpart
+     * (evaluated only after sNormalPermissions makes no decision; never weakens framework or
+     * OH-mapped permissions).
+     */
+    private static AppDefinedPermissionPolicy appDefinedPermissions() {
+        AppDefinedPermissionPolicy p = sAppDefinedPermissions;
+        if (p != null) return p;
+        synchronized (PackageManagerAdapter.class) {
+            p = sAppDefinedPermissions;
+            if (p == null) {
+                p = new AppDefinedPermissionPolicy(new AppDefinedPermissionPolicy.Host() {
+                    @Override
+                    public java.util.Map<String, Integer> frameworkPermissionLevels() {
+                        return AndroidPackageResolver.frameworkPermissionLevels();
+                    }
+
+                    @Override
+                    public boolean hasOhCounterpart(String permission) {
+                        String mapped = PermissionMapper.mapToOH(permission);
+                        return !PermissionMapper.isPseudo(mapped);
+                    }
+
+                    @Override
+                    public java.util.List<String> requestedPermissions(String packageName) {
+                        return AndroidPackageResolver.requestedPermissions(packageName);
+                    }
+
+                    @Override
+                    public java.util.Map<String, Integer> definedPermissionLevels(String packageName) {
+                        return AndroidPackageResolver.definedPermissionLevels(packageName);
+                    }
+
+                    @Override
+                    public boolean signaturesMatch(String packageA, String packageB) {
+                        return sSigning.checkSignatures(packageA, packageB)
+                                == android.content.pm.PackageManager.SIGNATURE_MATCH;
+                    }
+
+                    @Override
+                    public String[] siblingPackages(String packageName) {
+                        if (GMS_PACKAGE.equals(packageName) || GSF_PACKAGE.equals(packageName)) {
+                            return new String[] { GMS_PACKAGE, GSF_PACKAGE };
+                        }
+                        return null;
+                    }
+                });
+                sAppDefinedPermissions = p;
+            }
+            return p;
+        }
     }
 
     /**

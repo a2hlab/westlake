@@ -426,6 +426,24 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
     }
 
     /**
+     * r5t: Fallback session for display-scoped queries (e.g. WindowMetricsController
+     * calling IWindowManager.getWindowInsets(DEFAULT_DISPLAY, null, outInsetsState))
+     * where AOSP answers from display policy without a window token.  Prefers a main
+     * app window session; falls back to the first live session when only dialogs or
+     * sub-windows exist; returns -1 when this process has no active window yet.
+     */
+    public int activeMainSessionId() {
+        int fallback = -1;
+        for (WindowSessionRecord r : mByWindow.values()) {
+            if (r == null || r.sessionId < 0) continue;
+            WindowManager.LayoutParams a = r.lastAttrs;
+            if (a != null && isMainAppWindow(a.type)) return r.sessionId;
+            if (fallback < 0) fallback = r.sessionId;
+        }
+        return fallback;
+    }
+
+    /**
      * 2026-07-01 Phase 1b: OH rotated the display and pushed the new (landscape) window
      * rect via IWindow.UpdateWindowRect(reason=ROTATION). Update this window's cached
      * session size and reverse-push it to ViewRootImpl so the NEXT relayout hands the app

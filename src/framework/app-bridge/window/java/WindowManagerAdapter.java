@@ -1190,7 +1190,14 @@ public class WindowManagerAdapter extends IWindowManager.Stub implements IWindow
     public void getWindowInsets(int displayId, IBinder token, InsetsState outInsetsState)
             throws RemoteException {
         WindowSessionAdapter wsa = WindowSessionAdapter.getInstance();
-        int sessionId = wsa == null ? -1 : wsa.sessionIdForToken(token);
+        int sessionId = -1;
+        if (wsa != null) {
+            if (token != null) {
+                sessionId = wsa.sessionIdForToken(token);
+            } else if (displayId == Display.DEFAULT_DISPLAY) {
+                sessionId = wsa.activeMainSessionId();
+            }
+        }
         if (sessionId < 0 || outInsetsState == null) {
             AdapterLog.w(TAG, "[PARTIAL] getWindowInsets: no window session for token " + token
                     + " (display " + displayId + "); insets not filled");
