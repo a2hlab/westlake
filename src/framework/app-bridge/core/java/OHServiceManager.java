@@ -598,6 +598,24 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // non-foldable hardware exposes a single DEFAULT state.
             case "device_state":
                 return getAdapterBinder("adapter.window.DeviceStateManagerAdapter");
+            // r5w: Context.PLATFORM_COMPAT_SERVICE ("platform_compat"). ChangeIdStateCache
+            // throws RuntimeException("Could not get PlatformCompatService instance!") when null,
+            // firing 20-35x per app startup across CompatChanges threads.
+            case "platform_compat":
+                return getAdapterBinder("adapter.compat.PlatformCompatAdapter");
+            // r5w: Context.AUTOFILL_MANAGER_SERVICE ("autofill"). ViewRootImpl / AutofillManager
+            // queries IAutoFillManager on activities with text inputs; answers immediately to
+            // IResultReceiver so SyncResultReceiver never blocks 5s.
+            case "autofill":
+                return getAdapterBinder("adapter.autofill.AutofillManagerAdapter");
+            // r5w: Context.VOICE_INTERACTION_MANAGER_SERVICE ("voiceinteraction"). Honest
+            // 0-active-service AOSP 17 baseline with fail-closed privileged mutators.
+            case "voiceinteraction":
+                return getAdapterBinder("adapter.voiceinteraction.VoiceInteractionManagerAdapter");
+            // r5w: Context.LEGACY_PERMISSION_SERVICE ("legacy_permission"). Fail-closed
+            // device-identifier / phone-number denial (-1) and privileged mutator rejection.
+            case "legacy_permission":
+                return getAdapterBinder("adapter.packagemanager.LegacyPermissionManagerAdapter");
             // Explicit stub-null whitelist (feedback.txt line 12): services
             // for which OH has no analog and HelloWorld path tolerates null.
             case "network_management":
