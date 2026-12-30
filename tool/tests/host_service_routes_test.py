@@ -664,6 +664,21 @@ NAME_SOURCES = [
      'SystemServiceRegistry.registerContextAwareService(\n'
      '                Context.ROLLBACK_SERVICE, RollbackManager.class,\n'
      '                (context, b) -> new RollbackManager(context, IRollbackManager.Stub.asInterface(b)));'),
+    (FB + 'core/java/android/view/accessibility/AccessibilityManager.java',
+     '            IBinder iBinder = ServiceManager.getService(Context.ACCESSIBILITY_SERVICE);\n'
+     '            if (iBinder == null) {\n'
+     '                return;\n'
+     '            }\n'
+     '            service = IAccessibilityManager.Stub.asInterface(iBinder)'),
+    (FB + 'core/java/android/view/ViewRootImpl.java',
+     '                    ISensitiveContentProtectionManager.Stub.asInterface(\n'
+     '                        ServiceManager.getService(Context.SENSITIVE_CONTENT_PROTECTION_SERVICE)'),
+    (FB + 'core/java/android/hardware/devicestate/DeviceStateManagerGlobal.java',
+     '                final IBinder b = ServiceManager.getService(Context.DEVICE_STATE_SERVICE);\n'
+     '                if (b != null) {\n'
+     '                    sInstance = new DeviceStateManagerGlobal(IDeviceStateManager\n'
+     '                            .Stub.asInterface(b));\n'
+     '                }'),
     (SSR,
      'return new TetheringManager(\n'
      '                        ctx, () -> ServiceManager.getService(Context.TETHERING_SERVICE));',
@@ -691,7 +706,7 @@ NAME_SOURCES = [
      '            mConnector = ITetheringConnector.Stub.asInterface(connector);',
      'TetheringManager('),
 ]
-AS_INTERFACE = re.compile(r'\b(\w+)\.Stub\s*\.asInterface\(')
+AS_INTERFACE = re.compile(r'\b(\w+)\s*\.Stub\s*\.asInterface\(')
 NAME_CALL = re.compile(r'\b(?:getService|getServiceOrThrow|checkService|ServiceRegisterer|registerContextAwareService)\(\s*'
                        r'([\w."]+)')
 # The registrars above hand their name to ServiceManager.
