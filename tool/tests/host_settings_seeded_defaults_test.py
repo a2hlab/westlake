@@ -272,6 +272,12 @@ final class BootCountSetting {
     static android.os.Bundle call(String authority, String method, String name) { return null; }
 }
 ''',
+    'adapter/contentprovider/SettingsConfigBridge.java': '''package adapter.contentprovider;
+final class SettingsConfigBridge {
+    static android.os.Bundle call(String method, android.os.Bundle extras,
+            java.util.function.Supplier<SettingsGenerationRegistry> registryFn) { return null; }
+}
+''',
     'android/os/Parcel.java': '''package android.os;
 public final class Parcel {
     public Object value;

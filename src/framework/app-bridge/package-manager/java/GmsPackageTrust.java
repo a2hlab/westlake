@@ -55,14 +55,24 @@ public final class GmsPackageTrust {
         }
     }
     /**
-     * Narrow, fail-closed public admission for official GMS's manifest-public, zero-permission
-     * Chimera module provider ({@code com.google.android.gms.chimera} / {@code com.google.android.chimera}).
+     * Narrow, fail-closed public admission for official GMS's manifest-public, zero-permission,
+     * {@code visibleToInstantApps=true} providers hosted in the pinned GMS process:
+     * <ul>
+     *   <li>{@code com.google.android.gms.chimera} / {@code com.google.android.chimera}
+     *       ({@code GmsModuleProvider}, Dynamite/Cronet module loading);</li>
+     *   <li>{@code com.google.android.gms.fonts}
+     *       ({@code FontsProvider}, AndroidX downloadable fonts);</li>
+     *   <li>{@code com.google.android.gms.auth.accounts}
+     *       ({@code AccountContentProvider}, caller-UID-authenticated account/Spatula facade).</li>
+     * </ul>
      * Triad package names are explicitly excluded here so spoofed Triad packages can never bypass
      * {@link #provider(BmsInstallationIdentity, BmsInstallationIdentity, boolean)}.
      */
     public static boolean isPublicGmsChimeraAuthority(String authority) {
         return "com.google.android.gms.chimera".equals(authority)
-                || "com.google.android.chimera".equals(authority);
+                || "com.google.android.chimera".equals(authority)
+                || "com.google.android.gms.fonts".equals(authority)
+                || "com.google.android.gms.auth.accounts".equals(authority);
     }
     public static boolean publicGmsChimeraProvider(String authority, BmsInstallationIdentity caller,
             BmsInstallationIdentity owner, String providerPackage, boolean exported,
