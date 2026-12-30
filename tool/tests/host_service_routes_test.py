@@ -679,6 +679,14 @@ NAME_SOURCES = [
      '                    sInstance = new DeviceStateManagerGlobal(IDeviceStateManager\n'
      '                            .Stub.asInterface(b));\n'
      '                }'),
+    (FB + 'core/java/android/app/compat/ChangeIdStateCache.java',
+     '                if (platformCompat == null) {\n                    platformCompat = IPlatformCompat.Stub.asInterface(\n                        ServiceManager.getService(Context.PLATFORM_COMPAT_SERVICE));'),
+    (SSR,
+     '                IBinder b = ServiceManager.getService(Context.AUTOFILL_SERVICE);\n                IAutoFillManager service = IAutoFillManager.Stub.asInterface(b);'),
+    (FB + 'core/java/com/android/internal/app/AssistUtils.java',
+     '        mContext = context;\n        mVoiceInteractionManagerService = IVoiceInteractionManagerService.Stub.asInterface(\n                ServiceManager.getService(Context.VOICE_INTERACTION_MANAGER_SERVICE));'),
+    (FB + 'core/java/android/permission/LegacyPermissionManager.java',
+     '    public LegacyPermissionManager() throws ServiceManager.ServiceNotFoundException {\n        this(ILegacyPermissionManager.Stub.asInterface(ServiceManager.getServiceOrThrow(\n                "legacy_permission")));'),
     (SSR,
      'return new TetheringManager(\n'
      '                        ctx, () -> ServiceManager.getService(Context.TETHERING_SERVICE));',

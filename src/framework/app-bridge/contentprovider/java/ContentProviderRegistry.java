@@ -155,7 +155,58 @@ public class ContentProviderRegistry {
         return acquireProvider(authority,stable,0);
     }
     public ContentProviderHolder acquireProvider(String authority,boolean stable,int userId) {
-        return acquireProvider(authority, stable, userId, null, false);
+        ContentProviderHolder holder = acquireProvider(authority, stable, userId, null, false);
+        if (holder != null) return holder;
+        if ("media".equals(authority) && adapter.core.GmsM403Flags.content()
+                && adapter.packagemanager.GmsProviderDirectory.ordinaryAcquisition()) {
+            return maybeAcquireEmptyMediaStore();
+        }
+        return null;
+    }
+
+    /**
+     * r5w: Read-only 0-row MediaStore fallback for ordinary apps when the provider
+     * catalogue is incomplete (no QUERY_ALL_PACKAGES) and the caller's own APK does
+     * not declare "media". Never creates an OH DataShare bridge, never exposes user
+     * data, never runs for core/GMS callers or external-provider acquisitions, and
+     * remains strictly fail-closed if an Android "media" provider is resolved or if
+     * a non-catalogue BMS error occurs.
+     */
+    private ContentProviderHolder maybeAcquireEmptyMediaStore() {
+        if (mLocalProviders.get("media") != null || mOwnAppProviders.get("media") != null) {
+            return null;
+        }
+        try {
+            if (adapter.packagemanager.AndroidPackageResolver.findCurrentDeclaredProvider("media") != null) {
+                return null;
+            }
+        } catch (RuntimeException | LinkageError unverified) {
+            return null;
+        }
+        boolean incompleteCatalogue = false;
+        try {
+            adapter.packagemanager.GmsProviderDirectory.Resolved owner =
+                    adapter.packagemanager.GmsProviderDirectory.resolve("media");
+            if (owner != null) {
+                return null;
+            }
+            return null;
+        } catch (adapter.packagemanager.GmsProviderDirectory.IncompleteProviderCatalogue incomplete) {
+            incompleteCatalogue = true;
+        } catch (RuntimeException | LinkageError otherFailure) {
+            return null;
+        }
+        if (!incompleteCatalogue) return null;
+        ApplicationInfo host = hostAppInfo();
+        if (host == null) return null;
+        try {
+            Class<?> cls = Class.forName("adapter.contentprovider.EmptyMediaStoreProvider");
+            return (ContentProviderHolder) cls.getMethod("holderForHost", ApplicationInfo.class)
+                    .invoke(null, host);
+        } catch (Throwable unavailable) {
+            AdapterLog.w(TAG, "EmptyMediaStoreProvider unavailable: " + unavailable);
+            return null;
+        }
     }
 
     public ContentProviderHolder acquireExternalProvider(String authority, int userId, IBinder token,

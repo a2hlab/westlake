@@ -2269,11 +2269,63 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         logStub("grantUriPermission", "OH uses AccessTokenKit");
     }
 
-    // [STUB] revokeUriPermission
+    // [BRIDGED/P27] revokeUriPermission
     @Override
     public void revokeUriPermission(IApplicationThread caller, String targetPkg, Uri uri,
             int mode, int userId) throws RemoteException {
-        if (adapter.core.GmsM403Flags.content()) throw new SecurityException("URI grant authority UNKNOWN");
+        if (adapter.core.GmsM403Flags.content()) {
+            // Under P27 M403, grantUriPermission unconditionally throws and checkUriPermission
+            // unconditionally denies (-1), so zero cross-app URI grants ever exist. Revoking
+            // grants on the caller's OWN manifest-declared authority in its own local process
+            // and own user is therefore a provably fail-closed no-op (rescues apps such as
+            // ibisPaint X that clear stale grants on their own FileProvider/Artwork provider at
+            // startup). Any foreign, unknown, non-content, cross-user, or remote-D2 call still
+            // fails closed with SecurityException("URI grant authority UNKNOWN").
+            int callingUid = android.os.Binder.getCallingUid();
+            int myUid = android.os.Process.myUid();
+            String rawAuth = uri != null ? uri.getAuthority() : null;
+            String rawUri = uri != null ? uri.toString() : null;
+            boolean schemeOk = rawUri == null || !rawUri.contains("://")
+                    || rawUri.regionMatches(true, 0, "content://", 0, 10);
+            if (callingUid == myUid
+                    && android.os.Binder.getCallingPid() == android.os.Process.myPid()
+                    && !adapter.activity.D2OperationPermission.hasOperationScope()
+                    && schemeOk && rawAuth != null && !rawAuth.isEmpty()) {
+                int ownUser = android.os.UserHandle.getUserId(myUid);
+                boolean userOk = (userId == 0
+                        || userId == android.os.UserHandle.USER_CURRENT
+                        || userId == android.os.UserHandle.USER_CURRENT_OR_SELF
+                        || userId == ownUser);
+                String auth = rawAuth;
+                int at = rawAuth.indexOf('@');
+                if (at >= 0) {
+                    String uStr = rawAuth.substring(0, at);
+                    auth = rawAuth.substring(at + 1);
+                    try {
+                        int embUser = Integer.parseInt(uStr);
+                        if (embUser != ownUser && embUser != 0) userOk = false;
+                    } catch (NumberFormatException badUser) {
+                        userOk = false;
+                    }
+                }
+                if (userOk && !auth.isEmpty()) {
+                    try {
+                        adapter.packagemanager.BmsInstallationIdentity own =
+                                adapter.core.GmsM403Runtime.principal();
+                        if (own != null && own.uid == myUid && own.packageName != null
+                                && adapter.packagemanager.AndroidPackageResolver
+                                        .findDeclaredProvider(own.packageName, auth) != null) {
+                            logPartial("revokeUriPermission",
+                                    "own authority " + auth + " (0 active grants -> no-op)");
+                            return;
+                        }
+                    } catch (RuntimeException | LinkageError ignored) {
+                        // Fail closed below.
+                    }
+                }
+            }
+            throw new SecurityException("URI grant authority UNKNOWN");
+        }
         logStub("revokeUriPermission", "OH uses AccessTokenKit");
     }
 
