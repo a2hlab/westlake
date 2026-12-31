@@ -636,6 +636,26 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // Bounded in-process client tracking; eliminates ProtoLogConfigurationClient ERROR logs.
             case "protolog_configuration":
                 return getAdapterBinder("adapter.protolog.ProtoLogConfigurationAdapter");
+            // r5y: Context.FINGERPRINT_SERVICE ("fingerprint"). Honest 0-sensor baseline matching
+            // BiometricServiceAdapter/NoHardwareAuthServiceAdapter with fail-closed system APIs.
+            case "fingerprint":
+                return getAdapterBinder("adapter.biometrics.FingerprintServiceAdapter");
+            // r5y: Context.BACKUP_SERVICE ("backup"). Honest backup-disabled baseline for ordinary
+            // apps (own-pkg dataChanged no-op, FD-safe & fail-closed privileged backup/restore).
+            case "backup":
+                return getAdapterBinder("adapter.backup.BackupManagerAdapter");
+            // r5y: Context.PERFORMANCE_HINT_SERVICE ("performance_hint"). Honest Power-HAL-hint-
+            // unavailable baseline for PerformanceHintManager and SystemHealthManager.
+            case "performance_hint":
+                return getAdapterBinder("adapter.perfhint.HintManagerAdapter");
+            // r5y: Context.POWER_STATS_SERVICE ("powerstats"). Immediately resolves
+            // SystemHealthManager power-monitor callbacks with honest 0-monitor baseline.
+            case "powerstats":
+                return getAdapterBinder("adapter.powerstats.PowerStatsServiceAdapter");
+            // r5y: Context.ADVANCED_PROTECTION_SERVICE ("advanced_protection"). Honest disabled
+            // baseline with bounded callback tracking and fail-closed @SystemApi control methods.
+            case "advanced_protection":
+                return getAdapterBinder("adapter.security.AdvancedProtectionServiceAdapter");
             // Explicit stub-null whitelist (feedback.txt line 12): services
             // for which OH has no analog and HelloWorld path tolerates null.
             case "network_management":

@@ -712,6 +712,24 @@ NAME_SOURCES = [
      '        if (service != null) {\n'
      '            return IProtoLogConfigurationService.Stub.asInterface(service);'),
     (SSR,
+     '                    binder = ServiceManager.getService(Context.FINGERPRINT_SERVICE);\n'
+     '                }\n'
+     '                IFingerprintService service = IFingerprintService.Stub.asInterface(binder);'),
+    (FB + 'core/java/android/app/backup/BackupManager.java',
+     '            sService = IBackupManager.Stub.asInterface(\n'
+     '                    ServiceManager.getService(Context.BACKUP_SERVICE));'),
+    (FB + 'core/java/android/os/health/SystemHealthManager.java',
+     '                IHintManager.Stub.asInterface(\n'
+     '                        ServiceManager.getService(Context.PERFORMANCE_HINT_SERVICE))'),
+    (FB + 'core/java/android/os/health/SystemHealthManager.java',
+     '                IPowerStatsService.Stub.asInterface(\n'
+     '                        ServiceManager.getService(Context.POWER_STATS_SERVICE))'),
+    (SSR,
+     '                        IBinder iBinder = ServiceManager.getService(\n'
+     '                                Context.ADVANCED_PROTECTION_SERVICE);\n'
+     '                        IAdvancedProtectionService service =\n'
+     '                                IAdvancedProtectionService.Stub.asInterface(iBinder);'),
+    (SSR,
      'return new TetheringManager(\n'
      '                        ctx, () -> ServiceManager.getService(Context.TETHERING_SERVICE));',
      'packages/modules/Connectivity/Tethering/common/TetheringLib/src/android/net/TetheringManager.java',
