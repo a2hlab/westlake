@@ -674,6 +674,25 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // baseline with immediate STATUS_CODE_FAIL_RTT_NOT_AVAILABLE callback replies.
             case "wifirtt":
                 return getAdapterBinder("adapter.wifi.WifiRttManagerAdapter");
+            // r6a: Context.FACE_SERVICE ("face"). Honest 0-sensor face biometric baseline with
+            // immediate FACE_ERROR_HW_UNAVAILABLE callbacks & fail-closed privileged APIs.
+            case "face":
+                return getAdapterBinder("adapter.biometrics.FaceServiceAdapter");
+            // r6a: Context.IRIS_SERVICE ("iris"). Completes biometric triad; fail-closed HAL registration.
+            case "iris":
+                return getAdapterBinder("adapter.biometrics.IrisServiceAdapter");
+            // r6a: Context.CREDENTIAL_SERVICE ("credential"). Honest CredentialManager disabled
+            // baseline with immediate TYPE_NO_CREDENTIAL / TYPE_NO_CREATE_OPTIONS callbacks.
+            case "credential":
+                return getAdapterBinder("adapter.credentials.CredentialManagerAdapter");
+            // r6a: Context.COMPANION_DEVICE_SERVICE ("companiondevice"). Honest 0-association
+            // baseline with immediate failure callbacks, safe PFD close, & fail-closed privileged APIs.
+            case "companiondevice":
+                return getAdapterBinder("adapter.companion.CompanionDeviceManagerAdapter");
+            // r6a: Context.PEOPLE_SERVICE ("people"). Bounded LRU in-process conversation status
+            // store with fail-closed privileged conversation directory APIs.
+            case "people":
+                return getAdapterBinder("adapter.people.PeopleManagerAdapter");
             // Explicit stub-null whitelist (feedback.txt line 12): services
             // for which OH has no analog and HelloWorld path tolerates null.
             case "network_management":

@@ -768,6 +768,23 @@ NAME_SOURCES = [
      '                    }\n'
      '                    IWifiRttManager service = IWifiRttManager.Stub.asInterface(serviceBinder);'),
     (SSR,
+     '                            binder = ServiceManager.getService(Context.FACE_SERVICE);\n'
+     '                        }\n'
+     '                        IFaceService service = IFaceService.Stub.asInterface(binder);'),
+    (SSR,
+     '                        final IBinder binder =\n'
+     '                                ServiceManager.getServiceOrThrow(Context.IRIS_SERVICE);\n'
+     '                        IIrisService service = IIrisService.Stub.asInterface(binder);'),
+    (SSR,
+     '                        IBinder b = ServiceManager.getService(Context.CREDENTIAL_SERVICE);\n'
+     '                        ICredentialManager service = ICredentialManager.Stub.asInterface(b);'),
+    (SSR,
+     '                    service = ICompanionDeviceManager.Stub.asInterface(\n'
+     '                            ServiceManager.getServiceOrThrow(Context.COMPANION_DEVICE_SERVICE));'),
+    (FB + 'core/java/android/app/people/PeopleManager.java',
+     '        mService = IPeopleManager.Stub.asInterface(ServiceManager.getServiceOrThrow(\n'
+     '                Context.PEOPLE_SERVICE));'),
+    (SSR,
      'return new TetheringManager(\n'
      '                        ctx, () -> ServiceManager.getService(Context.TETHERING_SERVICE));',
      'packages/modules/Connectivity/Tethering/common/TetheringLib/src/android/net/TetheringManager.java',
