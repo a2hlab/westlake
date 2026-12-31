@@ -303,6 +303,7 @@ CONN_T_INIT = 'packages/modules/Connectivity/framework-t/src/android/net/Connect
 ROLE_INIT = 'packages/modules/Permission/framework-s/java/android/app/role/RoleFrameworkInitializer.java'
 SAFETY_CENTER_INIT = 'packages/modules/Permission/framework-s/java/android/safetycenter/SafetyCenterFrameworkInitializer.java'
 WIFI_INIT = 'packages/modules/Wifi/framework/java/android/net/wifi/WifiFrameworkInitializer.java'
+PSM = FB + 'core/java/android/os/ProfilingServiceManager.java'
 ZYGOTE = 'src/framework/zygote-x/java/OhZygoteConnection.java'
 SCHEDULER = 'src/framework/app-bridge/activity/java/AppSchedulerBridge.java'
 
@@ -687,6 +688,29 @@ NAME_SOURCES = [
      '        mContext = context;\n        mVoiceInteractionManagerService = IVoiceInteractionManagerService.Stub.asInterface(\n                ServiceManager.getService(Context.VOICE_INTERACTION_MANAGER_SERVICE));'),
     (FB + 'core/java/android/permission/LegacyPermissionManager.java',
      '    public LegacyPermissionManager() throws ServiceManager.ServiceNotFoundException {\n        this(ILegacyPermissionManager.Stub.asInterface(ServiceManager.getServiceOrThrow(\n                "legacy_permission")));'),
+    (FB + 'core/java/android/os/SystemVibratorManager.java',
+     '        mService = IVibratorManagerService.Stub.asInterface(\n'
+     '                ServiceManager.getService(Context.VIBRATOR_MANAGER_SERVICE));'),
+    (SSR,
+     '                            service = IAppFunctionManager.Stub.asInterface(\n'
+     '                                    ServiceManager.getServiceOrThrow(Context.APP_FUNCTION_SERVICE));'),
+    (FB + 'graphics/java/android/graphics/HardwareRenderer.java',
+     '                IBinder binder = ServiceManager.getService("graphicsstats");\n'
+     '                if (binder == null) return;\n'
+     '                mGraphicsStatsService = IGraphicsStats.Stub.asInterface(binder);'),
+    (PSM, '    public ServiceRegisterer getProfilingServiceRegisterer() {\n'
+          '        return new ServiceRegisterer("profiling_service");',
+     'packages/modules/Profiling/framework/java/android/os/ProfilingManager.java',
+     '        mProfilingService =\n'
+     '                IProfilingService.Stub.asInterface(\n'
+     '                        ProfilingFrameworkInitializer.getProfilingServiceManager()\n'
+     '                                .getProfilingServiceRegisterer()\n'
+     '                                .get());',
+     'getProfilingServiceRegisterer()'),
+    (FB + 'core/java/com/android/internal/protolog/ProtoLogConfigurationClient.java',
+     '        var service = ServiceManager.getService(PROTOLOG_CONFIGURATION_SERVICE);\n'
+     '        if (service != null) {\n'
+     '            return IProtoLogConfigurationService.Stub.asInterface(service);'),
     (SSR,
      'return new TetheringManager(\n'
      '                        ctx, () -> ServiceManager.getService(Context.TETHERING_SERVICE));',
@@ -724,6 +748,7 @@ REGISTRAR_PINS = [
     (TSM, '            return ServiceManager.getService(mServiceName);\n'),
     (BSM, '            return ServiceManager.getService(mServiceName);\n'),
     (MSM, '            return ServiceManager.getService(mServiceName);\n'),
+    (PSM, '            return ServiceManager.getService(mServiceName);\n'),
 ]
 
 # Production texts the wiring follows: the install statements (cut and run) and bindApplication's services = null.
@@ -924,7 +949,12 @@ def aosp_names(aosp):
             names.append(arg[1:-1])
             ifaces.append(found[0])
             continue
-        src, const = (context, arg[len('Context.'):]) if arg.startswith('Context.') else (text, arg)
+        if arg.startswith('Context.'):
+            src, const = context, arg[len('Context.'):]
+        elif re.fullmatch(r'\w+', arg) and ('import static android.content.Context.%s;' % arg) in text:
+            src, const = context, arg
+        else:
+            src, const = text, arg
         values = re.findall(r'\bString\s+%s\s*=\s*"([^"]*)";' % re.escape(const), src) if re.fullmatch(r'\w+', const) else []
         if len(values) != 1:
             fails.append('FAIL name pin %s: %s resolves to %s' % (path, arg, values))
