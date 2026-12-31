@@ -656,6 +656,24 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // baseline with bounded callback tracking and fail-closed @SystemApi control methods.
             case "advanced_protection":
                 return getAdapterBinder("adapter.security.AdvancedProtectionServiceAdapter");
+            // r5z: Context.BLOB_STORE_SERVICE ("blob_store"). Honest empty baseline (0L quota,
+            // immediate waitForIdle callback, fail-closed cross-user/admin blob APIs).
+            case "blob_store":
+                return getAdapterBinder("adapter.blob.BlobStoreManagerAdapter");
+            // r5z: Context.CONSUMER_IR_SERVICE ("consumer_ir"). Honest no-IR-blaster baseline.
+            case "consumer_ir":
+                return getAdapterBinder("adapter.hardware.ConsumerIrServiceAdapter");
+            // r5z: Context.WIFI_P2P_SERVICE ("wifip2p"). Honest Wi-Fi Direct unavailable baseline.
+            case "wifip2p":
+                return getAdapterBinder("adapter.wifi.WifiP2pManagerAdapter");
+            // r5z: Context.WIFI_AWARE_SERVICE ("wifiaware"). Honest Wi-Fi Aware unavailable
+            // baseline with immediate callback failure replies (no hangs) & fail-closed controls.
+            case "wifiaware":
+                return getAdapterBinder("adapter.wifi.WifiAwareManagerAdapter");
+            // r5z: Context.WIFI_RTT_RANGING_SERVICE ("wifirtt"). Honest Wi-Fi RTT unavailable
+            // baseline with immediate STATUS_CODE_FAIL_RTT_NOT_AVAILABLE callback replies.
+            case "wifirtt":
+                return getAdapterBinder("adapter.wifi.WifiRttManagerAdapter");
             // Explicit stub-null whitelist (feedback.txt line 12): services
             // for which OH has no analog and HelloWorld path tolerates null.
             case "network_management":

@@ -245,9 +245,54 @@ inline int32_t computeAndroidMetaState(const std::vector<int32_t>& pressedOhKeys
     return meta;
 }
 
+// Pure decision helper for OH -> Android KeyEvent DOWN/UP pairing (r5z).
+// OHOS 7.0 MMI / SceneBoard frequently intercepts KEY_ACTION_DOWN for
+// KEYCODE_BACK (uinput -K -d 2 -u 2 and hardware back) and delivers only
+// KEY_ACTION_UP to the window consumer. Android Activity.onKeyUp() fires
+// onBackPressed() only when event.isTracking() is true, which requires a
+// preceding ACTION_DOWN with matching downTime. When an unpaired BACK UP
+// arrives (backDownNs <= 0), synthesize the missing DOWN first; when a real
+// DOWN already arrived (backDownNs > 0), consume it cleanly without doubling.
+struct KeyPublishPlan {
+    bool synthesizeDown;
+    int64_t downTimeNs;
+};
+
+inline KeyPublishPlan planKeyPublish(int32_t androidKeyCode, int32_t androidAction,
+                                     int64_t eventTimeNs, int64_t& keyDownNs,
+                                     int64_t& backDownNs) {
+    if (androidKeyCode == AKEYCODE_BACK) {
+        if (androidAction == 0 /* ACTION_DOWN */) {
+            backDownNs = eventTimeNs;
+            return {false, eventTimeNs};
+        }
+        if (backDownNs > 0) {
+            int64_t dt = backDownNs;
+            backDownNs = 0;
+            return {false, dt};
+        }
+        return {true, eventTimeNs};
+    }
+    if (androidAction == 0 /* ACTION_DOWN */) {
+        keyDownNs = eventTimeNs;
+        return {false, eventTimeNs};
+    }
+    int64_t dt = (keyDownNs > 0) ? keyDownNs : eventTimeNs;
+    keyDownNs = 0;
+    return {false, dt};
+}
+
+inline int64_t monotonicNowNs() {
+    struct timespec ts {};
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<int64_t>(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
+}
+
 }  // anonymous namespace
 
 namespace oh_adapter {
+
+static void eraseSessionGestureState(int32_t sessionId);
 
 OHInputBridge& OHInputBridge::getInstance() {
     static OHInputBridge instance;
@@ -276,15 +321,18 @@ void OHInputBridge::registerInputChannel(int32_t sessionId,
 }
 
 void OHInputBridge::unregisterInputChannel(int32_t sessionId) {
-    std::lock_guard<std::mutex> lock(mutex_);
+    {
+        std::lock_guard<std::mutex> lock(mutex_);
 
-    auto it = sessions_.find(sessionId);
-    if (it != sessions_.end()) {
-        // Dropping the publisher closes the server-side channel it owns (the
-        // native channel was extracted from the Java object at registration).
-        LOGI("Unregistered input channel: session=%{public}d", sessionId);
-        sessions_.erase(it);
+        auto it = sessions_.find(sessionId);
+        if (it != sessions_.end()) {
+            // Dropping the publisher closes the server-side channel it owns (the
+            // native channel was extracted from the Java object at registration).
+            LOGI("Unregistered input channel: session=%{public}d", sessionId);
+            sessions_.erase(it);
+        }
     }
+    eraseSessionGestureState(sessionId);
 }
 
 void OHInputBridge::registerOHInputFd(int32_t sessionId, int ohInputFd) {
@@ -563,13 +611,19 @@ void OHInputBridge::monitorOHInputEvents() {
 // so the state lives per session behind its own mutex.  Lock order:
 // g_gestureMutex before OHInputBridge::mutex_ (taken inside inject*).
 struct GestureState {
-    int64_t keyDownNs = 0;          // DOWN timestamp the matching key UP must carry
+    int64_t keyDownNs = 0;          // DOWN timestamp the matching non-BACK key UP must carry
+    int64_t backDownNs = 0;         // DOWN timestamp for KEYCODE_BACK (tracked independently, r5z)
     int64_t gestureDownNs = 0;      // gesture-level downTime (AOSP semantics)
     int32_t slotOhId[32] = {};      // android pointer id -> OH pointer id
     uint32_t slotInUse = 0;         // bit i <=> android id i live
 };
 std::mutex g_gestureMutex;
 std::unordered_map<int32_t, GestureState> g_gesture;
+
+static void eraseSessionGestureState(int32_t sessionId) {
+    std::lock_guard<std::mutex> lock(g_gestureMutex);
+    g_gesture.erase(sessionId);
+}
 
 // OH KeyEvent -> Android KeyEvent published into sessionId's channel.
 // Returns 0 when published, 1 when deliberately dropped (non DOWN/UP action,
@@ -601,31 +655,37 @@ int32_t ConvertAndPublishKey(int32_t sessionId, const std::shared_ptr<OHOS::MMI:
 
     // OH timestamps are microseconds; Android InputMessage expects ns.
     int64_t eventTimeNs = keyEvent->GetActionTime() * 1000LL;
-    // Android back-key dispatch ties DOWN and UP together: Activity.onKeyDown
-    // calls event.startTracking() for KEYCODE_BACK, and onKeyUp fires
-    // onBackPressed() only when event.isTracking() — which requires the UP to
-    // carry the matching DOWN timestamp.
-    int64_t downTimeNs;
+    if (eventTimeNs <= 0) {
+        eventTimeNs = monotonicNowNs();
+    }
+    KeyPublishPlan plan;
     {
         std::lock_guard<std::mutex> lock(g_gestureMutex);
         GestureState& g = g_gesture[sessionId];
-        if (androidAction == 0 /* DOWN */) {
-            g.keyDownNs = eventTimeNs;
-            downTimeNs = eventTimeNs;
-        } else {
-            downTimeNs = (g.keyDownNs > 0) ? g.keyDownNs : eventTimeNs;
-        }
+        plan = planKeyPublish(androidKeyCode, androidAction, eventTimeNs, g.keyDownNs, g.backDownNs);
     }
 
     const int32_t androidMetaState = computeAndroidMetaState(keyEvent->GetPressedKeys());
+    if (plan.synthesizeDown) {
+        LOGI("KeyEvent: session=%{public}d unpaired KEYCODE_BACK UP -> synthesizing paired DOWN "
+             "down=%{public}lldns", sessionId, (long long)plan.downTimeNs);
+        int32_t downRc = OHInputBridge::getInstance().injectKeyEvent(
+            sessionId, /*action=*/0, androidKeyCode, androidMetaState,
+            plan.downTimeNs, plan.downTimeNs, nullptr);
+        if (downRc != 0) {
+            LOGE("KeyEvent: session=%{public}d synthetic KEYCODE_BACK DOWN failed rc=%{public}d",
+                 sessionId, downRc);
+            return downRc;
+        }
+    }
     LOGI("KeyEvent: session=%{public}d ohKey=%{public}d->android=%{public}d "
          "ohAction=%{public}d->%{public}d meta=0x%{public}x down=%{public}lldns evt=%{public}lldns",
          sessionId, ohKeyCode, androidKeyCode, ohAction, androidAction, androidMetaState,
-         (long long)downTimeNs, (long long)eventTimeNs);
+         (long long)plan.downTimeNs, (long long)eventTimeNs);
 
     return OHInputBridge::getInstance().injectKeyEvent(
         sessionId, androidAction, androidKeyCode, androidMetaState,
-        downTimeNs, eventTimeNs, outSeq);
+        plan.downTimeNs, eventTimeNs, outSeq);
 }
 
 // OH PointerEvent -> Android MotionEvent published into sessionId's channel.
