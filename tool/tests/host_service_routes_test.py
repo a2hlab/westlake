@@ -729,6 +729,44 @@ NAME_SOURCES = [
      '                                Context.ADVANCED_PROTECTION_SERVICE);\n'
      '                        IAdvancedProtectionService service =\n'
      '                                IAdvancedProtectionService.Stub.asInterface(iBinder);'),
+    (FB + 'apex/blobstore/framework/java/android/app/blob/BlobStoreManagerFrameworkInitializer.java',
+     '        SystemServiceRegistry.registerContextAwareService(\n'
+     '                Context.BLOB_STORE_SERVICE, BlobStoreManager.class,\n'
+     '                (context, service) ->\n'
+     '                        new BlobStoreManager(context, IBlobStoreManager.Stub.asInterface(service)));'),
+    (FB + 'core/java/android/hardware/ConsumerIrManager.java',
+     '        mService = IConsumerIrService.Stub.asInterface(\n'
+     '                ServiceManager.getServiceOrThrow(Context.CONSUMER_IR_SERVICE));'),
+    (WIFI_INIT,
+     '        SystemServiceRegistry.registerContextAwareService(\n'
+     '                Context.WIFI_P2P_SERVICE,\n'
+     '                WifiP2pManager.class,\n'
+     '                (context, serviceBinder) -> {\n'
+     '                    if (!context.getPackageManager().hasSystemFeature(\n'
+     '                            PackageManager.FEATURE_WIFI_DIRECT)) {\n'
+     '                        return null;\n'
+     '                    }\n'
+     '                    IWifiP2pManager service = IWifiP2pManager.Stub.asInterface(serviceBinder);'),
+    (WIFI_INIT,
+     '        SystemServiceRegistry.registerContextAwareService(\n'
+     '                Context.WIFI_AWARE_SERVICE,\n'
+     '                WifiAwareManager.class,\n'
+     '                (context, serviceBinder) -> {\n'
+     '                    if (!context.getPackageManager().hasSystemFeature(\n'
+     '                            PackageManager.FEATURE_WIFI_AWARE)) {\n'
+     '                        return null;\n'
+     '                    }\n'
+     '                    IWifiAwareManager service = IWifiAwareManager.Stub.asInterface(serviceBinder);'),
+    (WIFI_INIT,
+     '        SystemServiceRegistry.registerContextAwareService(\n'
+     '                Context.WIFI_RTT_RANGING_SERVICE,\n'
+     '                WifiRttManager.class,\n'
+     '                (context, serviceBinder) -> {\n'
+     '                    if (!context.getPackageManager().hasSystemFeature(\n'
+     '                            PackageManager.FEATURE_WIFI_RTT)) {\n'
+     '                        return null;\n'
+     '                    }\n'
+     '                    IWifiRttManager service = IWifiRttManager.Stub.asInterface(serviceBinder);'),
     (SSR,
      'return new TetheringManager(\n'
      '                        ctx, () -> ServiceManager.getService(Context.TETHERING_SERVICE));',
