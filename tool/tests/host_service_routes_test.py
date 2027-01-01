@@ -784,6 +784,25 @@ NAME_SOURCES = [
     (FB + 'core/java/android/app/people/PeopleManager.java',
      '        mService = IPeopleManager.Stub.asInterface(ServiceManager.getServiceOrThrow(\n'
      '                Context.PEOPLE_SERVICE));'),
+    (FB + 'core/java/android/view/textclassifier/SystemTextClassifier.java',
+     '        mManagerService = ITextClassifierService.Stub.asInterface(\n'
+     '                ServiceManager.getServiceOrThrow(Context.TEXT_CLASSIFICATION_SERVICE));'),
+    (SSR,
+     '                                : ServiceManager.getService(Context.SELECTION_TOOLBAR_SERVICE);\n'
+     '                        if (b == null) {\n'
+     '                            return null;\n'
+     '                        }\n'
+     '                        return new SelectionToolbarManager(\n'
+     '                                ISelectionToolbarManager.Stub.asInterface(b));'),
+    (SSR,
+     '                IBinder b = ServiceManager.getServiceOrThrow(Context.FONT_SERVICE);\n'
+     '                return FontManager.create(IFontManager.Stub.asInterface(b));'),
+    (SSR,
+     '                IBinder b = ServiceManager.getServiceOrThrow(Context.MIDI_SERVICE);\n'
+     '                return new MidiManager(IMidiManager.Stub.asInterface(b));'),
+    (SSR,
+     '                        IBinder b = ServiceManager.getService(Context.TRANSLATION_MANAGER_SERVICE);\n'
+     '                        ITranslationManager service = ITranslationManager.Stub.asInterface(b);'),
     (SSR,
      'return new TetheringManager(\n'
      '                        ctx, () -> ServiceManager.getService(Context.TETHERING_SERVICE));',

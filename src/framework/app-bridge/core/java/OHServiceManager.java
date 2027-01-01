@@ -693,6 +693,28 @@ public final class OHServiceManager extends IServiceManager.Stub {
             // store with fail-closed privileged conversation directory APIs.
             case "people":
                 return getAdapterBinder("adapter.people.PeopleManagerAdapter");
+            // r6b: Context.TEXT_CLASSIFICATION_SERVICE ("textclassification"). Resolves live
+            // SystemTextClassifier getServiceOrThrow lookups with fast-fail NO_OP fallback
+            // callbacks and bounded LRU session tracking.
+            case "textclassification":
+                return getAdapterBinder("adapter.textclassifier.TextClassificationServiceAdapter");
+            // r6b: Context.SELECTION_TOOLBAR_SERVICE ("selection_toolbar"). Resolves live
+            // SelectionToolbarManager getServiceOrThrow lookups on phones and replies onInvisible.
+            case "selection_toolbar":
+                return getAdapterBinder("adapter.selectiontoolbar.SelectionToolbarManagerAdapter");
+            // r6b: Context.FONT_SERVICE ("font"). Read-only preinstalled SystemFonts config with
+            // fail-closed privileged UPDATE_FONTS endpoints.
+            case "font":
+                return getAdapterBinder("adapter.fonts.FontManagerAdapter");
+            // r6b: Context.MIDI_SERVICE ("midi"). Honest 0-MIDI-device baseline with bounded
+            // listener tracking, non-blocking open callbacks, & fail-closed device servers.
+            case "midi":
+                return getAdapterBinder("adapter.midi.MidiManagerAdapter");
+            // r6b: Context.TRANSLATION_MANAGER_SERVICE ("translation"). Honest on-device
+            // translation unavailable baseline with immediate ResultReceiver replies (no hangs),
+            // own-user checks, bounded callback maps, & fail-closed UI translation updates.
+            case "translation":
+                return getAdapterBinder("adapter.translation.TranslationManagerAdapter");
             // Explicit stub-null whitelist (feedback.txt line 12): services
             // for which OH has no analog and HelloWorld path tolerates null.
             case "network_management":
