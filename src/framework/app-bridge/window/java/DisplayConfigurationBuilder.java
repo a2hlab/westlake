@@ -75,6 +75,8 @@ public final class DisplayConfigurationBuilder {
         // landscape (bars are taken out of screenHeightDp) and report a
         // CONFIG_SMALLEST_SCREEN_SIZE change that a real device never sends.
         cfg.smallestScreenWidthDp = (int) (Math.min(widthPx, heightPx) / density + 0.5f);
+        cfg.screenLayout = ScreenLayoutLogic.applySizeAndLong(
+                cfg.screenLayout, cfg.screenWidthDp, cfg.screenHeightDp);
         cfg.orientation = widthPx >= heightPx
                 ? Configuration.ORIENTATION_LANDSCAPE : Configuration.ORIENTATION_PORTRAIT;
     }

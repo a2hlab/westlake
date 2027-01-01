@@ -195,6 +195,7 @@ public class TrampolineTest {
 
         void revealBackStack(IBinder token) {}
         static void noteResumed(IBinder token) {}
+        static void maybeHandoffSplashScreen(IBinder token, boolean handleSplashScreenExit) {}
         void reportOhLifecycle(IBinder token, int state, String reason) {}
         static void reclaimOhFocus(IBinder token, String reason) {}
         static int nativeTerminateAbilityByTokenAddr(long address, int result) {

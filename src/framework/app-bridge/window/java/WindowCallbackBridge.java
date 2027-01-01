@@ -238,6 +238,18 @@ public class WindowCallbackBridge {
             java.lang.reflect.Method m = viewRootImpl.getClass()
                     .getMethod("windowFocusChanged", boolean.class);
             m.invoke(viewRootImpl, focused);
+            WindowSessionAdapter wsa = WindowSessionAdapter.getInstance();
+            if (wsa != null) {
+                android.os.IBinder wb = null;
+                if (androidWindow instanceof android.view.IWindow) {
+                    wb = ((android.view.IWindow) androidWindow).asBinder();
+                } else if (androidWindow instanceof android.os.IBinder) {
+                    wb = (android.os.IBinder) androidWindow;
+                }
+                if (wb != null) {
+                    wsa.notifyWindowIdFocusChanged(wb, focused);
+                }
+            }
             AdapterLog.d(TAG, "windowFocusChanged latched on ViewRootImpl(focused=" + focused
                        + ") — main looper will dispatch after setView completes");
         } catch (Exception e) {
@@ -350,12 +362,23 @@ public class WindowCallbackBridge {
             android.os.IBinder target = wsa.taskFocusWindowForRootWindow(root);
             if (target != null) {
                 dispatchWindowFocus(target, focused);
+                if (focused) {
+                    // Ported from upstream commit 4836007: refresh status/nav avoid-area
+                    // insets on focus gain (deduplicated in WSA via rec.lastPushedInsets)
+                    // so cold/paired launches and BG->FG returns never keep 0-px insets.
+                    IWindow iw = asIWindow(target);
+                    if (iw != null) wsa.onOhAvoidAreaChanged(iw);
+                }
             } else {
                 AdapterLog.w(TAG, "UpdateFocusStatus(" + focused + "): task has no top window, dropped");
             }
             return;
         }
         dispatchWindowFocusChanged(focused);
+        if (focused && wsa != null) {
+            IWindow iw = activeIWindow();
+            if (iw != null) wsa.onOhAvoidAreaChanged(iw);
+        }
     }
 
     /**
@@ -406,6 +429,16 @@ public class WindowCallbackBridge {
         // handled separately by onUpdateFocusStatus -> windowFocusChanged.
         logBridged("UpdateActiveStatus(" + isActive + ",type=" + windowType + ")",
                 "-> no-op for visibility (OH active status is lifecycle/brightness only)");
+        if (windowType == 1) {
+            WindowSessionAdapter wsa = WindowSessionAdapter.getInstance();
+            if (wsa != null) {
+                if (!isActive) {
+                    wsa.onOhMainWindowDeactivated(activeWindowBinder());
+                } else {
+                    wsa.onOhMainWindowActivated(activeWindowBinder());
+                }
+            }
+        }
     }
 
     // ============================================================

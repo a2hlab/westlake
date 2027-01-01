@@ -225,8 +225,12 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         return sInstance;
     }
 
+    private static final adapter.broadcast.BroadcastBurstGuardLogic sCesBurstGuard =
+            new adapter.broadcast.BroadcastBurstGuardLogic();
+
     public ActivityManagerAdapter() {
         mOhAbilityManager = nativeGetOHAbilityManagerService();
+        SameAppSubProcessManager.setBroadcastDeliverer(this::deliverToOwnReceivers);
         AdapterLog.i(TAG, "ActivityManagerAdapter created, OH handle=0x" +
                 Long.toHexString(mOhAbilityManager));
     }
@@ -1592,6 +1596,20 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
                 + " -> ohAction=" + ohAction
                 + ", ordered=" + serialized + ", sticky=" + sticky);
 
+        // Ported from upstream commit 6e48c0d: deliver unordered non-M4-03 broadcasts to
+        // dynamic receivers in this app's other live same-APK processes (never spawns).
+        fanOutUnorderedToSameAppSiblings(intent, serialized, sticky, permissions);
+
+        // r6c: Guard OHOS global CES against runaway single-process non-M4-03 broadcast loops
+        // (e.g. >64 identical actions/sec from one process starving cesfwk_service/foundation).
+        if (!allowNonM403CesPublish(ohAction)) {
+            if (!m403Action && serialized && resultTo != null
+                    && adapter.packagemanager.GmsPackageTrust.ownerQueryCaller()) {
+                deliverOrderedResultReceiver(resultTo, intent, resultCode, resultData, map, userId);
+            }
+            return 0;
+        }
+
         // Publish via JNI -> C++ -> CES
         int result = nativePublishCommonEvent(
                 ohAction, extrasJson, uri,
@@ -1610,6 +1628,32 @@ public class ActivityManagerAdapter extends IActivityManager.Stub implements IAc
         }
 
         return result;
+    }
+
+    private static void fanOutUnorderedToSameAppSiblings(Intent intent, boolean serialized,
+            boolean sticky, String[] permissions) {
+        if (intent == null || serialized || sticky || intent.getComponent() != null) return;
+        if (permissions != null && permissions.length > 0) return;
+        String targetPkg = intent.getPackage();
+        String ownPkg = android.app.ActivityThread.currentPackageName();
+        if (targetPkg != null && !targetPkg.isEmpty()
+                && ownPkg != null && !targetPkg.equals(ownPkg)) {
+            return;
+        }
+        SameAppSubProcessManager.deliverBroadcastToSiblings(intent);
+    }
+
+    private static boolean allowNonM403CesPublish(String ohAction) {
+        adapter.broadcast.BroadcastBurstGuardLogic.Decision d =
+                sCesBurstGuard.evaluate(ohAction, android.os.SystemClock.uptimeMillis());
+        if (!d.allowed) {
+            if (d.shouldLogSuppression) {
+                AdapterLog.w(TAG, "broadcastIntent: suppressed CES burst for " + ohAction
+                        + " (suppressedInWindow=" + d.suppressedInWindow + ")");
+            }
+            return false;
+        }
+        return true;
     }
 
     private static void deliverOrderedResultReceiver(IIntentReceiver resultTo, Intent intent,

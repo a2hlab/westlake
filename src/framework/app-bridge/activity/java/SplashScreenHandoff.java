@@ -73,13 +73,13 @@ final class SplashScreenHandoff {
             new Handler(Looper.getMainLooper()).post(() -> onResumed(token, activity));
             return;
         }
-        if (sStarted.put(token, Boolean.TRUE) != null) return;
         Window window = activity.getWindow();
         final View decor = window != null ? window.peekDecorView() : null;
         if (!(decor instanceof ViewGroup)) {
             log(activity, "no decor view, so its exit listener is not called");
             return;
         }
+        if (sStarted.put(token, Boolean.TRUE) != null) return;
         final ViewTreeObserver.OnDrawListener[] listener = new ViewTreeObserver.OnDrawListener[1];
         final boolean[] drawn = new boolean[1];
         listener[0] = () -> {
@@ -98,7 +98,13 @@ final class SplashScreenHandoff {
 
     /** As ActivityThread.createSplashScreen: add the view, hand it over at its first draw. */
     private static void attach(final IBinder token, final Activity activity, final ViewGroup decor) {
-        if (activity.isFinishing() || activity.isDestroyed()) return;
+        if (!SplashScreenHandoffLogic.canAttach(
+                activity.isFinishing(),
+                activity.isDestroyed(),
+                decor.isAttachedToWindow(),
+                true)) {
+            return;
+        }
         if (!SplashScreen.SplashScreenManagerGlobal.getInstance().containsExitListener(token)) return;
         final SplashScreenView view;
         try {
@@ -130,6 +136,13 @@ final class SplashScreenHandoff {
         SplashScreen.SplashScreenManagerGlobal global =
                 SplashScreen.SplashScreenManagerGlobal.getInstance();
         if (activity.isDestroyed() || !global.containsExitListener(token)) {
+            view.remove();
+            return;
+        }
+        if (!SplashScreenHandoffLogic.canHandOver(
+                activity.isFinishing(),
+                activity.isDestroyed(),
+                global.containsExitListener(token))) {
             view.remove();
             return;
         }

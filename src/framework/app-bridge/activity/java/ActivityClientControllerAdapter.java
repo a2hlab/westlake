@@ -499,20 +499,7 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
         if (token == null) return null;
         try {
             android.app.ActivityThread at = android.app.ActivityThread.currentActivityThread();
-            if (at == null) return null;
-            java.lang.reflect.Field activitiesField =
-                    android.app.ActivityThread.class.getDeclaredField("mActivities");
-            activitiesField.setAccessible(true);
-            Object activities = activitiesField.get(at);
-            if (activities == null) return null;
-            java.lang.reflect.Method getMethod =
-                    activities.getClass().getMethod("get", Object.class);
-            Object record = getMethod.invoke(activities, token);
-            if (record == null) return null;
-            java.lang.reflect.Field activityField =
-                    record.getClass().getDeclaredField("activity");
-            activityField.setAccessible(true);
-            return (android.app.Activity) activityField.get(record);
+            return at != null ? at.getActivity(token) : null;
         } catch (Throwable t) {
             AdapterLog.w(TAG, "findActivityForToken failed: " + t);
             return null;
@@ -962,11 +949,57 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
         if (s != null) reg.revealNext(token, s);
     }
 
+    /**
+     * Activity.finishAffinity() (upstream commit 8f32498): finish this activity and any
+     * contiguous activities below it in its task sharing the same taskAffinity (lower ones
+     * first, stopping at the first activity with a different affinity).
+     */
     @Override
     public boolean finishActivityAffinity(IBinder token) {
+        if (token == null) return false;
         // The whole affinity group ends: no lower intent is revealed (4.4).
         PendingBackStackRegistry.getInstance().clearFor(token);
-        return true;
+        AdapterTaskManager tasks = AdapterTaskManager.getInstance();
+        TaskRecord task = tasks != null ? tasks.taskOf(token) : null;
+        if (task != null) {
+            java.util.List<TaskActivityRecord> snap = task.snapshot();
+            java.util.List<IBinder> liveTokens = new java.util.ArrayList<>(snap.size());
+            final java.util.Map<IBinder, String> affinities = new java.util.HashMap<>();
+            for (TaskActivityRecord r : snap) {
+                if (!r.isLive() || r.token == null) continue;
+                liveTokens.add(r.token);
+                String aff = (r.info != null && r.info.taskAffinity != null)
+                        ? r.info.taskAffinity : resolveTaskAffinity(r.token);
+                affinities.put(r.token, aff);
+            }
+            java.util.List<IBinder> targets = ActivityAffinityLogic.selectAffinityTargets(
+                    liveTokens, token, affinities::get);
+            boolean finishedSelf = false;
+            for (IBinder target : targets) {
+                boolean ok = finishActivity(target, android.app.Activity.RESULT_CANCELED, null,
+                        0 /* Activity.DONT_FINISH_TASK_WITH_ACTIVITY */);
+                if (target == token) finishedSelf = ok;
+            }
+            AdapterLog.i(TAG, "finishActivityAffinity: finished " + targets.size()
+                    + " activity(s) in task (selfOk=" + finishedSelf + ")");
+            return finishedSelf;
+        }
+        return finishActivity(token, android.app.Activity.RESULT_CANCELED, null,
+                0 /* Activity.DONT_FINISH_TASK_WITH_ACTIVITY */);
+    }
+
+    private static String resolveTaskAffinity(IBinder token) {
+        try {
+            android.app.Activity activity = findActivityForToken(token);
+            if (activity == null) return null;
+            java.lang.reflect.Field f = android.app.Activity.class.getDeclaredField("mActivityInfo");
+            f.setAccessible(true);
+            android.content.pm.ActivityInfo info = (android.content.pm.ActivityInfo) f.get(activity);
+            return info != null ? info.taskAffinity : null;
+        } catch (Throwable t) {
+            AdapterLog.d(TAG, "resolveTaskAffinity: " + t);
+            return null;
+        }
     }
 
     /**

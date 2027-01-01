@@ -155,6 +155,9 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             int sid = r.sessionId;
             sPendingFocusSessions.remove(sid);
             int rc = nativeHideWindow(sid);
+            if (rc == 0) {
+                MainSessionForegroundResyncLogic.noteClientHidden(sid);
+            }
             if (AdapterLog.on(AdapterLog.DEBUG)) AdapterLog.d(TAG, "[OH_WSA-relayout] flush deferred hide session=" + sid + " rc=" + rc);
         }
     }
@@ -1582,11 +1585,20 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                 + " visible=" + visible + " ohForeground=" + fg + " rc=" + rc);
         if (visible) {
             if (fg) {
+                if (MainSessionForegroundResyncLogic.needsHideBeforeShow(false, session, true)) {
+                    int rcResync = nativeHideWindow(session);
+                    AdapterLog.i(TAG, "[OH_WSA-relayout] task session=" + session
+                            + " resynced C++ visible cache before Foreground (hideRc=" + rcResync + ")");
+                    if (rcResync == 0) {
+                        MainSessionForegroundResyncLogic.noteClientHidden(session);
+                    }
+                }
                 int rcShow = nativeShowWindow(session);
                 if (rcShow != 0) {
                     AdapterLog.d(TAG, "[OH_WSA-relayout] task nativeShowWindow session=" + session
                             + " rc=" + rcShow);
                 } else {
+                    MainSessionForegroundResyncLogic.noteClientShown(session);
                     replayPendingFocusAfterShow(session);
                 }
             }
@@ -1595,13 +1607,21 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
         }
         if (fg) return;
         for (WindowSessionRecord r : taskWindowsFor(session)) {
-            if (r != rec && r.lastViewVis == android.view.View.VISIBLE) return;
+            if (r != rec && r.lastViewVis == android.view.View.VISIBLE) {
+                // C++ rec->visible stays true while OHOS moved this task session to
+                // STATE_BACKGROUND; mark server-deactivated so the next foreground show
+                // resyncs C++ rec->visible before calling nativeShowWindow(session).
+                MainSessionForegroundResyncLogic.noteServerDeactivated(session);
+                return;
+            }
         }
         sPendingFocusSessions.remove(session);
         int rcHide = nativeHideWindow(session);
         if (rcHide != 0) {
             AdapterLog.d(TAG, "[OH_WSA-relayout] task nativeHideWindow session=" + session
                     + " rc=" + rcHide);
+        } else {
+            MainSessionForegroundResyncLogic.noteClientHidden(session);
         }
         flushDeferredHides();
     }
@@ -1641,6 +1661,20 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
         int target = top.taskRootWindow ? -1 : top.sessionId;
         InputEventBridge.getInstance().setTaskInputTarget(sessionId, target);
         boolean fg = adapter.activity.AdapterTaskManager.getInstance().isOhForeground(topToken);
+        if (fg && MainSessionForegroundResyncLogic.needsHideBeforeShow(false, sessionId, true)) {
+            int taskSid = sessionId;
+            int rcResync = nativeHideWindow(taskSid);
+            AdapterLog.i(TAG, "[OH_WSA-task] applyTaskTop session=" + taskSid
+                    + " resynced C++ visible cache before Foreground (hideRc=" + rcResync + ")");
+            if (rcResync == 0) {
+                MainSessionForegroundResyncLogic.noteClientHidden(taskSid);
+            }
+            int rcShow = nativeShowWindow(taskSid);
+            if (rcShow == 0) {
+                MainSessionForegroundResyncLogic.noteClientShown(taskSid);
+                replayPendingFocusAfterShow(taskSid);
+            }
+        }
         for (WindowSessionRecord r : wins) {
             boolean focus = (r == top) && fg;
             WindowCallbackBridge.dispatchWindowFocus(r.windowBinder, focus);
@@ -1701,6 +1735,7 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
      */
     public static int terminateSession(int sessionId, int resultCode) {
         if (sessionId <= 0) return Integer.MIN_VALUE;
+        MainSessionForegroundResyncLogic.noteSessionClosed(sessionId);
         try {
             return nativeTerminateSession(sessionId, resultCode);
         } catch (UnsatisfiedLinkError e) {
@@ -1713,6 +1748,7 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             android.content.Intent resultData) {
         if (sessionId <= 0) return Integer.MIN_VALUE;
         if (resultData == null) return terminateSession(sessionId, resultCode);
+        MainSessionForegroundResyncLogic.noteSessionClosed(sessionId);
         try {
             adapter.activity.CrossProcessResultBridge.PackedResult packed =
                     adapter.activity.CrossProcessResultBridge.packResultIntent(resultData);
@@ -1955,6 +1991,7 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                 adapter.core.OhTokenRegistry.setMainSessionId(actToken, -1);
             }
             WindowCallbackBridge.clearRebindForSession(preId);
+            MainSessionForegroundResyncLogic.noteSessionClosed(preId);
             int rc = resultData != null
                     ? terminateSessionWithResult(preId, resultCode, resultData)
                     : nativeTerminateSession(preId, resultCode);
@@ -1969,6 +2006,7 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
         if (existingMainId > 0) {
             adapter.core.OhTokenRegistry.setMainSessionId(existingActToken, -1);
             WindowCallbackBridge.clearRebindForSession(existingMainId);
+            MainSessionForegroundResyncLogic.noteSessionClosed(existingMainId);
             int rc = resultData != null
                     ? terminateSessionWithResult(existingMainId, resultCode, resultData)
                     : nativeTerminateSession(existingMainId, resultCode);
@@ -2082,6 +2120,7 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                 return Integer.MIN_VALUE;
             }
             int sessionId = info[0];
+            MainSessionForegroundResyncLogic.noteSessionClosed(sessionId);
             int rc = resultData != null
                     ? terminateSessionWithResult(sessionId, resultCode, resultData)
                     : nativeTerminateSession(sessionId, resultCode);
@@ -3105,12 +3144,28 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
                 rec.sessionOwner = owner;
             }
             // We are showing this window, so cancel any pending deferred hide of it.
+            // r6c (RC-47/RC-52/RC-54/RC-72): if OH SceneBoard moved this main session
+            // to STATE_BACKGROUND while a hide was deferred or coalesced, C++
+            // OhSceneSessionClient still holds rec->visible=true and would silently
+            // no-op nativeShowWindow without sending ISession::Foreground(). Resync
+            // C++ rec->visible -> false via nativeHideWindow first so Foreground fires.
+            boolean wasDeferredHide = rec.deferredHide;
             rec.deferredHide = false;
+            if (shouldResyncForegroundBeforeShow(rec.sessionOwner, sessionId, wasDeferredHide)) {
+                int rcResync = nativeHideWindow(sessionId);
+                AdapterLog.i(TAG, "[OH_WSA-relayout] session=" + sessionId
+                        + " resynced C++ visible cache before Foreground (wasDeferredHide="
+                        + wasDeferredHide + " hideRc=" + rcResync + ")");
+                if (rcResync == 0) {
+                    MainSessionForegroundResyncLogic.noteClientHidden(sessionId);
+                }
+            }
             int rcShow = nativeShowWindow(sessionId);
             if (rcShow != 0) {
                 AdapterLog.d(TAG, "[OH_WSA-relayout] nativeShowWindow session=" + sessionId
                         + " rc=" + rcShow);
             } else {
+                MainSessionForegroundResyncLogic.noteClientShown(sessionId);
                 replayPendingFocusAfterShow(sessionId);
             }
             // 2026-06-02 deterministic show-before-hide: the covering window is now
@@ -3137,13 +3192,16 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             android.os.IBinder actToken = rec.sessionOwner;
             if (adapter.activity.LifecycleAdapter.isCoveredByNewerForeground(actToken)) {
                 rec.deferredHide = true;
+                MainSessionForegroundResyncLogic.noteServerDeactivated(sessionId);
                 AdapterLog.d(TAG, "[OH_WSA-relayout] session=" + sessionId
                         + " covered by newer sibling -> DEFER hide (flush on coverer show)");
             } else {
                 rec.deferredHide = false;
                 sPendingFocusSessions.remove(sessionId);
                 int rcHide = nativeHideWindow(sessionId);
-                if (rcHide != 0) {
+                if (rcHide == 0) {
+                    MainSessionForegroundResyncLogic.noteClientHidden(sessionId);
+                } else {
                     AdapterLog.d(TAG, "[OH_WSA-relayout] nativeHideWindow session=" + sessionId
                             + " rc=" + rcHide);
                 }
@@ -4365,6 +4423,22 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
             return !mRemoved && mFocused;
         }
 
+        void setFocused(boolean focused, IBinder windowToken) {
+            if (mRemoved) return;
+            boolean prev = mFocused;
+            mFocused = focused;
+            if (prev == focused || mObservers.isEmpty()) return;
+            for (android.view.IWindowFocusObserver observer : mObservers) {
+                try {
+                    if (focused) {
+                        observer.focusGained(windowToken);
+                    } else {
+                        observer.focusLost(windowToken);
+                    }
+                } catch (Throwable ignored) { }
+            }
+        }
+
         void onRemoved() {
             mRemoved = true;
             mFocused = false;
@@ -4373,13 +4447,73 @@ public class WindowSessionAdapter extends IWindowSession.Stub implements IWindow
     }
 
     /**
+     * r6c (83ac0c1 parity): propagate window focus transitions latched by
+     * WindowCallbackBridge to the window's WindowIdImpl & IWindowFocusObservers.
+     */
+    void notifyWindowIdFocusChanged(IBinder windowBinder, boolean focused) {
+        if (windowBinder == null) return;
+        WindowIdImpl wid = mWindowIds.get(windowBinder);
+        if (wid != null) {
+            wid.setFocused(focused, windowBinder);
+        }
+    }
+
+    /**
+     * r6c (RC-47/RC-52/RC-54/RC-72 + multi-activity BG->FG): record OH SceneBoard deactivation
+     * on a main or in-process task session so relayout(VISIBLE) / applyTaskTop knows to resync
+     * C++ OhSceneSessionClient::rec->visible before nativeShowWindow().
+     */
+    void onOhMainWindowDeactivated(IBinder windowBinder) {
+        if (windowBinder == null) return;
+        WindowSessionRecord rec = mByWindow.get(windowBinder);
+        if (rec != null && rec.parentSessionId <= 0) {
+            int ohSessionId = rec.taskSessionId > 0 ? rec.taskSessionId : rec.sessionId;
+            if (ohSessionId > 0) {
+                MainSessionForegroundResyncLogic.noteServerDeactivated(ohSessionId);
+            }
+        }
+    }
+
+    /**
+     * r6c: Clear server-deactivated resync state when OH SceneBoard reports the main or task
+     * window active again (e.g. after a same-token dialog dismisses without backgrounding).
+     */
+    void onOhMainWindowActivated(IBinder windowBinder) {
+        if (windowBinder == null) return;
+        WindowSessionRecord rec = mByWindow.get(windowBinder);
+        if (rec != null && rec.parentSessionId <= 0) {
+            int ohSessionId = rec.taskSessionId > 0 ? rec.taskSessionId : rec.sessionId;
+            if (ohSessionId > 0) {
+                MainSessionForegroundResyncLogic.noteClientShown(ohSessionId);
+            }
+        }
+    }
+
+    /**
+     * r6c: True iff relayout(VISIBLE) must clear a stale C++ rec->visible=true cache via
+     * nativeHideWindow before nativeShowWindow so ISession::Foreground() actually fires.
+     */
+    private static boolean shouldResyncForegroundBeforeShow(IBinder actToken,
+            int sessionId, boolean wasDeferredHide) {
+        boolean ohFg = false;
+        if (actToken != null) {
+            adapter.activity.AdapterTaskManager tasks =
+                    adapter.activity.AdapterTaskManager.getInstance();
+            ohFg = tasks != null && tasks.isOhForeground(actToken);
+        }
+        return MainSessionForegroundResyncLogic.needsHideBeforeShow(
+                wasDeferredHide, sessionId, ohFg);
+    }
+
+    /**
      * [BRIDGED] getWindowId - stable per-window IWindowId token.
      * View.getWindowId() wraps this binder; androidx.transition.WindowIdApi18.equals()
      * relies on a non-null WindowId whose token equality matches window identity.
+     * Returns null for un-added window tokens (83ac0c1 / AOSP WMS parity).
      */
     @Override
     public IWindowId getWindowId(IBinder window) throws RemoteException {
-        if (window == null) return null;
+        if (window == null || !mByWindow.containsKey(window)) return null;
         return mWindowIds.computeIfAbsent(window, k -> new WindowIdImpl());
     }
 

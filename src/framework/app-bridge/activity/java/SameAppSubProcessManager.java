@@ -85,6 +85,19 @@ public final class SameAppSubProcessManager {
     private static final int CTRL_UNBIND_SERVICE = IBinder.FIRST_CALL_TRANSACTION + 4;
     private static final int CTRL_ACQUIRE_PROVIDER = IBinder.FIRST_CALL_TRANSACTION + 5;
     private static final int CTRL_LIST_PROCESSES = IBinder.FIRST_CALL_TRANSACTION + 6;
+    private static final int CTRL_DELIVER_BROADCAST = IBinder.FIRST_CALL_TRANSACTION + 7;
+    private static final int CTRL_START_ACTIVITY = IBinder.FIRST_CALL_TRANSACTION + 8;
+
+    private static volatile java.util.function.Consumer<Intent> sBroadcastDeliverer;
+    private static volatile java.util.function.Consumer<Intent> sMainActivityStarter;
+
+    public static void setBroadcastDeliverer(java.util.function.Consumer<Intent> deliverer) {
+        sBroadcastDeliverer = deliverer;
+    }
+
+    public static void setMainActivityStarter(java.util.function.Consumer<Intent> starter) {
+        sMainActivityStarter = starter;
+    }
 
     private static final int BIND_STATUS_FAILED = 0;
     private static final int BIND_STATUS_OK = 1;
@@ -1146,6 +1159,104 @@ public final class SameAppSubProcessManager {
         }
     }
 
+    private static void sendDeliverBroadcast(IBinder control, String originProc, Intent intent)
+            throws RemoteException {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(CTRL_DESCRIPTOR);
+            data.writeString(originProc);
+            intent.writeToParcel(data, 0);
+            control.transact(CTRL_DELIVER_BROADCAST, data, reply, IBinder.FLAG_ONEWAY);
+        } finally {
+            reply.recycle();
+            data.recycle();
+        }
+    }
+
+    private static void sendStartActivityToMain(IBinder hostControl, Intent intent)
+            throws RemoteException {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(CTRL_DESCRIPTOR);
+            intent.writeToParcel(data, 0);
+            hostControl.transact(CTRL_START_ACTIVITY, data, reply, IBinder.FLAG_ONEWAY);
+        } finally {
+            reply.recycle();
+            data.recycle();
+        }
+    }
+
+    /**
+     * Ported from upstream commit 6e48c0d: deliver an unordered broadcast to dynamic receivers
+     * registered in this app's other live same-APK processes over the own-UID-authenticated
+     * SameAppBinderChannel. Never spawns a new process.
+     */
+    public static void deliverBroadcastToSiblings(Intent intent) {
+        if (intent == null || intent.getComponent() != null) return;
+        final String curProc = currentProcessName();
+        final Intent copy = new Intent(intent);
+        if (sIsSubProcess) {
+            final IBinder host = sHostControlProxy;
+            if (host == null) return;
+            sAsyncExecutor.execute(() -> {
+                try {
+                    sendDeliverBroadcast(host, curProc, copy);
+                } catch (Throwable t) {
+                    AdapterLog.d(TAG, "deliverBroadcastToSiblings(child->host) failed: " + t.getMessage());
+                }
+            });
+            return;
+        }
+        fanOutBroadcastToChildren(curProc, copy);
+    }
+
+    private static void fanOutBroadcastToChildren(String originProc, Intent copy) {
+        List<ChildRecord> targets;
+        synchronized (sChildrenLock) {
+            if (sChildren.isEmpty()) return;
+            targets = new ArrayList<>(sChildren.size());
+            for (ChildRecord c : sChildren.values()) {
+                if (c.alive && c.controlProxy != null
+                        && (originProc == null || !originProc.equals(c.processName))) {
+                    targets.add(c);
+                }
+            }
+        }
+        for (ChildRecord child : targets) {
+            final Intent childIntent = new Intent(copy);
+            child.orderedQueue.execute(() -> {
+                if (!child.alive) return;
+                try {
+                    sendDeliverBroadcast(child.controlProxy, originProc, childIntent);
+                } catch (Throwable t) {
+                    AdapterLog.d(TAG, "deliverBroadcastToSiblings(host->" + child.processName
+                            + ") failed: " + t.getMessage());
+                }
+            });
+        }
+    }
+
+    /**
+     * Ported from upstream commit 3ab1ac9: forward a non-result startActivity() from a
+     * same-app sub-process (e.g. Play Store :background) to the launched main process so
+     * the Activity launches in its declared main process with a live OH ability token and
+     * the main process's Application/DI graph.
+     */
+    public static boolean forwardStartActivityToMain(Intent intent) {
+        if (!sIsSubProcess || intent == null) return false;
+        final IBinder host = sHostControlProxy;
+        if (host == null) return false;
+        try {
+            sendStartActivityToMain(host, new Intent(intent));
+            return true;
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "forwardStartActivityToMain failed: " + t.getMessage());
+            return false;
+        }
+    }
+
     private static List<ActivityManager.RunningAppProcessInfo> queryHostProcesses(
             IBinder hostControl, String ownPkg, int myUid) {
         Parcel data = Parcel.obtain();
@@ -1290,6 +1401,19 @@ public final class SameAppSubProcessManager {
                     }
                     return true;
                 }
+                case CTRL_DELIVER_BROADCAST: {
+                    data.enforceInterface(CTRL_DESCRIPTOR);
+                    String originProc = data.readString();
+                    Intent intent = Intent.CREATOR.createFromParcel(data);
+                    handleDeliverBroadcast(isHost, originProc, intent);
+                    return true;
+                }
+                case CTRL_START_ACTIVITY: {
+                    data.enforceInterface(CTRL_DESCRIPTOR);
+                    Intent intent = Intent.CREATOR.createFromParcel(data);
+                    handleStartActivityOnMain(isHost, intent);
+                    return true;
+                }
                 default:
                     return super.onTransact(code, data, reply, flags);
             }
@@ -1364,6 +1488,37 @@ public final class SameAppSubProcessManager {
             return;
         }
         LocalServiceManager.getInstance().startLocalService(intent, comp, si);
+    }
+
+    private static void handleDeliverBroadcast(boolean isHost, String originProc, Intent intent) {
+        if (intent == null || intent.getComponent() != null) return;
+        restoreAppClassLoader(intent);
+        java.util.function.Consumer<Intent> deliverer = sBroadcastDeliverer;
+        if (deliverer != null) {
+            try {
+                deliverer.accept(new Intent(intent));
+            } catch (Throwable t) {
+                AdapterLog.w(TAG, "handleDeliverBroadcast local delivery failed: " + t.getMessage());
+            }
+        }
+        if (isHost) {
+            fanOutBroadcastToChildren(originProc, intent);
+        }
+    }
+
+    private static void handleStartActivityOnMain(boolean isHost, Intent intent) {
+        if (!isHost || intent == null) return;
+        restoreAppClassLoader(intent);
+        java.util.function.Consumer<Intent> starter = sMainActivityStarter;
+        if (starter == null) {
+            AdapterLog.w(TAG, "handleStartActivityOnMain: no starter registered");
+            return;
+        }
+        try {
+            starter.accept(new Intent(intent));
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "handleStartActivityOnMain failed: " + t.getMessage());
+        }
     }
 
     private static int handleStopService(boolean isHost, String targetProc, ComponentName comp)

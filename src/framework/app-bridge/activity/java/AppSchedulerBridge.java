@@ -1137,19 +1137,11 @@ public class AppSchedulerBridge {
         adapter.window.DisplayConfigurationBuilder.apply(
                 cfg, disp.widthPx, disp.heightPx, disp.densityDpi, disp.rotation);
 
-        // screenLayout
-        int screenLayout = android.content.res.Configuration.SCREENLAYOUT_LAYOUTDIR_LTR;
-        int sw = cfg.smallestScreenWidthDp;
-        if (sw >= 720) screenLayout |= android.content.res.Configuration.SCREENLAYOUT_SIZE_XLARGE;
-        else if (sw >= 600) screenLayout |= android.content.res.Configuration.SCREENLAYOUT_SIZE_LARGE;
-        else if (sw >= 480) screenLayout |= android.content.res.Configuration.SCREENLAYOUT_SIZE_NORMAL;
-        else screenLayout |= android.content.res.Configuration.SCREENLAYOUT_SIZE_SMALL;
-        float lr = (float) Math.max(disp.widthPx, disp.heightPx)
-                  / Math.min(disp.widthPx, disp.heightPx);
-        screenLayout |= lr >= 1.6f
-                ? android.content.res.Configuration.SCREENLAYOUT_LONG_YES
-                : android.content.res.Configuration.SCREENLAYOUT_LONG_NO;
-        cfg.screenLayout = screenLayout;
+        // screenLayout: AOSP Configuration.reduceScreenLayout size class & long screen
+        // (ported from upstream commit 3a1d930 so <480dp phones report SIZE_NORMAL instead
+        // of SIZE_SMALL, matching Google Play device compatibility & layout-normal selection).
+        cfg.screenLayout = adapter.window.ScreenLayoutLogic.computeScreenLayout(
+                cfg.screenWidthDp, cfg.screenHeightDp);
 
         // uiMode: night from colorMode, type from const.build.characteristics
         // (UiModeTypes, shared with the uimode service), then this package's
@@ -2029,7 +2021,8 @@ public class AppSchedulerBridge {
             probeLog("[B47-SLA] intent.component=" + intent.getComponent()
                     + " action=" + intent.getAction()
                     + " categories=" + intent.getCategories()
-                    + " data=" + intent.getData()
+                    + " data=" + ActivityAffinityLogic.redactUriForLog(
+                            intent.getData() != null ? intent.getData().toString() : null)
                     + " extrasKeys=" + (intent.getExtras() == null ? 0 : intent.getExtras().size())
                     + " activityInfo.theme=0x" + Integer.toHexString(activityInfo.theme)
                     + " launchMode=" + activityInfo.launchMode

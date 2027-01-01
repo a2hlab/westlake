@@ -358,8 +358,14 @@ package android.content;
 import android.os.Parcel;
 public final class Intent {
     private String action;
+    private ComponentName component;
     public Intent() {}
-    public Intent(Intent other) { this.action = other == null ? null : other.action; }
+    public Intent(Intent other) {
+        this.action = other == null ? null : other.action;
+        this.component = other == null ? null : other.component;
+    }
+    public ComponentName getComponent() { return component; }
+    public Intent setComponent(ComponentName c) { this.component = c; return this; }
     public void setExtrasClassLoader(ClassLoader cl) {}
     public void writeToParcel(Parcel out, int flags) { out.writeString(action); }
     public static final Creator CREATOR = new Creator();

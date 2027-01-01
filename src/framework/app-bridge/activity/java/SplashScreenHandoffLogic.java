@@ -20,6 +20,27 @@ public final class SplashScreenHandoffLogic {
         return handleSplashScreenExit && token != null && activity != null;
     }
 
+    /**
+     * Guard before creating & attaching SplashScreenView to decor (668a647 case 4):
+     * activity must not be finishing/destroyed, decor must be attached to a window,
+     * and the exit listener must still be registered.
+     */
+    public static boolean canAttach(
+            boolean finishing, boolean destroyed, boolean attachedToWindow,
+            boolean hasExitListener) {
+        return !finishing && !destroyed && attachedToWindow && hasExitListener;
+    }
+
+    /**
+     * Guard before handing SplashScreenView over to exit listener (668a647 case 6):
+     * activity must not be finishing or destroyed and exit listener must still be registered;
+     * otherwise the temporary SplashScreenView must be removed immediately.
+     */
+    public static boolean canHandOver(
+            boolean finishing, boolean destroyed, boolean hasExitListener) {
+        return !finishing && !destroyed && hasExitListener;
+    }
+
     public static Integer nonTransparentOrNull(Integer color) {
         if (color == null) {
             return null;
