@@ -162,6 +162,8 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
         int special = tryHandleSystemDialogIntent(callingPackage, intent, resolvedType,
                 resultTo, resultWho, requestCode, options);
         if (special != InProcessActivityStarter.NOT_HANDLED) return special;
+        int subProcForward = tryForwardMainActivityFromSubProcess(intent, resolvedType, requestCode);
+        if (subProcForward != InProcessActivityStarter.NOT_HANDLED) return subProcForward;
         int inProc = tryStartInProcess(callingPackage, intent, resolvedType, resultTo,
                 resultWho, requestCode, options);
         if (inProc != InProcessActivityStarter.NOT_HANDLED) return inProc;
@@ -170,7 +172,78 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
         // token; the Android launch flags are read from the Intent inside
         // bridgeStartAbility and threaded to OH, which decides task grouping
         // server-side (mirrors AOSP ATMS ActivityStarter).
-        return startViaOhForResultOrDeferMainBal("startActivity", intent, resultTo, resultWho, requestCode);
+        int ohRc = startViaOhForResultOrDeferMainBal("startActivity", intent, resultTo, resultWho, requestCode);
+        if ((ohRc == ActivityManager.START_CLASS_NOT_FOUND
+                || ohRc == ActivityManager.START_INTENT_NOT_RESOLVED)
+                && WebLinkDialog.opensWebLink(intent)
+                && WebLinkDialog.show(intent.getData(), resultTo)) {
+            logBridged("startActivity", "implicit http(s) browser absent -> WebLinkDialog fallback");
+            return ActivityManager.START_SUCCESS;
+        }
+        return ohRc;
+    }
+
+    static {
+        SameAppSubProcessManager.setMainActivityStarter(forwardedIntent -> {
+            if (forwardedIntent == null) return;
+            android.os.Handler main = new android.os.Handler(android.os.Looper.getMainLooper());
+            main.post(() -> {
+                try {
+                    String pkg = android.app.ActivityThread.currentPackageName();
+                    IBinder fg = LifecycleAdapter.getForegroundToken();
+                    getInstance().startActivity(null, pkg, null, forwardedIntent,
+                            forwardedIntent.getType(), fg, null, -1, 0, null, null);
+                } catch (Throwable t) {
+                    AdapterLog.w(TAG, "forwarded main-process startActivity failed: " + t);
+                }
+            });
+        });
+    }
+
+    /**
+     * Ported from upstream commit 3ab1ac9: when a same-app sub-process (e.g. Play Store
+     * :background) starts a non-result Activity declared for this app's main process,
+     * forward it over SameAppBinderChannel so it launches in the main process with a live
+     * OH ability token and the main process's Application/DI graph.
+     */
+    private static int tryForwardMainActivityFromSubProcess(
+            Intent intent, String resolvedType, int requestCode) {
+        if (intent == null || requestCode >= 0 || !SameAppSubProcessManager.isSubProcess()) {
+            return InProcessActivityStarter.NOT_HANDLED;
+        }
+        String ownPkg = android.app.ActivityThread.currentPackageName();
+        if (ownPkg == null || ownPkg.isEmpty()) return InProcessActivityStarter.NOT_HANDLED;
+        try {
+            android.content.pm.IPackageManager pm = android.app.ActivityThread.getPackageManager();
+            if (pm == null) return InProcessActivityStarter.NOT_HANDLED;
+            android.content.pm.ResolveInfo ri = pm.resolveIntent(
+                    intent, resolvedType != null ? resolvedType : intent.getType(), 0L, 0);
+            if (ri == null || ri.activityInfo == null) return InProcessActivityStarter.NOT_HANDLED;
+            if (!ownPkg.equals(ri.activityInfo.packageName)) return InProcessActivityStarter.NOT_HANDLED;
+            String targetProc = ri.activityInfo.processName;
+            if (targetProc == null || targetProc.isEmpty()) targetProc = ownPkg;
+            if (!ownPkg.equals(targetProc)) return InProcessActivityStarter.NOT_HANDLED;
+            Intent forwarded = new Intent(intent);
+            if (forwarded.getComponent() == null && ri.activityInfo.name != null) {
+                forwarded.setComponent(new ComponentName(ownPkg, ri.activityInfo.name));
+            }
+            if (SameAppSubProcessManager.forwardStartActivityToMain(forwarded)) {
+                AdapterLog.i(TAG, "startActivity: forwarded main-process Activity "
+                        + ri.activityInfo.name + " from sub-process to host");
+                return ActivityManager.START_SUCCESS;
+            }
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "tryForwardMainActivityFromSubProcess failed: " + t);
+        }
+        return InProcessActivityStarter.NOT_HANDLED;
+    }
+
+    static boolean isImplicitHomeIntent(Intent intent) {
+        if (intent == null || intent.getComponent() != null) return false;
+        String pkg = intent.getPackage();
+        if (pkg != null && !pkg.isEmpty()) return false;
+        return Intent.ACTION_MAIN.equals(intent.getAction())
+                && intent.hasCategory(Intent.CATEGORY_HOME);
     }
 
     /**
@@ -220,6 +293,18 @@ public class ActivityTaskManagerAdapter extends IActivityTaskManager.Stub
             String resolvedType, IBinder resultTo, String resultWho, int requestCode,
             Bundle options) {
         if (intent == null) return InProcessActivityStarter.NOT_HANDLED;
+        if (isImplicitHomeIntent(intent)) {
+            logBridged("startActivity", "implicit ACTION_MAIN+CATEGORY_HOME -> moveActivityTaskToBack");
+            IBinder target = resultTo != null ? resultTo : LifecycleAdapter.getForegroundToken();
+            if (target != null) {
+                try {
+                    ActivityClientControllerAdapter.getInstance().moveActivityTaskToBack(target, true);
+                } catch (Throwable t) {
+                    AdapterLog.w(TAG, "implicit CATEGORY_HOME moveActivityTaskToBack failed: " + t);
+                }
+            }
+            return ActivityManager.START_SUCCESS;
+        }
         final String action = intent.getAction();
         if (Intent.ACTION_CHOOSER.equals(action)) {
             Intent target = intent.getParcelableExtra(Intent.EXTRA_INTENT);

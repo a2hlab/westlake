@@ -573,6 +573,9 @@ def configure(files, texts):
     """ + method(ams, "public Intent registerReceiverWithFeature(") + "\n" + method(
         ams, "public int broadcastIntentWithFeature(") + "\n" + method(
         ams, "private static void deliverOrderedResultReceiver(") + "\n" + (
+        "    private static void fanOutUnorderedToSameAppSiblings(Intent intent, boolean serialized,"
+        " boolean sticky, String[] permissions) {}\n"
+        "    private static boolean allowNonM403CesPublish(String ohAction) { return true; }\n"
         "    private static void dispatchOwnManifestReceiver(Intent intent, String className,"
         " IIntentReceiver resultTo, int initialCode, String initialData, Bundle initialExtras,"
         " boolean ordered) {}\n}")

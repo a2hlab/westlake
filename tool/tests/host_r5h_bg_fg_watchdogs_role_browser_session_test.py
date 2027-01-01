@@ -144,6 +144,18 @@ public class Binder implements IBinder {}
 package android.os;
 public class Bundle {}
 """,
+    "android/os/SystemClock.java": """
+package android.os;
+public final class SystemClock {
+    public static long uptimeMillis() { return 0L; }
+}
+""",
+    "adapter/window/MainSessionForegroundResyncLogic.java": """
+package adapter.window;
+public final class MainSessionForegroundResyncLogic {
+    public static void noteSessionClosed(int sessionId) {}
+}
+""",
     "android/net/Uri.java": """
 package android.net;
 public final class Uri {
@@ -400,6 +412,9 @@ def build_acc_r5h(acc_src: str) -> str:
         "import java.util.concurrent.*;\n"
         "public final class ActivityClientControllerAdapter {\n"
         '    static final String TAG = "AccR5hProd";\n'
+        "    private static final ActivityClientControllerAdapter INST = new ActivityClientControllerAdapter();\n"
+        "    public static ActivityClientControllerAdapter getInstance() { return INST; }\n"
+        "    public boolean moveActivityTaskToBack(IBinder tok, boolean nonRoot) { return false; }\n"
         "    public static final CopyOnWriteArrayList<String> TRANSITIONS = new CopyOnWriteArrayList<>();\n"
         "    public static void reset() {\n"
         "        TRANSITIONS.clear(); sFgAckedCycle.clear(); sBgAckedCycle.clear(); sLatestOhTargetState.clear();\n"
@@ -466,6 +481,7 @@ def build_atm_r5h(atm_src: str) -> str:
         "public final class AtmR5hProd {\n"
         '    static final String TAG = "AtmR5hProd";\n'
         "    private void logBridged(String a, String b) {}\n"
+        "    private static boolean isImplicitHomeIntent(Intent i) { return false; }\n"
         "    private static int tryStartInProcess(String a, Intent b, String c, IBinder d, String e, int f, Bundle g) { return InProcessActivityStarter.NOT_HANDLED; }\n"
         "    private int startViaOhForResult(String a, Intent b, IBinder c, String d, int e) { return 0; }\n"
         + sys_dialog
