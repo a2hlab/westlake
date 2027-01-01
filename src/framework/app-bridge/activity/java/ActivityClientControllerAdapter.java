@@ -495,6 +495,42 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
         }
     }
 
+    private static android.app.Activity findActivityForToken(IBinder token) {
+        if (token == null) return null;
+        try {
+            android.app.ActivityThread at = android.app.ActivityThread.currentActivityThread();
+            if (at == null) return null;
+            java.lang.reflect.Field activitiesField =
+                    android.app.ActivityThread.class.getDeclaredField("mActivities");
+            activitiesField.setAccessible(true);
+            Object activities = activitiesField.get(at);
+            if (activities == null) return null;
+            java.lang.reflect.Method getMethod =
+                    activities.getClass().getMethod("get", Object.class);
+            Object record = getMethod.invoke(activities, token);
+            if (record == null) return null;
+            java.lang.reflect.Field activityField =
+                    record.getClass().getDeclaredField("activity");
+            activityField.setAccessible(true);
+            return (android.app.Activity) activityField.get(record);
+        } catch (Throwable t) {
+            AdapterLog.w(TAG, "findActivityForToken failed: " + t);
+            return null;
+        }
+    }
+
+    private static void maybeHandoffSplashScreen(IBinder token, boolean handleSplashScreenExit) {
+        if (!handleSplashScreenExit || token == null) return;
+        android.app.Activity activity = findActivityForToken(token);
+        if (SplashScreenHandoffLogic.shouldHandoff(token, activity, handleSplashScreenExit)) {
+            try {
+                SplashScreenHandoff.onResumed(token, activity);
+            } catch (Throwable t) {
+                AdapterLog.e(TAG, "activityResumed: splash screen hand-off failed", t);
+            }
+        }
+    }
+
     @Override
     public void activityResumed(IBinder token, boolean handleSplashScreenExit) {
         // Android Activity.onResume done → defer OH AbilityState.FOREGROUND
@@ -504,6 +540,13 @@ public final class ActivityClientControllerAdapter extends IActivityClientContro
             return;
         }
         noteResumed(token);
+        // Port of upstream aa61dc4: when the activity registered a SplashScreen
+        // OnExitAnimationListener (API 31+ androidx core-splashscreen / ZipoApps
+        // PremiumHelper 5.x), hand over a SplashScreenView after its first frame.
+        // Invoked before TaskLifecycleDriver / re-resume early returns so both root
+        // cold-start activities and in-process driver-managed activities receive it
+        // (SplashScreenHandoff deduplicates once per token via WeakHashMap).
+        maybeHandoffSplashScreen(token, handleSplashScreenExit);
         // V12: a launched Activity resumed -> the source task held for its
         // OH BACKGROUND may now be stopped (AOSP stops after the resume).
         TaskLifecycleDriver.getInstance().onAnyActivityResumed(token);
