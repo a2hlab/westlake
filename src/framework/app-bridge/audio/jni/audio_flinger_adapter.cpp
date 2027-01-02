@@ -159,10 +159,15 @@ int32_t OhSourceFor(::android::media::audio::common::AudioSource src) {
     // (getOutputForAttr) allocates the port; the track owns the cblk ring and
     // an OH AudioRenderer.
     if (_aidl_return == nullptr) return Status::fromExceptionCode(Status::EX_ILLEGAL_ARGUMENT);
-    const uint32_t sampleRate = static_cast<uint32_t>(request.config.base.sampleRate);
+    uint32_t sampleRate = static_cast<uint32_t>(request.config.base.sampleRate);
+    // AOSP AudioTrack.Builder allows AudioFormat.SAMPLE_RATE_UNSPECIFIED (0),
+    // which AudioFlinger resolves to the output mixer's native sample rate.
+    if (sampleRate == 0) {
+        sampleRate = static_cast<uint32_t>(AudioOutputRegistry::kAfSampleRate);
+    }
     const audio_format_t format = LegacyFormat(request.config.base.format);
     const uint32_t channels = ChannelCount(request.config.base.channelMask);
-    if (format == AUDIO_FORMAT_INVALID || sampleRate == 0 || channels == 0) {
+    if (format == AUDIO_FORMAT_INVALID || sampleRate < 4000 || sampleRate > 192000 || channels == 0) {
         ALOGE("createTrack: unsupported config rate=%{public}u fmt=%{public}#x ch=%{public}u", sampleRate, format, channels);
         return Status::fromExceptionCode(Status::EX_ILLEGAL_ARGUMENT, "unsupported track config");
     }
@@ -232,7 +237,10 @@ int32_t OhSourceFor(::android::media::audio::common::AudioSource src) {
 ::android::binder::Status AudioFlingerAdapter::createRecord(const ::android::media::CreateRecordRequest& request, ::android::media::CreateRecordResponse* _aidl_return) {
 #if OH_AUDIO_HAS_RECORD
     if (_aidl_return == nullptr) return Status::fromExceptionCode(Status::EX_ILLEGAL_ARGUMENT);
-    const uint32_t sampleRate = static_cast<uint32_t>(request.config.sampleRate);
+    uint32_t sampleRate = static_cast<uint32_t>(request.config.sampleRate);
+    if (sampleRate == 0) {
+        sampleRate = static_cast<uint32_t>(AudioOutputRegistry::kAfSampleRate);
+    }
     const audio_format_t format = LegacyFormat(request.config.format);
     const uint32_t channels = InputChannelCount(request.config.channelMask);
     if (format == AUDIO_FORMAT_INVALID || sampleRate < 8000 || sampleRate > 192000 ||
@@ -287,7 +295,9 @@ int32_t OhSourceFor(::android::media::audio::common::AudioSource src) {
     _aidl_return->portId = portId;
     _aidl_return->audioRecord = rec;
     _aidl_return->serverConfig = request.config;
+    _aidl_return->serverConfig.sampleRate = static_cast<int32_t>(sampleRate);
     _aidl_return->halConfig = request.config;
+    _aidl_return->halConfig.sampleRate = static_cast<int32_t>(sampleRate);
 
     ALOGI("createRecord: %{public}s rate=%{public}u fmt=%{public}#x ch=%{public}u frames=%{public}lld (req %{public}lld) src=%{public}d -> port=%{public}d session=%{public}d",
           cfg.tag.c_str(), sampleRate, format, channels, static_cast<long long>(_aidl_return->frameCount),

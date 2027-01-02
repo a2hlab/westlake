@@ -142,6 +142,7 @@ bool registerMediaMetadataRetriever(JNIEnv* env);
 bool registerImageReader(JNIEnv* env);
 bool registerMediaCodec(JNIEnv* env);
 bool registerMediaPlayer(JNIEnv* env);
+bool registerSoundPool(JNIEnv* env);
 bool registerAudioDevices(JNIEnv* env);
 bool registerMediaDrm(JNIEnv* env);
 bool fixDisplayEventReceiverFinalizer(JNIEnv* env);

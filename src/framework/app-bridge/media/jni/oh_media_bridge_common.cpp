@@ -908,9 +908,10 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void* /*reserved*/) {
     bool ok6 = oh_media::registerAudioDevices(env);
     bool ok7 = oh_media::registerMediaDrm(env);
     bool ok8 = oh_media::fixDisplayEventReceiverFinalizer(env);
+    bool ok9 = oh_media::registerSoundPool(env);
 
-    MBLOGI(kTag, "JNI_OnLoad complete: ext=%d mmr=%d img=%d codec=%d player=%d audio=%d drm=%d derFin=%d",
-           ok1, ok2, ok3, ok4, ok5, ok6, ok7, ok8);
+    MBLOGI(kTag, "JNI_OnLoad complete: ext=%d mmr=%d img=%d codec=%d player=%d audio=%d drm=%d derFin=%d sp=%d",
+           ok1, ok2, ok3, ok4, ok5, ok6, ok7, ok8, ok9);
 
     if (env->ExceptionCheck()) {
         env->ExceptionClear();
