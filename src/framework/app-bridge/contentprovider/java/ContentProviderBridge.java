@@ -299,6 +299,17 @@ public class ContentProviderBridge extends ContentProviderNative {
     // [BRIDGED] getType -> OH DataShareHelper.GetType()
     @Override
     public String getType(AttributionSource attributionSource, Uri uri) {
+        if (Settings.AUTHORITY.equals(mAuthority) && uri != null
+                && SettingsRingtoneCacheLogic.isSettingsAuthority(uri.getAuthority())) {
+            String cacheKey = SettingsRingtoneCacheLogic.resolveCacheKey(uri.getPathSegments());
+            if (cacheKey != null) {
+                String path = SettingsRingtoneCacheLogic.selectBackingFile(cacheKey, p -> {
+                    java.io.File f = new java.io.File(p);
+                    return f.isFile() && f.canRead();
+                });
+                return path != null ? SettingsRingtoneCacheLogic.mimeTypeForPath(path) : null;
+            }
+        }
         if (!ensureConnected()) return null;
         String ohUri = ContentProviderUriConverter.toOhUri(uri);
         AdapterLog.d(TAG, "[BRIDGED] getType: " + uri);
@@ -309,6 +320,28 @@ public class ContentProviderBridge extends ContentProviderNative {
     @Override
     public ParcelFileDescriptor openFile(AttributionSource attributionSource,
             Uri uri, String mode, ICancellationSignal signal) throws FileNotFoundException {
+        // r6g: AOSP SettingsProvider serves content://[user@]settings/system/*_cache
+        // read-only for RingtoneManager / MediaPlayer default alarm/ringtone/notification
+        // playback.  OH settingsdata DataShare has no file provider (extSpCtl == nullptr).
+        if (Settings.AUTHORITY.equals(mAuthority) && uri != null
+                && SettingsRingtoneCacheLogic.isSettingsAuthority(uri.getAuthority())) {
+            String cacheKey = SettingsRingtoneCacheLogic.resolveCacheKey(uri.getPathSegments());
+            if (cacheKey != null) {
+                if (!SettingsRingtoneCacheLogic.isReadOnlyMode(mode)) {
+                    throw AdapterLog.systemOnly(TAG, "openFile(" + uri + ", " + mode + ")");
+                }
+                String path = SettingsRingtoneCacheLogic.selectBackingFile(cacheKey, p -> {
+                    java.io.File f = new java.io.File(p);
+                    return f.isFile() && f.canRead();
+                });
+                if (path == null) {
+                    throw new FileNotFoundException("No readable OH system sound for: " + uri);
+                }
+                AdapterLog.partial(TAG, "openFile(" + uri + ") -> OH system sound " + path);
+                return ParcelFileDescriptor.open(new java.io.File(path),
+                        ParcelFileDescriptor.MODE_READ_ONLY);
+            }
+        }
         if (!ensureConnected()) {
             throw new FileNotFoundException("Not connected: " + uri);
         }
