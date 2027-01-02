@@ -263,6 +263,7 @@ SRCS=(
     "$MEDIA_DIR/jni/oh_avc_encoder.cpp"
     "$MEDIA_DIR/jni/oh_media_codec.cpp"
     "$MEDIA_DIR/jni/oh_media_player.cpp"
+    "$MEDIA_DIR/jni/oh_sound_pool.cpp"
     "$MEDIA_DIR/jni/oh_image_reader.cpp"
     "$MEDIA_DIR/jni/oh_audio_devices.cpp"
 )

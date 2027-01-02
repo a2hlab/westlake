@@ -21,10 +21,16 @@ public final class OHEnvironment {
     static {
         System.loadLibrary("oh_adapter_bridge");
         try {
-            // Load AOSP media_jni first so oh_media_bridge's RegisterNatives
-            // overrides MediaExtractor, MediaMetadataRetriever, ImageReader,
-            // MediaCodecList/MediaCodec (audio), and MediaPlayer cleanly.
+            // Load AOSP media_jni and soundpool first so oh_media_bridge's
+            // RegisterNatives overrides MediaExtractor, MediaMetadataRetriever,
+            // ImageReader, MediaCodecList/MediaCodec (audio), MediaPlayer, and
+            // SoundPool cleanly without being clobbered by a later clinit load.
             System.loadLibrary("media_jni");
+            try {
+                System.loadLibrary("soundpool");
+            } catch (Throwable ignored) {
+                // SoundPool override still triggers SoundPool.<clinit> before RegisterNatives.
+            }
             System.loadLibrary("oh_media_bridge");
         } catch (Throwable t) {
             android.util.Log.w(TAG, "oh_media_bridge unavailable: " + t);
