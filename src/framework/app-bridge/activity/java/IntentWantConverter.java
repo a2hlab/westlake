@@ -89,14 +89,18 @@ public class IntentWantConverter {
         //    START_INTENT_NOT_RESOLVED instead of sending a fabricated action)
         params.type = intent.getType();
         params.action = mapAction(intent.getAction(), params.type);
-        if (params.action == null && intent.getAction() != null && component == null) {
-            AdapterLog.noEquiv(TAG, "Intent action " + intent.getAction()
-                    + " has no OH Want action equivalent (implicit start will not resolve)");
-        }
 
         // 2b. Settings-family actions that OH exposes only as explicit abilities
         if (component == null && params.bundleName == null) {
             applyExplicitTarget(intent, params);
+        }
+
+        // Report [NO-EQUIV] only when neither ACTION_MAP (2) nor an explicit
+        // OH target (2b) resolved the implicit Android action.
+        if (params.action == null && params.bundleName == null
+                && intent.getAction() != null && component == null) {
+            AdapterLog.noEquiv(TAG, "Intent action " + intent.getAction()
+                    + " has no OH Want action equivalent (implicit start will not resolve)");
         }
 
         // 2c. Categories -> entities
@@ -423,6 +427,91 @@ public class IntentWantConverter {
             // r5i/r5k: OH Settings exposes MainAbility explicitly without Android
             // settings sub-page implicit skills (prevents ActivityNotFoundException
             // on Whoscall, The Weather Channel & Android onboarding settings intents).
+            params.bundleName = OH_SETTINGS_BUNDLE;
+            params.abilityName = "com.ohos.settings.MainAbility";
+            params.action = null;
+        } else if ("android.settings.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS".equals(a)
+                || "android.settings.action.MANAGE_OVERLAY_PERMISSION".equals(a)
+                || "android.settings.action.MANAGE_WRITE_SETTINGS".equals(a)
+                || "android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION".equals(a)
+                || "android.settings.REQUEST_SCHEDULE_EXACT_ALARM".equals(a)
+                || "android.settings.APP_LOCALE_SETTINGS".equals(a)
+                || "android.settings.MANAGE_UNKNOWN_APP_SOURCES".equals(a)
+                || "android.settings.APP_NOTIFICATION_BUBBLE_SETTINGS".equals(a)) {
+            // r6f: per-app special-access settings actions (also fixes the two real
+            // AOSP constant values where r5i/r5k had ACTION_* spellings:
+            // REQUEST_IGNORE_BATTERY_OPTIMIZATIONS and action.MANAGE_OVERLAY_PERMISSION).
+            // When the Intent carries a package:<pkg> URI, route to OH Settings'
+            // application_info_entry with pushParams/settingsParamBundleName so the
+            // user lands on the app's settings page instead of crashing with
+            // ActivityNotFoundException (Godot v3, Fossify File Manager, Jigsaw,
+            // Battery Monitor, Noice exact-alarm prompt, Minimal Calendar Widget).
+            params.bundleName = OH_SETTINGS_BUNDLE;
+            params.abilityName = "com.ohos.settings.MainAbility";
+            params.action = null;
+            Uri data = intent.getData();
+            if (data != null && "package".equals(data.getScheme())) {
+                params.uri = OH_SETTINGS_APP_INFO_URI;
+                String pkg = data.getSchemeSpecificPart();
+                if (pkg != null && !pkg.isEmpty()) {
+                    String bundle = mapPackageToBundleName(pkg);
+                    params.ohParams = new String[] {
+                            "pushParams", bundle,
+                            "settingsParamBundleName", bundle };
+                }
+            }
+        } else if ("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS".equals(a)
+                || "android.settings.NOTIFICATION_POLICY_ACCESS_SETTINGS".equals(a)
+                || "android.settings.ALL_APPS_NOTIFICATION_SETTINGS".equals(a)) {
+            // r6f: notification-access settings -> OH Settings notification entry.
+            params.bundleName = OH_SETTINGS_BUNDLE;
+            params.abilityName = "com.ohos.settings.MainAbility";
+            params.action = null;
+            params.uri = "systemui_notification_settings";
+        } else if ("android.settings.REGIONAL_PREFERENCES_SETTINGS".equals(a)
+                || "android.settings.LOCALE_SETTINGS".equals(a)
+                || "android.settings.INPUT_METHOD_SETTINGS".equals(a)
+                || "android.settings.APPLICATION_DEVELOPMENT_SETTINGS".equals(a)) {
+            // r6f: locale / regional / input / dev settings -> OH Settings system entry.
+            params.bundleName = OH_SETTINGS_BUNDLE;
+            params.abilityName = "com.ohos.settings.MainAbility";
+            params.action = null;
+            params.uri = "system_and_updates";
+        } else if ("android.settings.USAGE_ACCESS_SETTINGS".equals(a)) {
+            // r6f: usage-access settings -> OH Settings privacy entry.
+            params.bundleName = OH_SETTINGS_BUNDLE;
+            params.abilityName = "com.ohos.settings.MainAbility";
+            params.action = null;
+            params.uri = "privacy_settings";
+        } else if ("android.settings.VPN_SETTINGS".equals(a)
+                || "android.settings.AIRPLANE_MODE_SETTINGS".equals(a)
+                || "android.settings.DATA_ROAMING_SETTINGS".equals(a)
+                || "android.settings.NETWORK_OPERATOR_SETTINGS".equals(a)) {
+            // r6f: network settings -> OH Settings network_settings entry.
+            params.bundleName = OH_SETTINGS_BUNDLE;
+            params.abilityName = "com.ohos.settings.MainAbility";
+            params.action = null;
+            params.uri = "network_settings";
+        } else if ("android.settings.DEVICE_INFO_SETTINGS".equals(a)) {
+            params.bundleName = OH_SETTINGS_BUNDLE;
+            params.abilityName = "com.ohos.settings.MainAbility";
+            params.action = null;
+            params.uri = "about_device";
+        } else if ("android.settings.BIOMETRIC_ENROLL".equals(a)) {
+            params.bundleName = OH_SETTINGS_BUNDLE;
+            params.abilityName = "com.ohos.settings.MainAbility";
+            params.action = null;
+            params.uri = "biometrics_and_password_settings";
+        } else if ("android.settings.MANAGE_ALL_FILES_ACCESS_PERMISSION".equals(a)
+                || "android.intent.action.POWER_USAGE_SUMMARY".equals(a)
+                || "android.settings.BATTERY_SAVER_SETTINGS".equals(a)
+                || "android.settings.INTERNAL_STORAGE_SETTINGS".equals(a)
+                || "android.settings.NFC_SETTINGS".equals(a)
+                || "android.settings.HOME_SETTINGS".equals(a)
+                || "android.settings.ZEN_MODE_PRIORITY_SETTINGS".equals(a)) {
+            // r6f: global special-access & system settings -> OH Settings MainAbility
+            // (eliminates fatal ActivityNotFoundException on Godot v3, Fossify File
+            // Manager, Jigsaw, and Battery Monitor).
             params.bundleName = OH_SETTINGS_BUNDLE;
             params.abilityName = "com.ohos.settings.MainAbility";
             params.action = null;
